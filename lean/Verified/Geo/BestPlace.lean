@@ -334,7 +334,12 @@ def bestPlaceScored (reads : Reads) (stay : Option StayShape) (priors : Option V
         else
           let share := some (evidenceShare top ranked)
           match nomVenue with
-          | some nv => if top.landmark.name == nv.name then (none, true, false, share) else (some top.landmark, false, top.nearField, share)
+          -- The geocode naming the ranking's own pick is the geocode's venue —
+          -- unless the stay lies inside that venue's footprint: the footprint
+          -- names it, and the geocode agreeing takes nothing from that.
+          | some nv =>
+            if top.landmark.name == nv.name && !top.landmark.enclosing then (none, true, false, share)
+            else (some top.landmark, false, top.nearField, share)
           | none => (some top.landmark, false, top.nearField, share)
     | none =>
       if landmarks.isEmpty then (none, false, false, none)
@@ -526,6 +531,14 @@ private def hospital : Poi :=
 private def enclosingReads : Reads :=
   { landmarks := [hospital, poi "Costa" "amenity" "cafe" 5], geocode := geo (some detailedAddr) none }
 #guard (bestPlace enclosingReads (some stay) none false).map placeLabel == some "Hospital U"
+
+-- The geocode naming the same institution takes nothing from the footprint: the
+-- stay is inside it, and that is the stronger ground.
+private def hospitalGeocoded : Reads :=
+  { enclosingReads with
+    geocode := geo (some (res "hospital" "amenity" { A with amenity := some "Hospital U" })) none }
+#guard ((bestPlaceSourced hospitalGeocoded (some stay) none false).map fun (r, src) =>
+  (placeLabel r, src.key)) == some ("Hospital U", "enclosing")
 
 -- An open space the stay lies inside names it when no venue does — and only then.
 private def parkPoi : Poi :=
