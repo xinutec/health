@@ -870,8 +870,8 @@ pub(crate) fn decode_bench(runs: usize, days: &[String]) -> Result<()> {
 /// takes a day a read queued, else the newest stale stored day in
 /// `window_days`, and decodes it in a child process (one process over many days
 /// held memory), then writes its presence row. Each decode counts an attempt
-/// before it starts, so a day that keeps failing or crashing stops being tried;
-/// a SIGTERM hands it back. `backend serve` migrates.
+/// before it starts, so a day that keeps failing or crashing is tried ever
+/// less often; a SIGTERM hands it back. `backend serve` migrates.
 pub(crate) async fn watch_decode_queue(interval_s: u64, window_days: i64) -> Result<()> {
     use backend::decode_freshness as fresh;
     use backend::fetch_queue as queue;
@@ -1091,7 +1091,8 @@ async fn decode_today(
 }
 
 /// What a read queued, else the newest stale day among the stored decodes in
-/// the window and today; a day whose attempts ran out is not offered again.
+/// the window and today; a day resting after a failed decode is not offered
+/// until its wait is over (`fetch_queue::retry_wait_s`).
 async fn next_stale_day(
     pool: &sqlx::MySqlPool,
     window_days: i64,
@@ -1106,16 +1107,7 @@ async fn next_stale_day(
     {
         return Ok(Some(day));
     }
-    let exhausted: std::collections::HashSet<String> = sqlx::query_scalar(
-        "SELECT fetch_key FROM osm_fetch_queue WHERE kind = ? AND attempts >= ?",
-    )
-    .bind(fresh::QUEUE_KIND)
-    .bind(queue::MAX_ATTEMPTS)
-    .fetch_all(pool)
-    .await
-    .context("reading the exhausted decodes")?
-    .into_iter()
-    .collect();
+    let resting = queue::resting(pool, fresh::QUEUE_KIND).await?;
     let now = chrono::Utc::now();
     let users: Vec<String> = sqlx::query_scalar("SELECT user_id FROM nc_tokens")
         .fetch_all(pool)
@@ -1145,7 +1137,7 @@ async fn next_stale_day(
                 .as_i64();
         let last_report = backend::classification_inputs::last_report(pool, &user_id).await?;
         for date in dates {
-            if exhausted.contains(&fresh::queue_key(&user_id, &date)) {
+            if resting.contains(&fresh::queue_key(&user_id, &date)) {
                 continue;
             }
             let end = backend::timezone::date_bounds_utc(&date, Some(&tz))?.end_utc;

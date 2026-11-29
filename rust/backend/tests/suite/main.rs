@@ -39,6 +39,7 @@ mod decode_request;
 mod decode_window;
 mod decoder_params;
 mod fetch_drain;
+mod fetch_queue;
 mod focus_mining;
 mod focus_places;
 mod fold_env;

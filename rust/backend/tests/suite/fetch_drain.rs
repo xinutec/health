@@ -1,6 +1,6 @@
 //! `backend::fetch_drain`: the pure parts of the continuous drain.
 
-use backend::fetch_drain::{FIX_CELL_DEG, Fix, cells_of};
+use backend::fetch_drain::{FIX_CELL_DEG, Fix, OVERPASS_REST_CAP_S, cells_of, overpass_rest_s};
 
 /// A fix every 30 s along a slow walk asks one question per cell, not one per
 /// fix; the first fix in a cell is the one kept.
@@ -45,4 +45,22 @@ fn cells_floor_negative_longitudes() {
 #[test]
 fn nothing_in_nothing_out() {
     assert!(cells_of(&[]).is_empty());
+}
+
+/// No failure, no rest; each failing tick in a row rests the Overpass half
+/// longer, and an outage of any length is asked at least once an hour.
+#[test]
+fn overpass_rests_longer_per_failing_tick_up_to_the_cap() {
+    assert_eq!(overpass_rest_s(0), 0);
+    assert_eq!(overpass_rest_s(1), backend::fetch_queue::RETRY_BASE_S);
+    let mut last = 0;
+    for ticks in 1..100 {
+        let rest = overpass_rest_s(ticks);
+        assert!(
+            rest >= last && rest <= OVERPASS_REST_CAP_S,
+            "{ticks}: {rest}"
+        );
+        last = rest;
+    }
+    assert_eq!(last, OVERPASS_REST_CAP_S);
 }

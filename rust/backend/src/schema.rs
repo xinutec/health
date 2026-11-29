@@ -51,7 +51,7 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
     // A fn-local literal array, not a const: `DL-SQLX-SCHEMA-TRUTH` replays it
     // as the schema and type-checks the crate's queries against it. Oldest
     // first; the index is the version. Append only.
-    let migrations: [&str; 101] = [
+    let migrations: [&str; 102] = [
         r#"CREATE TABLE IF NOT EXISTS tokens (
     user_id VARCHAR(64) PRIMARY KEY,
     access_token TEXT NOT NULL,
@@ -525,8 +525,8 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
         // What the serving path could not answer, for a job to fetch later; the
         // fold declines rather than guesses. `kind` is `osm_cache.query_type`
         // for geocodes, so the drain writes into the cache the fold reads.
-        // `attempts`/`last_error` stop retrying a dead key while keeping it
-        // visible, instead of a loop against a rate-limited service.
+        // `attempts`/`last_error` keep a failing key visible, instead of a
+        // loop against a rate-limited service.
         r#"CREATE TABLE IF NOT EXISTS osm_fetch_queue (
     kind        VARCHAR(32) NOT NULL,
     fetch_key   VARCHAR(160) NOT NULL,
@@ -682,6 +682,9 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
         // (`decode_freshness`): the two part when the watch is left behind.
         // NULL on the rows before it, which saw their steps to `inputs_through`.
         r#"ALTER TABLE decoded_days ADD COLUMN IF NOT EXISTS steps_through BIGINT NULL"#,
+        // When a queued key is next tried (`fetch_queue::retry_wait_s`); NULL is
+        // retired. The rows before it take the default and are due at once.
+        r#"ALTER TABLE osm_fetch_queue ADD COLUMN IF NOT EXISTS retry_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP"#,
     ];
 
     sqlx::query(

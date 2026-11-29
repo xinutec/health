@@ -49,9 +49,27 @@ pub fn parse_queue_key(key: &str) -> Option<(f64, f64, f64)> {
     Some((lat, lon, radius))
 }
 
-/// How many times a key is retried. Past it the row stays rather than being
-/// deleted: a deleted key reappears on the next fold, an invisible retry loop.
-pub const MAX_ATTEMPTS: i32 = 5;
+/// The wait after a first failed attempt, in seconds; each later failure waits
+/// [`RETRY_FACTOR`] times longer, up to [`RETRY_CAP_S`]. A count of quick
+/// retries ran out inside one Overpass outage and retired every key asked in
+/// it; a wait outlasts the outage, and a key that never succeeds costs one
+/// request a day and stays visible with its count and error.
+pub const RETRY_BASE_S: i64 = 60;
+pub const RETRY_FACTOR: i64 = 4;
+pub const RETRY_CAP_S: i64 = 86_400;
+
+/// How long a key rests after an attempt, given the attempts before it.
+#[must_use]
+pub fn retry_wait_s(attempts_before: i32) -> i64 {
+    let mut wait = RETRY_BASE_S;
+    for _ in 0..attempts_before.max(0) {
+        wait = wait.saturating_mul(RETRY_FACTOR);
+        if wait >= RETRY_CAP_S {
+            return RETRY_CAP_S;
+        }
+    }
+    wait
+}
 
 /// One thing to fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,16 +101,17 @@ pub async fn record(pool: &MySqlPool, kind: &str, key: &str) {
     }
 }
 
-/// Keys still worth fetching, capped, most-wanted first (`asked_count` DESC),
-/// so the rate-limited budget goes to coordinates several days want.
+/// Keys whose wait is over, capped: never-failed first, so a key that keeps
+/// failing cannot hold a new one back, then most-wanted (`asked_count` DESC),
+/// so the rate-limited budget goes to coordinates several days want. `retry_at`
+/// is when a key is next tried; NULL is retired, which no comparison matches.
 pub async fn due(pool: &MySqlPool, kind: &str, limit: i64) -> Result<Vec<Pending>> {
     let rows = sqlx::query(
         "SELECT kind, fetch_key, asked_count, attempts FROM osm_fetch_queue \
-         WHERE kind = ? AND attempts < ? \
-         ORDER BY asked_count DESC, first_seen ASC LIMIT ?",
+         WHERE kind = ? AND retry_at <= NOW() \
+         ORDER BY attempts ASC, asked_count DESC, first_seen ASC LIMIT ?",
     )
     .bind(kind)
-    .bind(MAX_ATTEMPTS)
     .bind(limit)
     .fetch_all(pool)
     .await
@@ -109,23 +128,46 @@ pub async fn due(pool: &MySqlPool, kind: &str, limit: i64) -> Result<Vec<Pending
         .collect()
 }
 
+/// Keys of `kind` not to be tried now: resting after a failure, or retired.
+pub async fn resting(pool: &MySqlPool, kind: &str) -> Result<std::collections::HashSet<String>> {
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT fetch_key FROM osm_fetch_queue \
+         WHERE kind = ? AND (retry_at IS NULL OR retry_at > NOW())",
+    )
+    .bind(kind)
+    .fetch_all(pool)
+    .await
+    .context("reading the resting osm_fetch_queue keys")?;
+    Ok(keys.into_iter().collect())
+}
+
 /// One counted attempt at a key. Counting after the fetch, a crash mid-fetch (an
 /// OOM kill) counted nothing and every restart asked the same key first,
 /// forever; an outcome is written only through this, so it is always counted.
-#[must_use = "record the outcome with done, failed or exhaust"]
+#[must_use = "record the outcome with done, failed or retire"]
 pub struct Attempt<'a> {
     pool: &'a MySqlPool,
     kind: &'a str,
     key: &'a str,
 }
 
-/// Count an attempt at `key` before making it.
+/// Count an attempt at `key` before making it, and set its rest
+/// ([`retry_wait_s`]) now, so a crash mid-fetch rests the key as a failure does.
 pub async fn claim<'a>(pool: &'a MySqlPool, kind: &'a str, key: &'a str) -> Result<Attempt<'a>> {
+    let before: Option<i32> =
+        sqlx::query_scalar("SELECT attempts FROM osm_fetch_queue WHERE kind = ? AND fetch_key = ?")
+            .bind(kind)
+            .bind(key)
+            .fetch_optional(pool)
+            .await
+            .context("reading an osm_fetch_queue row's attempts")?;
     sqlx::query(
         "UPDATE osm_fetch_queue SET attempts = attempts + 1, \
+         retry_at = TIMESTAMPADD(SECOND, ?, NOW()), \
          last_error = 'attempt started; no outcome recorded' \
          WHERE kind = ? AND fetch_key = ?",
     )
+    .bind(retry_wait_s(before.unwrap_or(0)))
     .bind(kind)
     .bind(key)
     .execute(pool)
@@ -146,16 +188,18 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    /// The attempt failed; the key stays visible and is retried while
-    /// attempts remain.
+    /// The attempt failed; the key stays visible and is retried after the
+    /// rest `claim` set.
     pub async fn failed(self, why: &str) -> Result<()> {
-        self.note(None, why).await
+        self.note(false, why).await
     }
 
     /// The key will fail the same way every time (a malformed query, an area
     /// the endpoint will not serve): no further attempts, the row carries why.
-    pub async fn exhaust(self, why: &str) -> Result<()> {
-        self.note(Some(MAX_ATTEMPTS), why).await
+    /// The row stays rather than being deleted: a deleted key reappears on the
+    /// next fold, an invisible retry loop.
+    pub async fn retire(self, why: &str) -> Result<()> {
+        self.note(true, why).await
     }
 
     /// A clean shutdown interrupted it: not an attempt. Every deploy stops the
@@ -163,7 +207,7 @@ impl Attempt<'_> {
     pub async fn release(self) -> Result<()> {
         sqlx::query(
             "UPDATE osm_fetch_queue SET attempts = GREATEST(attempts - 1, 0), \
-             last_error = 'interrupted by a shutdown' \
+             retry_at = NOW(), last_error = 'interrupted by a shutdown' \
              WHERE kind = ? AND fetch_key = ?",
         )
         .bind(self.kind)
@@ -174,15 +218,15 @@ impl Attempt<'_> {
         Ok(())
     }
 
-    async fn note(self, attempts: Option<i32>, why: &str) -> Result<()> {
+    async fn note(self, retire: bool, why: &str) -> Result<()> {
         // Truncated here: MariaDB truncates silently or errors depending on
         // strict mode.
         let why: String = why.chars().take(255).collect();
         sqlx::query(
-            "UPDATE osm_fetch_queue SET attempts = COALESCE(?, attempts), last_error = ? \
+            "UPDATE osm_fetch_queue SET retry_at = IF(?, NULL, retry_at), last_error = ? \
              WHERE kind = ? AND fetch_key = ?",
         )
-        .bind(attempts)
+        .bind(retire)
         .bind(&why)
         .bind(self.kind)
         .bind(self.key)
@@ -193,29 +237,40 @@ impl Attempt<'_> {
     }
 }
 
-/// What is waiting, by kind: `(kind, waiting, exhausted)`.
-pub async fn census(pool: &MySqlPool) -> Result<Vec<(String, i64, i64)>> {
+/// One kind's rows: `due` now, `resting` after a failure, `retired` for good.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Census {
+    pub kind: String,
+    pub due: i64,
+    pub resting: i64,
+    pub retired: i64,
+}
+
+/// What is in the queue, by kind.
+pub async fn census(pool: &MySqlPool) -> Result<Vec<Census>> {
+    // `CAST(… AS SIGNED)`: MariaDB sums a boolean into DECIMAL, which sqlx will
+    // not hand back as an i64 — a mismatch that only shows up on real rows.
     let rows = sqlx::query(
         "SELECT kind, \
-            CAST(SUM(attempts < ?) AS SIGNED) AS waiting, \
-            CAST(SUM(attempts >= ?) AS SIGNED) AS exhausted \
+            CAST(SUM(retry_at <= NOW()) AS SIGNED) AS due, \
+            CAST(SUM(retry_at > NOW()) AS SIGNED) AS resting, \
+            CAST(SUM(retry_at IS NULL) AS SIGNED) AS retired \
          FROM osm_fetch_queue GROUP BY kind ORDER BY kind",
     )
-    .bind(MAX_ATTEMPTS)
-    .bind(MAX_ATTEMPTS)
     .fetch_all(pool)
     .await
     .context("censusing osm_fetch_queue")?;
     rows.into_iter()
         .map(|r| {
-            Ok((
-                r.try_get("kind")?,
-                // `CAST(… AS SIGNED)`: MariaDB sums a boolean into DECIMAL,
-                // which sqlx will not hand back as an i64 — a mismatch that only
-                // shows up on real rows.
-                r.try_get::<Option<i64>, _>("waiting")?.unwrap_or(0),
-                r.try_get::<Option<i64>, _>("exhausted")?.unwrap_or(0),
-            ))
+            // A SUM over NULL comparisons is NULL when every row is retired.
+            let n =
+                |name: &str| -> Result<i64> { Ok(r.try_get::<Option<i64>, _>(name)?.unwrap_or(0)) };
+            Ok(Census {
+                kind: r.try_get("kind")?,
+                due: n("due")?,
+                resting: n("resting")?,
+                retired: n("retired")?,
+            })
         })
         .collect()
 }

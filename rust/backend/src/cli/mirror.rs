@@ -446,10 +446,10 @@ pub(crate) async fn watch_fetch_queue(interval_s: u64) -> Result<()> {
 
 /// The queue, by kind, as every by-hand drain prints it first.
 async fn print_queue_census(pool: &sqlx::MySqlPool) -> Result<()> {
-    for (kind, waiting, exhausted) in backend::fetch_queue::census(pool).await? {
+    for c in backend::fetch_queue::census(pool).await? {
         println!(
-            "queue {kind:<20} {waiting:>6} waiting · {exhausted} past {} attempts",
-            backend::fetch_queue::MAX_ATTEMPTS
+            "queue {:<20} {:>6} due · {} resting after a failure · {} retired",
+            c.kind, c.due, c.resting, c.retired
         );
     }
     Ok(())
