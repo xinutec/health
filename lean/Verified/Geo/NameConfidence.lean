@@ -23,7 +23,7 @@ namespace Verified.Geo.NameConfidence
 /-- `(source, right, graded)` over the corpus's graded stay rows. -/
 def COUNTS : List (String × Nat × Nat) :=
   [("home", 80, 80), ("sleep", 29, 29), ("enclosing", 32, 33), ("work", 24, 24),
-   ("habit", 28, 39), ("guess", 15, 22),
+   ("habit", 29, 39), ("guess", 15, 22),
    ("lodging", 24, 24), ("station", 25, 29),
    ("openSpace", 3, 3), ("residential", 0, 2)]
 
