@@ -13,23 +13,25 @@ pub(crate) async fn save_decode(
     user_id: &str,
     date: &str,
     segments: &serde_json::Value,
-    inputs_through: i64,
+    reach: backend::decode_freshness::Reach,
 ) -> Result<()> {
     // `decoded_at` is the write's own moment, every write: it defaulted only on
     // the first insert, so a re-decode kept the first decode's time.
     sqlx::query(
-        "INSERT INTO decoded_days (user_id, date, classifier_version, segments_json, inputs_through) \
-         VALUES (?, ?, ?, ?, ?) \
+        "INSERT INTO decoded_days (user_id, date, classifier_version, segments_json, inputs_through, steps_through) \
+         VALUES (?, ?, ?, ?, ?, ?) \
          ON DUPLICATE KEY UPDATE classifier_version = VALUES(classifier_version), \
                                  segments_json = VALUES(segments_json), \
                                  inputs_through = VALUES(inputs_through), \
+                                 steps_through = VALUES(steps_through), \
                                  decoded_at = CURRENT_TIMESTAMP",
     )
     .bind(user_id)
     .bind(date)
     .bind(CLASSIFIER_VERSION)
     .bind(serde_json::to_string(segments)?)
-    .bind(inputs_through)
+    .bind(reach.inputs)
+    .bind(reach.steps)
     .execute(pool)
     .await
     .with_context(|| format!("writing decoded_days for {user_id} {date}"))?;
@@ -197,14 +199,15 @@ pub(crate) async fn decode_one(
                 );
                 return Ok(1);
             }
-            let inputs_through = backend::decode_freshness::horizon(
+            let reach = backend::decode_freshness::reach(
                 bounds.end_utc,
                 inputs
                     .pointer("/biometrics/stepsThrough")
                     .and_then(serde_json::Value::as_i64),
+                backend::classification_inputs::last_report(pool, user_id).await?,
                 loaded_at,
             );
-            save_decode(pool, user_id, date, &segments, inputs_through).await?;
+            save_decode(pool, user_id, date, &segments, reach).await?;
             return Ok(1);
         }
     }
@@ -297,18 +300,21 @@ pub(crate) async fn decode_one(
     )?;
     backend::decoder_params::apply(&mut req, &params)?;
     // What these inputs were complete through, taken as they were loaded.
-    let inputs_through = backend::decode_freshness::horizon(
+    let reach = backend::decode_freshness::reach(
         bounds.end_utc,
         inputs
             .pointer("/biometrics/stepsThrough")
             .and_then(serde_json::Value::as_i64),
+        backend::classification_inputs::last_report(pool, user_id).await?,
         loaded_at,
     );
     // `DECODE_HANDOFF=<path>`: the request and what its inputs are complete
     // through, for the decode watch's own worker to decode from the day's
     // previous run (`decode_today`); nothing decodes or writes here.
     if let Ok(path) = std::env::var("DECODE_HANDOFF") {
-        let handoff = serde_json::json!({ "request": req, "inputsThrough": inputs_through });
+        let handoff = serde_json::json!({
+            "request": req, "inputsThrough": reach.inputs, "stepsThrough": reach.steps,
+        });
         std::fs::write(&path, serde_json::to_vec(&handoff)?)
             .with_context(|| format!("writing {path}"))?;
         return Ok(0);
@@ -352,7 +358,7 @@ pub(crate) async fn decode_one(
         eprintln!("[{user_id} {date}] DRY RUN — {n} segments, nothing written");
         return Ok(n);
     }
-    save_decode(pool, user_id, date, &segments, inputs_through).await?;
+    save_decode(pool, user_id, date, &segments, reach).await?;
     Ok(n)
 }
 
@@ -1043,9 +1049,14 @@ async fn decode_today(
     handoff: &[u8],
 ) -> Result<String> {
     let handoff: serde_json::Value = serde_json::from_slice(handoff).context("the hand-off")?;
-    let inputs_through = handoff["inputsThrough"]
-        .as_i64()
-        .context("the hand-off has no inputsThrough")?;
+    let reach = backend::decode_freshness::Reach {
+        inputs: handoff["inputsThrough"]
+            .as_i64()
+            .context("the hand-off has no inputsThrough")?,
+        steps: handoff["stepsThrough"]
+            .as_i64()
+            .context("the hand-off has no stepsThrough")?,
+    };
     let mut req = handoff["request"].clone();
     req["mode"] = "assemblesegmentsinc".into();
     req["todayKey"] = format!(
@@ -1075,7 +1086,7 @@ async fn decode_today(
         anyhow::bail!("the decode is degenerate — no viable path");
     }
     let segments = backend::row_json::render_segments(&answer["segments"])?;
-    save_decode(pool, user_id, date, &segments, inputs_through).await?;
+    save_decode(pool, user_id, date, &segments, reach).await?;
     Ok(format!(" ({})", answer["incremental"]))
 }
 
@@ -1132,14 +1143,14 @@ async fn next_stale_day(
             backend::classification_inputs::steps_through(pool, &user_id)
                 .await?
                 .as_i64();
+        let last_report = backend::classification_inputs::last_report(pool, &user_id).await?;
         for date in dates {
             if exhausted.contains(&fresh::queue_key(&user_id, &date)) {
                 continue;
             }
             let end = backend::timezone::date_bounds_utc(&date, Some(&tz))?.end_utc;
-            let horizon = fresh::horizon(end, steps_through, now.timestamp());
-            if fresh::freshness(pool, &user_id, &date, horizon).await? != fresh::Freshness::Current
-            {
+            let reach = fresh::reach(end, steps_through, last_report, now.timestamp());
+            if fresh::freshness(pool, &user_id, &date, reach).await? != fresh::Freshness::Current {
                 // Through the queue, so its attempts are counted.
                 queue::record(pool, fresh::QUEUE_KIND, &fresh::queue_key(&user_id, &date)).await;
                 return Ok(Some((user_id, date)));

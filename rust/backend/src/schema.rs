@@ -51,7 +51,7 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
     // A fn-local literal array, not a const: `DL-SQLX-SCHEMA-TRUTH` replays it
     // as the schema and type-checks the crate's queries against it. Oldest
     // first; the index is the version. Append only.
-    let migrations: [&str; 100] = [
+    let migrations: [&str; 101] = [
         r#"CREATE TABLE IF NOT EXISTS tokens (
     user_id VARCHAR(64) PRIMARY KEY,
     access_token TEXT NOT NULL,
@@ -678,6 +678,10 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
         // or device roster (battery is `device_battery_log`, from Google).
         r#"DROP TABLE IF EXISTS tokens"#,
         r#"DROP TABLE IF EXISTS devices"#,
+        // What a decode saw of the watch's steps, apart from the day itself
+        // (`decode_freshness`): the two part when the watch is left behind.
+        // NULL on the rows before it, which saw their steps to `inputs_through`.
+        r#"ALTER TABLE decoded_days ADD COLUMN IF NOT EXISTS steps_through BIGINT NULL"#,
     ];
 
     sqlx::query(

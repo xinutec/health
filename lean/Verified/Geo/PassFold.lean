@@ -454,7 +454,8 @@ def passes (e : Env) : Array Pass := #[
   -- states unchanged.
   ("walkMatch", fun segs =>
     Verified.Geo.WalkAnnotate.annotateWalkMatches segs e.displayFixes e.speedByTs
-      e.walkEnv e.biomSteps e.walkDraw e.walkFlags e.stepsThrough),
+      e.walkEnv e.biomSteps e.walkDraw e.walkFlags e.stepsThrough
+      (Verified.Geo.BiometricWindows.wornOver e.hr)),
 
   -- The zone the frontend renders this segment's clock in.
   ("displayTz", fun segs => displayTz e segs),

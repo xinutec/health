@@ -8,8 +8,10 @@ The per-segment biometric reductions (`enrichSegmentWithBiometrics`,
 core of bridging stays across biometric gaps. Two conventions the `#guard`s pin:
 
 * No step data is not zero steps: `stepsTotal`/`stepsInWindow` are `none` with
-  no rows for the day, `0` when rows exist but none fall in the window; and
-  `stepsInWindow` is `none` past the watch's last sync.
+  no rows for the day, and `0` when rows exist but none fall in the window only
+  where the watch was on him over it (`wornOver`: it read a pulse there). A
+  watch left at home counts nothing and says nothing. `stepsInWindow` is also
+  `none` past the watch's last sync.
 * Segment windows are inclusive at both ends; the bridge's gap window is
   strictly inside, so a boundary sample belongs to the stay.
 
@@ -66,6 +68,12 @@ def stepsReach (through : Option Int) (endTs : Int) : Bool :=
   | some t => decide (endTs ≤ t)
   | none => true
 
+/-- Whether the watch was on him over a window: it read a pulse inside it. Left
+    on a table it counts no steps and reads none, and a window without steps is
+    then unknown, not still. -/
+def wornOver (hrPoints : List HrPoint) (startTs endTs : Int) : Bool :=
+  hrPoints.any fun p => decide (p.ts ≥ startTs) && decide (p.ts ≤ endTs)
+
 /-- Per-segment HR stats, sleep overlap and step total. -/
 def enrichSegmentWithBiometrics (seg : Seg) (hrPoints : List HrPoint) (sleepStages : List SleepStage)
     (stepPoints : List StepPoint := []) : BiometricEnrichment := Id.run do
@@ -100,21 +108,23 @@ def enrichSegmentWithBiometrics (seg : Seg) (hrPoints : List HrPoint) (sleepStag
   if !stepPoints.isEmpty then
     let inWin := stepPoints.filter (fun sp =>
       decide (sp.ts ≥ seg.startTs) && decide (sp.ts ≤ seg.endTs))
-    -- Presence of rows for the day implies the Fitbit was on, so an empty
-    -- window means zero steps rather than no data.
-    if !inWin.isEmpty || hasDayCoverage stepPoints seg.startTs then
+    -- Rows for the day and a pulse in the window: the watch was on him, so an
+    -- empty window is zero steps. Without the pulse it was not, and nothing is
+    -- known.
+    if !inWin.isEmpty || (!inWindow.isEmpty && hasDayCoverage stepPoints seg.startTs) then
       stepsTotal := some (inWin.foldl (fun a sp => a + sp.steps) 0)
   return ⟨hrMean, hrMin, hrMax, hrStd, inWindow.length, overlapsSleep, sleepFraction, stepsTotal⟩
 
 /-- Total steps whose per-minute rows fall inside `[startTs, endTs]`, or
-    `none` when the series carries no rows for that day at all, or the watch
-    has not synced to the window's end (`through`). -/
+    `none` when the series carries no rows for that day at all, the watch has
+    not synced to the window's end (`through`), or the window has no rows and
+    the watch was not `worn` over it. -/
 def stepsInWindow (stepPoints : List StepPoint) (startTs endTs : Int)
-    (through : Option Int := none) : Option Float :=
+    (through : Option Int := none) (worn : Bool := true) : Option Float :=
   if stepPoints.isEmpty || !stepsReach through endTs then none
   else
     let inWin := stepPoints.filter (fun sp => decide (sp.ts ≥ startTs) && decide (sp.ts ≤ endTs))
-    if !inWin.isEmpty || hasDayCoverage stepPoints startTs then
+    if !inWin.isEmpty || (worn && hasDayCoverage stepPoints startTs) then
       some (inWin.foldl (fun a sp => a + sp.steps) 0)
     else none
 
@@ -182,9 +192,16 @@ private def s1 : Seg := sg (T0 + 3600) (T0 + 7200)
        | r => r.overlapsSleep && r.sleepFraction == 1
 #guard match enrichSegmentWithBiometrics s1 [] [] [sp (T0 + 3600) 30, sp (T0 + 4000) 45, sp (T0 + 9000) 100] with
        | r => approxO r.stepsTotal (some 75)
--- Rows exist for the day but none in the window ⇒ zero, not "no data".
-#guard match enrichSegmentWithBiometrics s1 [] [] [sp (T0 + 20000) 50] with
+-- Rows exist for the day but none in the window, and a pulse in it ⇒ zero, not
+-- "no data".
+#guard match enrichSegmentWithBiometrics s1 [hp (T0 + 5000) 77] [] [sp (T0 + 20000) 50] with
        | r => r.stepsTotal == some 0
+-- No pulse in the window: the watch was not on him, and nothing is known.
+#guard match enrichSegmentWithBiometrics s1 [] [] [sp (T0 + 20000) 50] with
+       | r => r.stepsTotal == none
+-- Steps counted in the window need no pulse: the phone counts them too.
+#guard match enrichSegmentWithBiometrics s1 [] [] [sp (T0 + 4000) 50] with
+       | r => r.stepsTotal == some 50
 -- Rows only from another day ⇒ no data at all.
 #guard match enrichSegmentWithBiometrics s1 [] [] [sp (T0 + 500000) 50] with
        | r => r.stepsTotal == none
@@ -203,6 +220,12 @@ private def s1 : Seg := sg (T0 + 3600) (T0 + 7200)
 -- The day-coverage test is strict: exactly 86400 away is a different day.
 #guard (stepsInWindow [sp (T0 + 86400) 20] T0 (T0 + 3600)).isNone
 #guard stepsInWindow [sp (T0 + 86399) 20] T0 (T0 + 3600) == some 0
+-- The watch not on him over a window with no rows: unknown, not zero. Rows in
+-- the window count whoever counted them.
+#guard (stepsInWindow [sp (T0 + 40000) 20] T0 (T0 + 3600) none false).isNone
+#guard stepsInWindow [sp (T0 + 60) 20] T0 (T0 + 3600) none false == some 20
+#guard wornOver [hp (T0 + 100) 70] T0 (T0 + 3600)
+#guard !wornOver [hp (T0 + 4000) 70] T0 (T0 + 3600)
 -- A window the watch has not synced through is unknown, not zero steps.
 #guard (stepsInWindow [sp (T0 - 600) 20] T0 (T0 + 3600) (some (T0 + 1800))).isNone
 #guard stepsInWindow [sp (T0 + 60) 20] T0 (T0 + 3600) (some (T0 + 3600)) == some 20

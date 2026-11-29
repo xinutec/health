@@ -562,7 +562,8 @@ fn map_error(e: &anyhow::Error) -> Response {
         .into_response()
 }
 
-/// `decode_freshness::queue_if_stale` at the horizon these inputs reach.
+/// `decode_freshness::queue_if_stale` at what these inputs reach. A failed read
+/// of the newest fix is logged and read as none: the watch's reach alone.
 async fn backend_queue_if_stale(
     pool: &sqlx::MySqlPool,
     user_id: &str,
@@ -570,12 +571,20 @@ async fn backend_queue_if_stale(
     day_end_utc: i64,
     inputs: &Value,
 ) {
-    let horizon = crate::decode_freshness::horizon(
+    let last_report = match crate::classification_inputs::last_report(pool, user_id).await {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("decode queue: no newest fix for {user_id}: {e:#}");
+            None
+        }
+    };
+    let reach = crate::decode_freshness::reach(
         day_end_utc,
         inputs
             .pointer("/biometrics/stepsThrough")
             .and_then(Value::as_i64),
+        last_report,
         chrono::Utc::now().timestamp(),
     );
-    crate::decode_freshness::queue_if_stale(pool, user_id, date, horizon).await;
+    crate::decode_freshness::queue_if_stale(pool, user_id, date, reach).await;
 }

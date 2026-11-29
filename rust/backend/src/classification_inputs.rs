@@ -183,6 +183,18 @@ pub async fn steps_through(pool: &MySqlPool, user_id: &str) -> Result<Value> {
     })
 }
 
+/// The phone's newest fix on record, whenever it was (`motion_log`): the day
+/// goes on by it when the watch is silent (`decode_freshness::reach`).
+pub async fn last_report(pool: &MySqlPool, user_id: &str) -> Result<Option<i64>> {
+    let newest: Option<i64> =
+        sqlx::query_scalar("SELECT CAST(MAX(ts) AS SIGNED) FROM motion_log WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .with_context(|| format!("reading the newest fix for {user_id}"))?;
+    Ok(newest)
+}
+
 /// `mode_biometrics`: the per-mode signatures the cadence and speed scorers
 /// read. A statistic without samples stays null, not zero.
 pub async fn mode_biometrics(pool: &MySqlPool, user_id: &str) -> Result<Value> {
