@@ -98,6 +98,9 @@ const POST_TS: &[&str] = &[
     // The café served as a pub twice, a walk on the Fields served as the
     // leisure centre beside them, and a supermarket stop inside a walk.
     "2026-11-16.md",
+    // A run served as a walk, the watch left at home; lunch at a food hall the
+    // mirror holds under no venue tag and a supermarket served as its neighbour.
+    "2026-11-28.md",
 ];
 
 /// The blessed totals over the files not in [`POST_TS`]. Each change since the
