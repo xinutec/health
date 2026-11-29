@@ -245,7 +245,16 @@ alone is also what smoothing a real wander looks like: on the corpus the
 matched or raw line agreed with the pedometer to about a tenth on the legs
 where the reconstruction drew half to three quarters of it. The segment then carries
 `walkSmoothedPath` and `episode-geometry` prefers it as `kind:"smoothed"`,
-above `walkMatchedPath`. The swap is **on by default**, and ⚠ **THERE IS NO
+above `walkMatchedPath`.
+
+The reconstruction has the walk's shape but one vertex a fix, so its edges cut
+every bend between them and most of such a line was off the map. Where the
+swap fires, the matcher is therefore run once more over the reconstruction's
+own vertices, and its line ships as `matched` when it passes the display gate
+as a match of them, is shorter than the line the swap threw out and no farther
+from the steps. A line shaped this way carries the reconstruction's moments,
+not the track's, so the pedometer's bound over uncovered stretches is not asked
+of it; its length already answered to the steps. The swap is **on by default**, and ⚠ **THERE IS NO
 OFF-SWITCH ANY MORE** — `WALK_RECON=0` was a TypeScript env read that did not
 survive the port. Only `WALK_RECON_DEBUG` tracing remains, and `WalkSmooth.lean`
 lists the env read itself among the parts deliberately left as shell. If the

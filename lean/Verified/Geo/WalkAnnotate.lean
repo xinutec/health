@@ -519,12 +519,13 @@ def wayUmReport (wayUm : Array (Option String × Nat)) : Array (String × Nat) :
 /-- One leg's line under the matcher arm: the display gate, the splice
 salvage, the de-boxing refinement and the reconstruction swap. Returns the
 line, whether a match or splice was used, whether the reconstruction replaced
-it, the matcher's way name for a leg the cascade left unnamed, and the full
-identity report even when the route is discarded. -/
+it, the matcher's way name for a leg the cascade left unnamed, the full
+identity report even when the route is discarded, and whether the line's
+moments are the reconstruction's rather than the track's. -/
 private def drawMatcher (env : Env) (flags : Flags) (ways : Array Way) (buildings : Array Ring)
     (badCtx : BadnessCtx) (clean held : Array PedFix) (ev : WalkEvidence)
     (cascadeName : Option String) :
-    Array TPt × Bool × Bool × Option String × Array (String × Nat) := Id.run do
+    Array TPt × Bool × Bool × Option String × Array (String × Nat) × Bool := Id.run do
   let geom : Ways := ways.map Way.coords
   -- The matcher follows every fix it is given, so it is given only the ones
   -- the walk could reach (`holdUnwalkable`); the raw line and the corrector
@@ -609,9 +610,33 @@ private def drawMatcher (env : Env) (flags : Flags) (ways : Array Way) (building
           | none => true
         if reconLen ≤ drawnLen * RECON_SWAP_MAX_LEN_FRACTION
             && drawnLen - reconLen ≥ RECON_SWAP_MIN_ABS_DROP_M && nearerTheSteps then
-          return (recon, useMatch, true, none, report)
+          -- The reconstruction has the walk's shape and one vertex a fix: its
+          -- edges cut every bend between them. The matcher over its vertices
+          -- draws that shape on the map. Taken when it passes the display gate
+          -- as a match of them and is still no longer than the line the swap
+          -- threw out, nor farther from the steps.
+          match env.matcher recon ways buildings with
+          | some r2 =>
+            let reconPts := recon.map PathPt.pt
+            let d2 := matchImprovesDisplay reconPts (r2.coarsePath.map PathPt.pt) geom
+              WALK_NEEDS_MATCH_M WALK_MATCH_MAX_STRAY_M (r2.path.map PathPt.pt)
+              stepBudget WALK_MATCH_MAX_STALL_M WALK_MATCH_MAX_BUDGET_RATIO
+              (pathBadnessM reconPts badCtx)
+              (pathBadnessM (r2.coarsePath.map PathPt.pt) badCtx) WALK_MATCH_MIN_BUILDING_GAIN_M
+            let len2 := pathLenM r2.path
+            let nearer2 := match ev.stepsWalked with
+              | some steps =>
+                let walked := steps * STEP_STRIDE_M
+                Float.abs (len2 - walked) < Float.abs (drawnLen - walked)
+              | none => true
+            if d2.use && len2 < drawnLen && nearer2 then
+              let name2 := if cascadeName.isNone && d2.strayM ≤ WALK_MATCH_MAX_STRAY_M
+                then matchWayName r2.wayUm else none
+              return (r2.path, true, false, name2, wayUmReport r2.wayUm, true)
+          | none => pure ()
+          return (recon, useMatch, true, none, report, true)
     | none => pure ()
-  return (drawn, useMatch, false, matchName, report)
+  return (drawn, useMatch, false, matchName, report, false)
 
 /-- The key of one walk's result: every input the per-walk branch of
     `annotateWalkMatches` reads. The host adds the code version. -/
@@ -645,12 +670,12 @@ def drawWalk (env : Env) (draw : Draw) (flags : Flags) (inWin : Array PedFix) (w
   -- display gate, the corrector and the passage snap alike. A thunk, so the
   -- recon arm without building escape never builds it.
   let badCtx : Thunk BadnessCtx := Thunk.mk fun _ => makeBadnessCtx (ways.map Way.coords) buildings {}
-  let (drawn0, useMatch, smoothed0, matchName, wayUm) := match draw with
+  let (drawn0, useMatch, smoothed0, matchName, wayUm, reconTimed) := match draw with
     | .recon =>
       -- The recon arm runs no matcher: an empty report means "not measured",
       -- not "the route named nothing".
       let (d, s) := drawRecon env (ways.map Way.coords) buildings held ev
-      (d, false, s, none, #[])
+      (d, false, s, none, #[], s)
     | .matcher => drawMatcher env flags ways buildings badCtx.get clean held ev cascadeName
   let mut drawn := drawn0
   let mut corrected := false
@@ -683,6 +708,9 @@ def drawWalk (env : Env) (draw : Draw) (flags : Flags) (inWin : Array PedFix) (w
   -- touches, whole, at the stride and slack of the leg's budget. Unknown where
   -- the leg's own steps are.
   let walkable : Float → Float → Option Float := fun t0 t1 =>
+    -- A line the reconstruction shaped carries its vertices' moments, not the
+    -- track's, and its length already answers to the steps: not asked.
+    if reconTimed then none else
     stepsWalked.map fun _ =>
       (stepRows.foldl (fun acc (ts, n) =>
         let m := Float.ofInt ts
