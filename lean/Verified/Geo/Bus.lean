@@ -1,6 +1,7 @@
 import Verified.Geo.SegmentMerge
 import Verified.Hsmm.FloatScore
 import Verified.Fix
+import Verified.FloatConst
 /-!
 # Bus cluster
 
@@ -325,7 +326,7 @@ def detectBoardingWaitNear (fixes : List Fix) (segStartTs slackS : Int) :
   let endFloor := segStartTs - BOARDING_PULLAWAY_TRIM_S - slackS
   let mut best : Option (Array Fix) := none
   let mut runStart := 0
-  for hm_i : i in [1:win.size + 1] do
+  for i in [1:win.size + 1] do
     -- A run closes at a fast pair or at the end of the window.
     let slow := match win[i - 1]?, win[i]? with
       | some a, some b => decide (pairSpeedKmh a b < DWELL_MAX_SPEED_KMH)
@@ -442,7 +443,7 @@ def scoreBusEvidence (ev : BusEvidence) : BusEvidenceScore := Id.run do
 Distances and scores to ≤1 ULP; verdicts, orderings, spans and the nats sum
 exactly. -/
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 
 private def S (name : String) (lat lon : Float) (seq : Int) : BusStop := ⟨some name, lat, lon, seq⟩
 

@@ -1,5 +1,6 @@
 import Verified.Geo.WalkableRoute
 import Verified.JsNum
+import Verified.FloatConst
 
 /-!
 # Corridor road-geometry fetch
@@ -177,7 +178,7 @@ these magnitudes, not a theorem.
 
 section Guards
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 private def p (la lo : Float) : Pt := ⟨la, lo⟩
 private def approxPt (a b : Pt) : Bool := approx a.lat b.lat && approx a.lon b.lon
 private def approxPts (a b : Array Pt) : Bool :=

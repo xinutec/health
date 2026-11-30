@@ -41,6 +41,14 @@ def metersBetween (a b : Pt) : Float :=
   let dLon := (b.lon - a.lon) * 111320.0 * Float.cos (((a.lat + b.lat) / 2) * pi / 180)
   Float.sqrt (dLat * dLat + dLon * dLon)
 
+/-- Total length of a polyline (m). -/
+def polylineLength (pts : Array Pt) : Float := Id.run do
+  let mut total := 0.0
+  for h : i in [1:pts.size] do
+    have hi : i < pts.size := h.upper
+    total := total + metersBetween pts[i - 1] pts[i]
+  return total
+
 /-- Projection of `p` onto segment `a→b`, clamped to the segment. -/
 structure Proj where
   lat : Float
@@ -50,9 +58,10 @@ structure Proj where
   distM : Float
   deriving Inhabited, Repr
 
-/-- `projectPointToSegment`: a local flat-earth projection about the segment's
-    mean latitude. A degenerate segment (`len2 = 0`) yields `t = 0` at `a`. -/
-def projectPointToSegment (p a b : Pt) : Proj :=
+/-- Where `p` projects onto segment `a→b`, as a fraction clamped to `[0, 1]`:
+    a local flat-earth projection about the segment's mean latitude. A
+    degenerate segment (`len2 = 0`) yields `0`, at `a`. -/
+def segmentParam (p a b : Pt) : Float :=
   let cosLat := Float.cos (((a.lat + b.lat) / 2) * pi / 180)
   let bx := (b.lon - a.lon) * 111320.0 * cosLat
   let by' := (b.lat - a.lat) * 111320.0
@@ -60,7 +69,16 @@ def projectPointToSegment (p a b : Pt) : Proj :=
   let py := (p.lat - a.lat) * 111320.0
   let len2 := bx * bx + by' * by'
   let t0 := if len2 == 0 then 0 else (px * bx + py * by') / len2
-  let t := max 0 (min 1 t0)
+  max 0 (min 1 t0)
+
+/-- Metres from `p` to segment `a→b`. -/
+def segmentDistM (p a b : Pt) : Float :=
+  let t := segmentParam p a b
+  metersBetween p ⟨a.lat + t * (b.lat - a.lat), a.lon + t * (b.lon - a.lon)⟩
+
+/-- `p`'s projection onto segment `a→b`. -/
+def projectPointToSegment (p a b : Pt) : Proj :=
+  let t := segmentParam p a b
   let lat := a.lat + t * (b.lat - a.lat)
   let lon := a.lon + t * (b.lon - a.lon)
   { lat := lat, lon := lon, t := t, distM := metersBetween p ⟨lat, lon⟩ }
@@ -360,7 +378,7 @@ theorem routeOnWalkable_eq_In (a b : Pt) (ways : Ways) (opts : RouteOptions) :
 
 /-! ## Guards -/
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 
 private def LAT0 : Float := 51.52
 private def LON0 : Float := -0.13

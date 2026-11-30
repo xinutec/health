@@ -24,7 +24,7 @@ Pure geometry, output records included (the records are the decision, as in
 namespace Verified.Geo.WalkEscape
 
 open Verified.Geo.WalkableRoute
-  (Pt Proj Ways metersBetween projectPointToSegment WalkGraph RouteOptions routeOnWalkable
+  (Pt Proj Ways metersBetween polylineLength projectPointToSegment WalkGraph RouteOptions routeOnWalkable
    routeOnWalkableIn buildWalkGraph)
 
 open Verified.FloatConst (pi posInf negInf floorInt orOne)
@@ -604,13 +604,6 @@ def firstCrossedRing (a b : Pt) (ctx : RingCtx) : Option Ring := Id.run do
     | none => pure ()
   return best
 
-private def polylineLenM (pts : Array Pt) : Float := Id.run do
-  let mut len := 0.0
-  for hm_k : k in [1:pts.size] do
-    have hb_k : k < pts.size := hm_k.upper
-    len := len + metersBetween pts[k - 1] pts[k]
-  return len
-
 /-- Cumulative along-path distances (`cum[0] = 0`) and the total. -/
 private def cumLengths (pts : Array Pt) : Array Float × Float := Id.run do
   let mut total := 0.0
@@ -663,7 +656,7 @@ def repairChord (fuel : Nat) (a b : Pt) (ctx : RingCtx) : Option (Array Pt) :=
           Option (Array Pt) × Float :=
         match cand with
         | none => best
-        | some pts => let len := polylineLenM pts; if len < best.2 then (some pts, len) else best
+        | some pts => let len := polylineLength pts; if len < best.2 then (some pts, len) else best
       (consider (consider (none, posInf) (tryDir true)) (tryDir false)).1
 termination_by fuel
 
@@ -888,7 +881,7 @@ def correctWalkPathIn (ctx : BadnessCtx) (drawn : Array TPt)
       if !replaced then
         let gap := pts.extract a (b+1)
         let escaped := escapeBuildingsIn gap ctx opts.toEscapeOptions
-        let lenOf (xs : Array TPt) : Float := polylineLenM (xs.map PathPt.pt)
+        let lenOf (xs : Array TPt) : Float := polylineLength (xs.map PathPt.pt)
         let addedM := lenOf escaped - lenOf gap
         let mut kept := gap
         if pathBadnessM (escaped.map PathPt.pt) ctx < runBadM && addedM ≤ budgetM then
@@ -924,7 +917,7 @@ def correctWalkPathIn (ctx : BadnessCtx) (drawn : Array TPt)
   | none => pure ()
   | some stepBudgetM =>
     if originalLenM ≤ stepBudgetM then
-      let outLenM := polylineLenM (out.map PathPt.pt)
+      let outLenM := polylineLength (out.map PathPt.pt)
       if outLenM > stepBudgetM then
         diags := diags.push
           { outcome := .budgetRevert, straightM := 0, runBadM := 0, routeFound := false,
@@ -1054,7 +1047,7 @@ A 100 m × 100 m block of streets with footprints against it; recorded output,
 with `segBadnessM`, `pathBadnessM` and the way grid pinned as exact numbers.
 -/
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 
 private def ptsApprox (a : Array Pt) (b : List Pt) : Bool :=
   a.size == b.length && (a.toList.zip b).all fun (x, y) => approx x.lat y.lat && approx x.lon y.lon

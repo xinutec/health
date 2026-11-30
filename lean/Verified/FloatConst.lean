@@ -1,8 +1,8 @@
 /-!
 # Float constants and small helpers, once
 
-`pi`, the two infinities, floor into an `Int`, `x || 1`, and `hypot`, with no
-imports so any module can open them.
+`pi`, the two infinities, floor into an `Int`, `x || 1`, `hypot` and the
+median, with no imports so any module can open them.
 -/
 
 namespace Verified.FloatConst
@@ -50,6 +50,23 @@ def natToFloat (n : Nat) : Float :=
 at these magnitudes; the modules that measured this say so in their headers. -/
 def hyp (x y : Float) : Float := Float.sqrt (x * x + y * y)
 
+/-- The median: ascending, the middle value or the mean of the middle pair.
+`0` when empty. -/
+def median (values : List Float) : Float :=
+  if h0 : values.length = 0 then 0 else
+  let sorted := (values.mergeSort (fun a b => decide (a ≤ b))).toArray
+  have hs : sorted.size = values.length := by simp [sorted]
+  let mid := sorted.size / 2
+  have hmid : mid < sorted.size := by omega
+  if h2 : sorted.size % 2 = 0 then
+    have hm1 : mid - 1 < sorted.size := by omega
+    (sorted[mid-1] + sorted[mid]) / 2
+  else sorted[mid]
+
+/-- Equal within `1e-9`, for a guard on a computed float. -/
+def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+
+#guard median [3, 1, 2] == 2 && median [4, 1, 3, 2] == 2.5 && median [] == 0
 #guard pi == 3.14159265358979323846
 #guard posInf > 1e308 && negInf < -1e308 && !(posInf == negInf)
 #guard floorInt 2.7 == 2 && floorInt (-2.2) == -3

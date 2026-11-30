@@ -20,15 +20,12 @@ Whether to draw the matched line at all, and where to fall back to raw fixes:
 4. `spliceMatchedWithDivergentRuns`: for a match rejected on a local
    divergence, keep the matched line where the fixes support it and splice the
    raw fixes over each run that leaves it.
-
-`segmentDistM` is `projectPointToSegment(…).distM` written out without the
-allocation, in the same shape so the arithmetic can be checked side by side.
 -/
 
 namespace Verified.Geo.DisplayGate
 
 open Verified.Geo (cellKeyN)
-open Verified.Geo.WalkableRoute (Pt Proj metersBetween projectPointToSegment)
+open Verified.Geo.WalkableRoute (Pt Proj metersBetween projectPointToSegment segmentDistM polylineLength)
 
 open Verified.FloatConst (pi posInf floorInt)
 
@@ -41,19 +38,6 @@ abbrev Ways := Array (Array Pt)
     shape and are used interchangeably across this cluster — and the same shape
     again as the drawn-path vertex every pass carries, so it names that one. -/
 abbrev MPt := Verified.Geo.PathPt
-
-/-- `projectPointToSegment`'s distance only. Identical arithmetic to
-    `Verified.Geo.WalkableRoute.projectPointToSegment`. -/
-def segmentDistM (p a b : Pt) : Float :=
-  let cosLat := Float.cos (((a.lat + b.lat) / 2) * pi / 180)
-  let bx := (b.lon - a.lon) * 111320.0 * cosLat
-  let by' := (b.lat - a.lat) * 111320.0
-  let px := (p.lon - a.lon) * 111320.0 * cosLat
-  let py := (p.lat - a.lat) * 111320.0
-  let len2 := bx * bx + by' * by'
-  let t0 := if len2 == 0 then 0 else (px * bx + py * by') / len2
-  let t := max 0 (min 1 t0)
-  metersBetween p ⟨a.lat + t * (b.lat - a.lat), a.lon + t * (b.lon - a.lon)⟩
 
 /-! ## The nearest-segment grid -/
 
@@ -298,14 +282,6 @@ structure DisplayMatchDecision where
   buildingGround : Bool := false
   deriving Inhabited, Repr
 
-/-- Total length of a polyline (m). -/
-def polylineLength (pts : Array Pt) : Float := Id.run do
-  let mut total := 0.0
-  for hm_i : i in [1:pts.size] do
-    have hb_i : i < pts.size := hm_i.upper
-    total := total + metersBetween pts[i - 1] pts[i]
-  return total
-
 /-- Whether to draw the matched path instead of the raw fixes, judged on the
     drawn line: the raw line strays off-network beyond `needsMatchM`, the match
     follows the network better, and its `strayQuantile` of fix distances is
@@ -497,7 +473,7 @@ Recorded answers, compared to 1e-9 (they used an overflow-careful hypot). -/
 
 section Guards
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 private def approxM (m : MPt) (lat lon ts : Float) : Bool :=
   approx m.lat lat && approx m.lon lon && approx m.ts ts
 
@@ -527,9 +503,6 @@ private def noWays : Ways := #[]
 #guard approx (projectPointToSegment (P 10 300) (P 0 0) (P 0 100)).distM 200.24964694415362
 #guard approx (projectPointToSegment (P 10 50) (P 0 50) (P 0 50)).t 0
 #guard approx (projectPointToSegment (P 10 50) (P 0 50) (P 0 50)).distM 10.000000000019043
--- `segmentDistM` is the allocation-free copy: same arithmetic, same float.
-#guard segmentDistM (P 10 50) (P 0 0) (P 0 100)
-  == (projectPointToSegment (P 10 50) (P 0 0) (P 0 100)).distM
 
 -- `NearGrid`
 private def grid : NearGrid := (NearGrid.ofWays geoWays 64).getD (NearGrid.ofChords #[] 64 0)

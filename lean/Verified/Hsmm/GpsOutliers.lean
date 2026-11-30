@@ -19,7 +19,8 @@ exact. UNPROVEN; pinned by the `#guard`s.
 
 namespace Verified.Hsmm.GpsOutliers
 
-open Verified.Hsmm.Observation (GpsPoint median)
+open Verified.Hsmm.Observation (GpsPoint)
+open Verified.FloatConst (median)
 
 /-- Cluster window (seconds): ±30 min. -/
 def WINDOW_S : Int := 1800

@@ -1,5 +1,6 @@
 import Std.Data.HashSet
 import Verified.Geo.LineStations
+import Verified.Geo.LineStoppingPattern
 /-!
 # Served-station sets
 
@@ -15,6 +16,7 @@ directly, not through `resolveStationChain`.
 namespace Verified.Hsmm.ServedStations
 
 open Verified.Geo.LineStations (lineBaseToken)
+open Verified.Geo.LineStoppingPattern (normalizeStationName)
 
 /-- A line's membership entry is trusted only when its relations union to at
     least this many named stops — a fragmentary relation (a stub someone mapped
@@ -30,13 +32,6 @@ def MIN_CONTAINMENT_CHARS : Nat := 10
     has no `containsSubstr`). Every call site guards `needle` non-empty. -/
 private def containsSub (hay needle : String) : Bool :=
   (String.splitOn hay needle).length > 1
-
-/-- Lowercase alphanumerics only: "King's Cross St. Pancras" and "King's Cross
-    St Pancras" normalise alike. Lowercasing is ASCII-only, so a non-ASCII
-    letter is stripped; no mirrored station name has one. -/
-def normalizeStationName (name : String) : String :=
-  String.ofList (name.toLower.toList.filter (fun c =>
-    (c ≥ 'a' && c ≤ 'z') || (c ≥ '0' && c ≤ '9')))
 
 structure RailStop where
   name : Option String
@@ -141,15 +136,6 @@ private def members (s : Option (Std.HashSet String)) : Option (List String) :=
 
 #guard MIN_SERVED_STOPS == 5
 #guard MIN_CONTAINMENT_CHARS == 10
-
--- Punctuation and case go, digits stay, and a name of pure punctuation
--- normalises to the empty string rather than to itself.
-#guard normalizeStationName "King's Cross St. Pancras" == "kingscrossstpancras"
-#guard normalizeStationName "King's Cross St Pancras" == "kingscrossstpancras"
-#guard normalizeStationName "Euston Square" == "eustonsquare"
-#guard normalizeStationName "Paddington (H&C Line)-Underground" == "paddingtonhclineunderground"
-#guard normalizeStationName "A1" == "a1"
-#guard normalizeStationName "—" == ""
 
 -- A relation matches on either ref or name, and the line's qualifier is stripped
 -- before comparison ("H&C Line" → "h&c").

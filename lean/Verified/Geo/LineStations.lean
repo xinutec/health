@@ -51,65 +51,42 @@ structure WayGeometry where
 
 /-! ## Name resolution -/
 
-private def isAsciiWordChar (c : Char) : Bool :=
-  c.isAlphanum || c == '_'
+/-- `\s`, ASCII half. -/
+private def isJsSpace (c : Char) : Bool :=
+  c == ' ' || c == '\t' || c == '\n' || c == '\r' || c.toNat == 0x0B || c.toNat == 0x0C
 
-private def isSpace (c : Char) : Bool :=
-  c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '' || c == ''
+/-- `\w` — `[A-Za-z0-9_]`. `Char.isAlphanum` is already ASCII-only. -/
+private def isJsWord (c : Char) : Bool := c.isAlphanum || c == '_'
 
-/-- Does `s` read `line` or `lines` at `i`, case-insensitively and followed by a
-word boundary? Returns the index just past the match, or `none`. -/
-private def matchLineWord (cs : Array Char) (i : Nat) : Option Nat :=
-  let at? (k : Nat) : Option Char := cs[k]?
-  let lower (c : Char) := c.toLower
-  let spells (k : Nat) (word : List Char) : Bool :=
-    word.zipIdx.all (fun (c, off) => match at? (k + off) with
-      | some d => lower d == c
-      | none => false)
-  -- Greedy, as a backtracking regex: try "lines" first so the boundary
-  -- test lands after the 's' rather than inside the word.
-  if spells i ['l', 'i', 'n', 'e', 's'] then
-    match at? (i + 5) with
-    | some d => if isAsciiWordChar d then none else some (i + 5)
-    | none => some (i + 5)
-  else if spells i ['l', 'i', 'n', 'e'] then
-    match at? (i + 4) with
-    | some d => if isAsciiWordChar d then none else some (i + 4)
-    | none => some (i + 4)
-  else none
+/-- Does this lower-cased tail begin `lines?\b`? `"linesman"` matches neither
+`"lines"` nor the backtracked `"line"`, each followed by a word character. -/
+private def startsWithLineWord (lowered : List Char) : Bool :=
+  let boundedBy (w : List Char) : Bool :=
+    w.isPrefixOf lowered &&
+      (match lowered.drop w.length with
+       | [] => true
+       | c :: _ => !isJsWord c)
+  boundedBy "lines".toList || boundedBy "line".toList
 
-/-- The first index at which `\s+lines?\b` matches, i.e. where the qualifier
-starts. Scans left to right, as the regex engine does. -/
-private def qualifierStart (cs : Array Char) : Option Nat :=
-  let rec go (i : Nat) (fuel : Nat) : Option Nat :=
-    match fuel with
-    | 0 => none
-    | fuel + 1 =>
-      if h : i < cs.size then
-        if isSpace cs[i] then
-          -- `\s+` is greedy and whitespace is never 'l', so the run must be
-          -- consumed whole before the word can match; no backtracking to model.
-          let rec skip (j : Nat) (f : Nat) : Nat :=
-            match f with
-            | 0 => j
-            | f + 1 => if h : j < cs.size then (if isSpace cs[j] then skip (j + 1) f else j) else j
-          let j := skip i cs.size
-          match matchLineWord cs j with
-          | some _ => some i
-          | none => go j fuel
-        else go (i + 1) fuel
-      else none
-  go 0 (cs.size + 1)
+/-- Everything before the first whitespace run followed by `line`/`lines` at a
+word boundary. Backtracking inside a whitespace run cannot help, so testing each
+maximal run is what the regex does. -/
+private def cutAtLineWord : List Char → List Char
+  | [] => []
+  | c :: tl =>
+    if isJsSpace c then
+      let run := (c :: tl).takeWhile isJsSpace
+      let after := (c :: tl).drop run.length
+      if startsWithLineWord (after.map Char.toLower) then [] else c :: cutAtLineWord tl
+    else c :: cutAtLineWord tl
 
-/--
-A line's name with any trailing " line"/" lines …" qualifier stripped, trimmed.
-Exported so the rail-stops cache normalises relations the same way.
--/
+/-- A line label stripped to its identifying token, as
+`lineName.replace(/\s+lines?\b.*$/i, "").trim()`: `"Metropolitan Line: Aldgate →
+Amersham"` → `"Metropolitan"`. A compound label keeps both words and matches no
+single-line relation, so an empty result means "no membership data", never
+"serves no stations". -/
 def lineBaseToken (lineName : String) : String :=
-  let cs := lineName.toList.toArray
-  match qualifierStart cs with
-  | none => lineName.trimAscii.toString
-  | some i => (String.ofList (cs.toList.take i)).trimAscii.toString
+  (String.ofList (cutAtLineWord lineName.toList)).trimAscii.toString
 
 /--
 The distinct mirror names containing `lineName`'s base token, case-insensitively,
@@ -216,6 +193,24 @@ def filterStationsByLineProximity
 -/
 
 -- lineBaseToken: the qualifier strip.
+#guard lineBaseToken "Metropolitan Line" == "Metropolitan"
+#guard lineBaseToken "Jubilee line: Stanmore → Stratford" == "Jubilee"
+#guard lineBaseToken "Circle and District lines" == "Circle and District"
+#guard lineBaseToken "Bakerloo" == "Bakerloo"
+-- `\s+` is required, so a label that is the word keeps it.
+#guard lineBaseToken "Lines" == "Lines"
+#guard lineBaseToken "Line" == "Line"
+-- `\b` after `lines?`: neither the greedy nor the backtracked arm reaches a boundary.
+#guard lineBaseToken "Northern linesman" == "Northern linesman"
+-- Not `line` at all — the shared prefix `li` must not be enough.
+#guard lineBaseToken "Docklands Light Railway" == "Docklands Light Railway"
+-- Greedy `\s+` spans the whole run; the first match wins and `.*$` eats the rest.
+#guard lineBaseToken "Metropolitan   Line" == "Metropolitan"
+#guard lineBaseToken "A Line B Line" == "A"
+#guard lineBaseToken "   Metropolitan Line   " == "Metropolitan"
+-- A label that strips to nothing — `railRelationsForLine` must then match nobody.
+#guard lineBaseToken " Line" == ""
+#guard lineBaseToken "" == ""
 #guard lineBaseToken "Victoria Line" == "Victoria"
 #guard lineBaseToken "Circle and District Lines" == "Circle and District"
 #guard lineBaseToken "North London line" == "North London"

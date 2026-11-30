@@ -1,4 +1,5 @@
 import Verified.Hsmm.FloatScore
+import Verified.FloatConst
 /-!
 # Probabilistic place assignment
 
@@ -212,7 +213,7 @@ where
 
 /-! ## Guards -/
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 
 /-- An hour profile concentrated on the given hours, equal mass each. -/
 private def profile (hours : List Nat) : List Float :=

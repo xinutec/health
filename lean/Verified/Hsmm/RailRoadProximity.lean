@@ -18,7 +18,8 @@ include trams; it asks which lines stop here, a different question.
 
 namespace Verified.Hsmm.RailRoadProximity
 
-open Verified.Hsmm.Observation (GpsPoint median bucketIndex)
+open Verified.Hsmm.Observation (GpsPoint bucketIndex)
+open Verified.FloatConst (median)
 
 /-- Rail-only OSM way subtypes. No `tram` — see the module note. -/
 def RAIL_ONLY_SUBTYPES : List String := ["rail", "subway", "light_rail", "narrow_gauge"]

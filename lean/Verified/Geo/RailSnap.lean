@@ -551,7 +551,7 @@ numbers its vertices differently. -/
 
 section Guards
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 
 private def lat0 : Float := 51.52
 private def lon0 : Float := -0.13

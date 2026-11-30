@@ -2,6 +2,7 @@ import Verified.Hsmm.Entry
 import Verified.Hsmm.TrainHopDuration
 import Verified.Hsmm.Transitions
 import Verified.Hsmm.Quantize
+import Verified.FloatConst
 /-!
 # Model assembly — factor composition + quantised tensor build
 
@@ -50,12 +51,6 @@ def durationLogProbFull (s : State) (d : Nat) (covered : Bool)
 def durationLogProbFrom (s : State) (d : Nat) (covered : Bool) (trainMin base : Float) : Float :=
   TrainHopDuration.trainHopDurationLogProbFrom s (Verified.FloatConst.natToFloat d) covered trainMin base
 
-theorem durationLogProbFull_eq (s : State) (d : Nat) (covered : Bool)
-    (fit : GammaFit) (minForMode trainMin : Float) :
-    durationLogProbFull s d covered fit minForMode trainMin
-      = durationLogProbFrom s d covered trainMin
-          (Duration.logDurationProb (Verified.FloatConst.natToFloat d) fit minForMode) := rfl
-
 /-- `transitionLogProb = transition(from,to) (+ chainContext)`, with `−∞ ⇒ −∞`:
     a hard zero (including the `placeNear` one) never gets the chain penalty.
     `chainVal` is the caller-resolved penalty. -/
@@ -80,7 +75,7 @@ def buildVector (n : Nat) (f : Nat → Float) : Array (Option Float) :=
 
 -- Parity with `buildHsmmModel`'s composition (sub-values are the sibling modules'
 -- own pinned constants; these guards pin the wiring).
-private def approxF (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 private def stt (m : Mode) (pid : Option Int) (ln : Option String) : State := ⟨m, pid, ln⟩
 private def prof : Array Float := ((Array.range 24).map (fun i => (i.toFloat + 1) / 300)).set! 3 0.0005
 private def gf (a b : Float) : GammaFit := ⟨a, b, 10⟩
@@ -98,7 +93,7 @@ private def gf (a b : Float) : GammaFit := ⟨a, b, 10⟩
   == 0                                                 -- hop relaxation
 #guard durationLogProbFull (stt .train none (some "Jubilee")) 1 false (gf 4 0.1333) 2 2
   == -10                                               -- uncovered → floor
-#guard approxF (durationLogProbFull (stt .train none (some "Jubilee")) 5 false (gf 4 0.13333333333333333) 2 2)
+#guard approx (durationLogProbFull (stt .train none (some "Jubilee")) 5 false (gf 4 0.13333333333333333) 2 2)
   (-5.6897244807614795)                                 -- logDur(5)
 
 -- transition = transition (+ chainContext), with the −∞ short-circuit
@@ -108,7 +103,7 @@ private def space : List State :=
 private def sl : Float := Transitions.defaultSelfLoop
 private def allNear : Int → String → Bool := fun _ _ => true
 #guard transitionLogProbFull allNear space sl space[0]! space[2]! 0 == -4.0943445622220995   -- no penalty → base
-#guard approxF (transitionLogProbFull allNear space sl space[0]! space[2]! (-0.05555555555555555))
+#guard approx (transitionLogProbFull allNear space sl space[0]! space[2]! (-0.05555555555555555))
   (-4.149900117777655)                                  -- base + chain penalty
 #guard transitionLogProbFull allNear space sl space[0]! space[1]! (-0.05555555555555555) == negInf  -- hard-zero short-circuits chain
 

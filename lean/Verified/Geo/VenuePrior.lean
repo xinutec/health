@@ -1,3 +1,4 @@
+import Verified.FloatConst
 /-!
 # Venue-plausibility scoring
 
@@ -479,7 +480,7 @@ def priorsOfEvents (events : List PriorEvent) : VenuePriors :=
 
 /-! ## Guards -/
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 private def approxO : Option Float → Option Float → Bool
   | none, none => true
   | some a, some b => approx a b

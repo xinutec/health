@@ -260,7 +260,7 @@ structure Fit where
   deriving Inhabited
 
 /-- Theil–Sen: the median of pairwise slopes, so a minority of corrupted fixes
-    cannot steer it. `Observation.median`'s 0 on an empty list is unreachable:
+    cannot steer it. `median`'s 0 on an empty list is unreachable:
     `c` and `madM` are only reached with `TRAJ_MIN_FIXES` points. -/
 def theilSen (pts : Array (Float × Float)) : Fit :=
   let slopes := (List.finRange pts.size).foldl (fun acc (i : Fin pts.size) =>
@@ -268,9 +268,9 @@ def theilSen (pts : Array (Float × Float)) : Fit :=
       if j.val > i.val && pts[j].1 != pts[i].1
       then acc ++ [(pts[j].2 - pts[i].2) / (pts[j].1 - pts[i].1)]
       else acc) acc) []
-  let v := if slopes.isEmpty then 0 else Verified.Hsmm.Observation.median slopes
-  let c := Verified.Hsmm.Observation.median (pts.toList.map (fun p => p.2 - v * p.1))
-  let madM := Verified.Hsmm.Observation.median
+  let v := if slopes.isEmpty then 0 else Verified.FloatConst.median slopes
+  let c := Verified.FloatConst.median (pts.toList.map (fun p => p.2 - v * p.1))
+  let madM := Verified.FloatConst.median
     (pts.toList.map (fun p => Float.abs (p.2 - (v * p.1 + c))))
   { v, c, madM }
 

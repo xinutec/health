@@ -366,7 +366,6 @@ def sweepWith (tb : Tables) (pre : Pre) (s0 w : Nat) (withBp : Bool := true) :
     FloatArray × Array Nat := Id.run do
   let L := tb.legs.size
   let B := tb.nBase
-  let T := tb.T
   let mut v := Verified.FloatConst.floats (w * L) negInf
   -- `m[l * w + k]`: the best path ending at `s0 + k` in a leg other than `l`,
   -- plus the transition into `l` at `s0 + k + 1` — by leg then minute, so a

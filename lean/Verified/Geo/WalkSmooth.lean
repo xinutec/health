@@ -1130,7 +1130,7 @@ against them, and a wobbly walk. Profiles are passed explicitly. Tolerance
 `1e-9` degrees (~0.1 mm), though these references happen to be bit-identical.
 -/
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 
 private def tptsApprox (a : Array SmoothedPoint) (b : List SmoothedPoint) : Bool :=
   a.size == b.length

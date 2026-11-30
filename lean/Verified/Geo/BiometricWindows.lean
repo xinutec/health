@@ -1,5 +1,6 @@
 import Verified.Geo.SegmentMerge
 import Verified.Hsmm.FloatScore
+import Verified.FloatConst
 /-!
 # Biometric window aggregations + the stay bridge
 
@@ -158,7 +159,7 @@ def peakCadenceForSegment (seg : Seg) (stepPoints : List StepPoint) : Float :=
 
 /-! ## Guards -/
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 private def approxO : Option Float → Option Float → Bool
   | none, none => true
   | some a, some b => approx a b

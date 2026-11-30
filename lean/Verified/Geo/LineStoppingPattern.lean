@@ -1,3 +1,4 @@
+import Verified.Geo.LineStations
 /-!
 # Stopping-pattern line disambiguation
 
@@ -18,6 +19,8 @@ hidden`). Every decision is exact. UNPROVEN; pinned by the `#guard`s.
 -/
 
 namespace Verified.Geo.LineStoppingPattern
+
+open Verified.Geo.LineStations (lineBaseToken)
 
 /-! ## Inputs -/
 
@@ -72,48 +75,11 @@ def DWELL_MIN_S : Float := 20
 
 def KMH_TO_MS : Float := 1 / 3.6
 
-/-! ## `lineBaseToken` — `lineName.replace(/\s+lines?\b.*$/i, "").trim()` -/
-
-/-- `\s`, ASCII half. -/
-private def isJsSpace (c : Char) : Bool :=
-  c == ' ' || c == '\t' || c == '\n' || c == '\r' || c.toNat == 0x0B || c.toNat == 0x0C
-
-/-- `\w` — `[A-Za-z0-9_]`. `Char.isAlphanum` is already ASCII-only. -/
-private def isJsWord (c : Char) : Bool := c.isAlphanum || c == '_'
-
-/-- Does this lower-cased tail begin `lines?\b`? `"linesman"` matches neither
-`"lines"` nor the backtracked `"line"`, each followed by a word character. -/
-private def startsWithLineWord (lowered : List Char) : Bool :=
-  let boundedBy (w : List Char) : Bool :=
-    w.isPrefixOf lowered &&
-      (match lowered.drop w.length with
-       | [] => true
-       | c :: _ => !isJsWord c)
-  boundedBy "lines".toList || boundedBy "line".toList
-
-/-- Everything before the first whitespace run followed by `line`/`lines` at a
-word boundary. Backtracking inside a whitespace run cannot help, so testing each
-maximal run is what the regex does. -/
-private def cutAtLineWord : List Char → List Char
-  | [] => []
-  | c :: tl =>
-    if isJsSpace c then
-      let run := (c :: tl).takeWhile isJsSpace
-      let after := (c :: tl).drop run.length
-      if startsWithLineWord (after.map Char.toLower) then [] else c :: cutAtLineWord tl
-    else c :: cutAtLineWord tl
-
-/-- A line label stripped to its identifying token: `"Metropolitan Line:
-Aldgate → Amersham"` → `"Metropolitan"`. A compound label keeps both words and
-matches no single-line relation, so an empty result means "no membership data",
-never "serves no stations". -/
-def lineBaseToken (lineName : String) : String :=
-  (String.ofList (cutAtLineWord lineName.toList)).trimAscii.toString
-
 /-! ## `normalizeStationName` and relation lookup -/
 
-/-- Lowercase alphanumerics only: `"King's Cross St. Pancras"` and
-`"King's Cross St Pancras"` normalize identically. -/
+/-- Lowercase ASCII alphanumerics only: `"King's Cross St. Pancras"` and
+`"King's Cross St Pancras"` normalize identically, and a non-ASCII letter is
+stripped (no mirrored station name has one). -/
 def normalizeStationName (name : String) : String :=
   String.ofList ((name.toList.map Char.toLower).filter Char.isAlphanum)
 
@@ -248,33 +214,15 @@ def pickLineByStoppingPattern (candidates : Array String) (board alight : String
       | #[only] => some only.1
       | _ => none
 
-/-! ### `lineBaseToken` -/
-
-#guard lineBaseToken "Metropolitan Line" == "Metropolitan"
-#guard lineBaseToken "Jubilee line: Stanmore → Stratford" == "Jubilee"
-#guard lineBaseToken "Circle and District lines" == "Circle and District"
-#guard lineBaseToken "Bakerloo" == "Bakerloo"
--- `\s+` is required, so a label that is the word keeps it.
-#guard lineBaseToken "Lines" == "Lines"
-#guard lineBaseToken "Line" == "Line"
--- `\b` after `lines?`: neither the greedy nor the backtracked arm reaches a boundary.
-#guard lineBaseToken "Northern linesman" == "Northern linesman"
--- Not `line` at all — the shared prefix `li` must not be enough.
-#guard lineBaseToken "Docklands Light Railway" == "Docklands Light Railway"
--- Greedy `\s+` spans the whole run; the first match wins and `.*$` eats the rest.
-#guard lineBaseToken "Metropolitan   Line" == "Metropolitan"
-#guard lineBaseToken "A Line B Line" == "A"
-#guard lineBaseToken "   Metropolitan Line   " == "Metropolitan"
--- A label that strips to nothing — `railRelationsForLine` must then match nobody.
-#guard lineBaseToken " Line" == ""
-#guard lineBaseToken "" == ""
-
 /-! ### `normalizeStationName` -/
 
 #guard normalizeStationName "King's Cross St. Pancras" == "kingscrossstpancras"
 #guard normalizeStationName "Kings Cross St Pancras" == "kingscrossstpancras"
 #guard normalizeStationName "Euston Square" == "eustonsquare"
 #guard normalizeStationName "  " == ""
+#guard normalizeStationName "Paddington (H&C Line)-Underground" == "paddingtonhclineunderground"
+#guard normalizeStationName "A1" == "a1"
+#guard normalizeStationName "—" == ""
 
 /-! ### Fixture: the Wembley Park → Finchley Road stretch
 

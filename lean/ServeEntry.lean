@@ -1183,7 +1183,7 @@ private def buildDurations (c : Verified.Hsmm.Assemble.ModelContext) (T S maxD h
       | some p, _ => p.legDur
       | none, _ => Verified.FloatConst.floats (legSlots.size * maxJ * T) Verified.FloatConst.negInf
     for d0 in [0:maxD] do
-      -- The gamma prior once per (class, d) (`durAt_eq_durAtFrom`); each delta
+      -- The gamma prior once per (class, d) (`durAt` is the two composed); each delta
       -- is taken against it, so a cell is its class's cell at `e`.
       let bases := reps.map fun rep => Verified.Hsmm.Assemble.durPriorBase c rep (d0 + 1)
       let qRefs := bases.map fun base =>

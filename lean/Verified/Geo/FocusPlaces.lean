@@ -1,5 +1,6 @@
 import Verified.Hsmm.FloatScore
 import Verified.Geo.Velocity
+import Verified.FloatConst
 /-!
 # Focus-place mining
 
@@ -600,7 +601,7 @@ def detectFocusPlaces (points : List RawPoint) : List Stay × List Cluster :=
 
 /-! ## Guards -/
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 
 /-- Midnight UTC on a Monday. -/
 private def DAY0 : Int := 1778457600

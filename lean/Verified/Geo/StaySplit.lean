@@ -33,13 +33,6 @@ def segMode (s : Seg) : String := s.refinedMode.getD s.mode
 
 open Verified.JsNum (jsRound)
 
-/-- The median: ascending sort, mean of the middle pair when even. -/
-def median (values : Array Float) : Float :=
-  let sorted := (values.toList.mergeSort (· ≤ ·)).toArray
-  if h : sorted.size = 0 then 0
-  else if sorted.size % 2 == 0 then (sorted[sorted.size / 2 - 1] + sorted[sorted.size / 2]) / 2
-  else sorted[sorted.size / 2]
-
 def sortedIn (points : Array PointF) (startTs endTs : Int) : Array PointF :=
   ((points.filter fun p => p.ts ≥ startTs && p.ts ≤ endTs).toList.mergeSort
     fun a b => a.ts ≤ b.ts).toArray
@@ -71,7 +64,7 @@ def walkRemainder (seg : Seg) (startTs endTs : Int) (points : Array PointF)
     let last := fixes[fixes.size - 1]
     let straight := haversineMeters fixes[0].lat fixes[0].lon last.lat last.lon
     { base with
-      avgSpeed := jsRound (median speeds * 10) / 10
+      avgSpeed := jsRound (Verified.FloatConst.median speeds.toList * 10) / 10
       maxSpeed := jsRound (speeds.foldl max fixes[0].speedKmh * 10) / 10
       -- The `min … 1` clamp is defensive only: a polyline's straight-line
       -- distance never exceeds its path length, so the ratio is ≤ 1 except for
@@ -88,7 +81,7 @@ namespace FootArrival
 
 open Verified.Geo.SegmentMerge (Seg)
 open Verified.Hsmm.FloatScore (haversineMeters)
-open Shed (PointF segMode sortedIn walkRemainder median)
+open Shed (PointF segMode sortedIn walkRemainder)
 open Verified.JsNum (jsRound)
 
 /-- Steps below this pace are standing, not walking. -/
@@ -161,7 +154,7 @@ private def footArrival (cur next : Seg) (points : Array PointF) : Option (Seg �
       let stay :=
         if staySpeeds.isEmpty then { next with startTs := arrivalTs, pointCount := 0 }
         else
-          let avg := jsRound (median staySpeeds * 10) / 10
+          let avg := jsRound (Verified.FloatConst.median staySpeeds.toList * 10) / 10
           let mx := jsRound ((staySpeeds.foldl max (staySpeeds[0]?.getD 0)) * 10) / 10
           { next with startTs := arrivalTs, pointCount := Int.ofNat stayFixes.size, avgSpeed := avg, maxSpeed := mx }
       return some (walk, stay)

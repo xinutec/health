@@ -429,7 +429,7 @@ def initAt (c : ModelContext) (s : Nat) : Float :=
 
 /-- The half of `durAt` that does not depend on the segment end: the state
     mode's duration prior at `d`. One per `(s, d)`; `durAtFrom` finishes each
-    `e` from it. `durAt_eq_durAtFrom` says the split is exact. -/
+    `e` from it; `durAt` is the two composed. -/
 def durPriorBase (c : ModelContext) (s d : Nat) : Float :=
   match c.states[s]? with
   | none => negInf
@@ -608,9 +608,6 @@ theorem durAtFrom_eq_W (c : ModelContext) (s d e : Nat) (base : Float) :
     and this reference cannot drift. -/
 def durAt (c : ModelContext) (s d e : Nat) : Float :=
   durAtFrom c s d e (durPriorBase c s d)
-
-theorem durAt_eq_durAtFrom (c : ModelContext) (s d e : Nat) :
-    durAt c s d e = durAtFrom c s d e (durPriorBase c s d) := rfl
 
 /-- What a transition into a stay gives back (`ModelContext.stayEntryLog`);
     `0` otherwise. -/

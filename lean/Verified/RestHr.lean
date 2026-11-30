@@ -22,21 +22,13 @@ the watch's steps instead of location.
 
 namespace Verified.RestHr
 
+open Verified.FloatConst (median)
+
 def SPIKE_BPM : Nat := 25
 def SPIKE_WINDOW_S : Int := 30
 def MIN_RUN : Nat := 15
 def SETTLE : Nat := 5
 def BLOCK : Nat := 5
-
-/-- The median of a non-empty list of floats: the middle one, or the mean of
-the two middles (Python's `statistics.median`). `0` for an empty list, which
-no caller passes. -/
-def median (xs : Array Float) : Float :=
-  let s := xs.qsort (· < ·)
-  let n := s.size
-  if n == 0 then 0
-  else if n % 2 == 1 then s[n / 2]!
-  else (s[n / 2 - 1]! + s[n / 2]!) / 2
 
 /-- Round half to even, as Python's `round` on a float that is an exact half. -/
 private def roundHalfEven (x : Float) : Nat :=
@@ -65,7 +57,7 @@ def despike (samples : Array (Int × Nat)) : Array (Int × Nat) := Id.run do
     while lo < samples.size && samples[lo]!.1 < t - SPIKE_WINDOW_S do lo := lo + 1
     while hi < samples.size && samples[hi]!.1 ≤ t + SPIKE_WINDOW_S do hi := hi + 1
     let window := (samples.extract lo hi).map fun (_, b) => Verified.FloatConst.natToFloat b
-    if (Verified.FloatConst.natToFloat v - median window).abs ≤ Verified.FloatConst.natToFloat SPIKE_BPM then out := out.push (t, v)
+    if (Verified.FloatConst.natToFloat v - median window.toList).abs ≤ Verified.FloatConst.natToFloat SPIKE_BPM then out := out.push (t, v)
   return out
 
 /-- Consecutive runs of an ascending list of minute indices. -/
@@ -114,18 +106,16 @@ def restDay (samples : Array (Int × Nat)) (stepMinutes : Array Int)
     let r := r.extract SETTLE r.size
     let mut i := 0
     while i + BLOCK ≤ r.size do
-      blocks := blocks.push (median ((r.extract i (i + BLOCK)).map fun m =>
-        median (byMinute.getD m #[])))
+      blocks := blocks.push (median ((r.extract i (i + BLOCK)).toList.map fun m =>
+        median (byMinute.getD m #[]).toList))
       i := i + BLOCK
   if blocks.isEmpty then return none
-  return some { medianBpm := median blocks, p25 := pct blocks 0.25, p75 := pct blocks 0.75
+  return some { medianBpm := median blocks.toList, p25 := pct blocks 0.25, p75 := pct blocks 0.75
                 p05 := pct blocks 0.05, p95 := pct blocks 0.95
                 restMinutes := blocks.size * BLOCK }
 
 /-! ## Guards -/
 
-#guard median #[3, 1, 2] == 2
-#guard median #[4, 1, 3, 2] == 2.5
 #guard pct #[1, 2, 3, 4, 5] 0.25 == 2       -- round(1.0) = 1 → 2
 #guard pct #[1, 2, 3, 4] 0.5 == 3           -- round(1.5) = 2 (half to even) → 3
 #guard pct #[1, 2, 3, 4, 5, 6] 0.5 == 3     -- round(2.5) = 2 (half to even) → 3

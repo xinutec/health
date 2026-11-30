@@ -3,6 +3,7 @@ import Verified.Geo.OsmCorridor
 import Verified.Geo.DisplayGate
 import Verified.Geo.EpisodeGeometry
 import Verified.Geo.Segments
+import Verified.FloatConst
 
 /-!
 # The road-match pass
@@ -167,7 +168,7 @@ accepts.
 
 section Guards
 
-private def approx (a b : Float) : Bool := Float.abs (a - b) < 1e-9
+open Verified.FloatConst (approx)
 private def p (la lo : Float) : Pt := ⟨la, lo⟩
 private def m (la lo ts : Float) : MPt := ⟨la, lo, ts⟩
 private def fx (ts : Int) (la lo sp : Float) : Fix := ⟨ts, la, lo, sp⟩

@@ -21,26 +21,19 @@ def lineIsNamed : Option String → Bool
   | none => false
   | some l => !Verified.Hsmm.Emissions.isPlaceholderLine l
 
-/-- The per-segment duration verdict. `covered` is the caller's "segment end has
-    a timestamp and the generator covers it"; `fit`/`minForMode` are the mode's
-    fit and floor; `trainMin` the train floor. -/
-def trainHopDurationLogProb (s : State) (d : Float) (covered : Bool)
-    (fit : GammaFit) (minForMode trainMin : Float) : Float :=
-  if s.mode == .train && lineIsNamed s.lineName && d < trainMin && covered then 0.0
-  else logDurationProb d fit minForMode
-
-/-- `trainHopDurationLogProb` with the per-mode prior handed in, so a caller
-    walking `e` computes `logDurationProb` once per `(s, d)`: the duration
-    tensor dominates the model build. `trainHopDurationLogProb_eq`: same term. -/
+/-- The per-segment duration verdict over the mode's prior `base` at `d`:
+    a covered train hop under the train floor is not penalised. `covered` is
+    the caller's "segment end has a timestamp and the generator covers it".
+    `base` is handed in so a caller walking `e` computes it once per `(s, d)`. -/
 def trainHopDurationLogProbFrom (s : State) (d : Float) (covered : Bool)
     (trainMin base : Float) : Float :=
   if s.mode == .train && lineIsNamed s.lineName && d < trainMin && covered then 0.0
   else base
 
-theorem trainHopDurationLogProb_eq (s : State) (d : Float) (covered : Bool)
-    (fit : GammaFit) (minForMode trainMin : Float) :
-    trainHopDurationLogProb s d covered fit minForMode trainMin
-      = trainHopDurationLogProbFrom s d covered trainMin (logDurationProb d fit minForMode) := rfl
+/-- `trainHopDurationLogProbFrom` over the mode's own fit and floor. -/
+def trainHopDurationLogProb (s : State) (d : Float) (covered : Bool)
+    (fit : GammaFit) (minForMode trainMin : Float) : Float :=
+  trainHopDurationLogProbFrom s d covered trainMin (logDurationProb d fit minForMode)
 
 -- Parity with the real closure (fall-through values are the pinned `logDurationProb`).
 private def tr (line : Option String) : State := ⟨.train, none, line⟩

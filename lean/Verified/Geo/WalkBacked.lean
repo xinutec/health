@@ -25,7 +25,7 @@ UNPROVEN; pinned by the `#guard`s.
 
 namespace Verified.Geo.WalkBacked
 
-open Verified.Geo.WalkableRoute (Pt Ways metersBetween routeOnWalkableIn buildWalkGraph WalkGraph)
+open Verified.Geo.WalkableRoute (Pt Ways metersBetween polylineLength routeOnWalkableIn buildWalkGraph WalkGraph)
 open Verified.Geo.WalkEscape (BadnessCtx TPt makeBadnessCtx)
 open Verified.FloatConst (natToFloat)
 
@@ -187,13 +187,6 @@ def unbackedSpans (ctx : BadnessCtx) (fixes : Array Fix) (drawn : Array TPt)
   | _, _ => pure ()
   return out
 
-private def lenM (pts : Array Pt) : Float := Id.run do
-  let mut len := ZERO
-  for h : k in [1:pts.size] do
-    have hk : k < pts.size := h.upper
-    len := len + metersBetween pts[k - 1] pts[k]
-  return len
-
 /-- The route for one unbacked edge, ends included, or `none`: an end off the
     map, no route, or a real detour. -/
 def routeFor (ctx : BadnessCtx) (graph : WalkGraph) (a b : Pt) : Option (Array Pt) :=
@@ -205,7 +198,7 @@ def routeFor (ctx : BadnessCtx) (graph : WalkGraph) (a b : Pt) : Option (Array P
   | none => none
   | some r =>
     let pts := (#[a] ++ r).push b
-    if lenM pts ≤ bound then some pts else none
+    if polylineLength pts ≤ bound then some pts else none
 
 /-- `drawn` with each unbacked edge between two on-map vertices routed along
     the map. An edge counts once more than the way tolerance of it is unbacked;
@@ -227,7 +220,7 @@ def backEdges (ctx : BadnessCtx) (fixes : Array Fix) (drawn : Array TPt)
     match route with
     | some pts =>
       if pathUnbackedM ctx sharp pts < bad then
-        let total := lenM pts
+        let total := polylineLength pts
         let mut run := ZERO
         for hk : k in [1:pts.size] do
           have hk' : k < pts.size := hk.upper
@@ -244,7 +237,7 @@ def backEdges (ctx : BadnessCtx) (fixes : Array Fix) (drawn : Array TPt)
   -- from within what the steps allow to beyond it.
   match budgetM with
   | some bar =>
-    if lenM (drawn.map (·.pt)) ≤ bar && lenM (out.map (·.pt)) > bar then return drawn
+    if polylineLength (drawn.map (·.pt)) ≤ bar && polylineLength (out.map (·.pt)) > bar then return drawn
   | none => pure ()
   return out
 

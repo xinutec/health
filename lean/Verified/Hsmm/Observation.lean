@@ -1,4 +1,5 @@
 import Verified.Fix
+import Verified.FloatConst
 /-!
 # Per-minute observation tensor
 
@@ -12,6 +13,8 @@ transcendentals). UNPROVEN; pinned by the `#guard`s.
 -/
 
 namespace Verified.Hsmm.Observation
+
+open Verified.FloatConst (median)
 
 def SECONDS_PER_MINUTE : Int := 60
 def WATCH_LIVENESS_WINDOW_MIN : Nat := 5
@@ -68,19 +71,6 @@ structure ObsRow where
   firstFix : Option Fix := none
   lastFix : Option Fix := none
   deriving Inhabited, BEq
-
-/-- `median`: sort ascending, then the middle (even length averages the two
-    central values, in ascending order). Empty → 0. -/
-def median (values : List Float) : Float :=
-  if h0 : values.length = 0 then 0 else
-  let sorted := (values.mergeSort (fun a b => decide (a ≤ b))).toArray
-  have hs : sorted.size = values.length := by simp [sorted]
-  let mid := sorted.size / 2
-  have hmid : mid < sorted.size := by omega
-  if h2 : sorted.size % 2 = 0 then
-    have hm1 : mid - 1 < sorted.size := by omega
-    (sorted[mid-1] + sorted[mid]) / 2
-  else sorted[mid]
 
 /-- `mean` — sum in original (insertion) order / length. Empty → 0. Order is
     load-bearing: float addition is not associative. -/
