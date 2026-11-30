@@ -607,92 +607,25 @@ theorem sCell_eq {d : PData} {P : Problem} (hag : Agrees (toModel d) P) (hin : I
   · rw [if_neg hc, if_neg hc]; rfl
 
 
-/-- The walk over any cell source: `walk`'s shape, cells and tensors decoded
-with `dec`. Equal to `walk` wherever the cells are `col`'s (`pWalkC_eq`). -/
-def pWalkC (m : PModel) (cell : Nat → Nat → Nat → Nat) : (t s τ : Nat) → Option (List Seg)
-  | t, s, τ =>
-    if _hτ : τ = 0 then none
-    else if _hs0 : t + 1 - τ = 0 then some [⟨s, τ⟩]
-    else
-      match pickBest
-          (fun p : Nat × Nat =>
-            dec (cell (t + 1 - τ - 1) p.1 p.2) + dec (m.dur p.1 p.2 (t + 1 - τ - 1))
-              + dec (m.trans p.1 s (t + 1 - τ - 1 + 1)))
-          ((List.range m.S).flatMap fun sp =>
-            if sp == s then []
-            else (List.range m.maxD).map fun τ0 => (sp, τ0 + 1)) with
-      | none => none
-      | some ((sp, τ'), _) => (pWalkC m cell (t + 1 - τ - 1) sp τ').map (⟨s, τ⟩ :: ·)
-  termination_by t _ _ => t
-  decreasing_by omega
+/-- The walk over any cell source, cells and tensors decoded with `dec`. Equal
+to `walk` wherever the cells are `col`'s (`pWalkC_eq`). -/
+def pWalkC (m : PModel) (cell : Nat → Nat → Nat → Nat) : (t s τ : Nat) → Option (List Seg) :=
+  walkBy m.S m.maxD fun b s p =>
+    dec (cell b p.1 p.2) + dec (m.dur p.1 p.2 b) + dec (m.trans p.1 s (b + 1))
 
 theorem pWalkC_eq {m : PModel} {P : Problem} (hag : Agrees m P) (hin : InBounds P)
     (cell : Nat → Nat → Nat → Nat) {B : Nat} (hB : B ≤ pTMax)
-    (hcols : ∀ t s τ, t < B → s < P.S → 1 ≤ τ → τ ≤ P.maxD → cell t s τ = enc (col P t s τ)) :
-    ∀ (t s τ : Nat), t < B → pWalkC m cell t s τ = walk P t s τ
-  | t, s, τ => by
-    intro htB
-    have ht : t < pTMax := Nat.lt_of_lt_of_le htB hB
-    rw [pWalkC, walk]
-    by_cases hτ : τ = 0
-    · rw [dif_pos hτ, dif_pos hτ]
-    · rw [dif_neg hτ, dif_neg hτ]
-      by_cases hs0 : t + 1 - τ = 0
-      · rw [dif_pos hs0, dif_pos hs0]
-      · rw [dif_neg hs0, dif_neg hs0]
-        rw [hag.S, hag.maxD]
-        have hpick :
-            pickBest
-                (fun p : Nat × Nat =>
-                  dec (cell (t + 1 - τ - 1) p.1 p.2)
-                    + dec (m.dur p.1 p.2 (t + 1 - τ - 1))
-                    + dec (m.trans p.1 s (t + 1 - τ - 1 + 1)))
-                ((List.range P.S).flatMap fun sp =>
-                  if sp == s then []
-                  else (List.range P.maxD).map fun τ0 => (sp, τ0 + 1))
-              = pickBest
-                  (fun p : Nat × Nat =>
-                    col P (t + 1 - τ - 1) p.1 p.2
-                      + P.dur p.1 p.2 (t + 1 - τ - 1)
-                      + P.trans p.1 s (t + 1 - τ - 1 + 1))
-                  ((List.range P.S).flatMap fun sp =>
-                    if sp == s then []
-                    else (List.range P.maxD).map fun τ0 => (sp, τ0 + 1)) := by
-          apply pickBest_congr
-          intro p hp
-          simp only [List.mem_flatMap, List.mem_range] at hp
-          obtain ⟨sp, hspS, hp2⟩ := hp
-          cases hb : sp == s with
-          | true => rw [hb] at hp2; simp at hp2
-          | false =>
-            rw [hb] at hp2
-            simp only [Bool.false_eq_true, if_false, List.mem_map, List.mem_range] at hp2
-            obtain ⟨τ0, hτ0, hEq⟩ := hp2
-            subst hEq
-            dsimp only
-            rw [hcols (t + 1 - τ - 1) sp (τ0 + 1) (by omega) hspS (by omega) (by omega),
-              hag.dur, hag.trans,
-              dec_enc (by simp only [pOB, pOff]; omega) (hin.dur sp (τ0 + 1) (t + 1 - τ - 1)),
-              dec_enc (by simp only [pOB, pOff]; omega)
-                (hin.trans sp s (t + 1 - τ - 1 + 1)),
-              dec_enc (M := colB (t + 1 - τ - 1))
-                (by simp only [colB, pEB, pOB, pOff, pTMax] at ht ⊢; omega)
-                (col_bounded hin (t + 1 - τ - 1) sp (τ0 + 1))]
-        rw [hpick]
-        cases hq : pickBest
-            (fun p : Nat × Nat =>
-              col P (t + 1 - τ - 1) p.1 p.2 + P.dur p.1 p.2 (t + 1 - τ - 1)
-                + P.trans p.1 s (t + 1 - τ - 1 + 1))
-            ((List.range P.S).flatMap fun sp =>
-              if sp == s then []
-              else (List.range P.maxD).map fun τ0 => (sp, τ0 + 1)) with
-        | none => rfl
-        | some q =>
-          obtain ⟨⟨sp, τ'⟩, sc⟩ := q
-          dsimp only
-          rw [pWalkC_eq hag hin cell hB hcols (t + 1 - τ - 1) sp τ' (by omega)]
-  termination_by t _ _ => t
-  decreasing_by omega
+    (hcols : ∀ t s τ, t < B → s < P.S → 1 ≤ τ → τ ≤ P.maxD → cell t s τ = enc (col P t s τ))
+    (t s τ : Nat) (htB : t < B) : pWalkC m cell t s τ = walk P t s τ := by
+  rw [pWalkC, walk, hag.S, hag.maxD]
+  refine walkBy_congr (B := B) (fun b s' sp τ' hb hsp h1 hm => ?_) t s τ htB
+  have ht : b < pTMax := Nat.lt_of_lt_of_le hb hB
+  show dec (cell b sp τ') + dec (m.dur sp τ' b) + dec (m.trans sp s' (b + 1)) = _
+  rw [hcols b sp τ' hb hsp h1 hm, hag.dur, hag.trans,
+    dec_enc (by simp only [pOB, pOff]; omega) (hin.dur sp τ' b),
+    dec_enc (by simp only [pOB, pOff]; omega) (hin.trans sp s' (b + 1)),
+    dec_enc (M := colB b) (by simp only [colB, pEB, pOB, pOff, pTMax] at ht ⊢; omega)
+      (col_bounded hin b sp τ')]
 
 
 /-! ## The pick, in `Nat`
@@ -860,7 +793,7 @@ theorem sWalk_eq {d : PData} {P : Problem} (hag : Agrees (toModel d) P) (hin : I
     intro ht
     have hS : d.S = P.S := hag.S
     have hM : d.maxD = P.maxD := hag.maxD
-    rw [sWalk, pWalkC]
+    rw [sWalk, pWalkC, walkBy]
     by_cases hτ : τ = 0
     · rw [dif_pos hτ, dif_pos hτ]
     · rw [dif_neg hτ, dif_neg hτ]
@@ -935,7 +868,7 @@ theorem sDecode_eq {d : PData} {P : Problem} (hag : Agrees (toModel d) P) (hin :
   have hS : d.S = P.S := hag.S
   have hM : d.maxD = P.maxD := hag.maxD
   have hTT : d.T = P.T := hag.T
-  unfold sDecode sDecodeWith decode
+  unfold sDecode sDecodeWith decode finishBy
   rw [hTT]
   by_cases hTz : P.T = 0
   · rw [if_pos hTz, if_pos hTz]

@@ -430,6 +430,25 @@ theorem pathCost_snoc_eq {g : Graph} :
           show some (wab + (crest + ew)) = some (c + ew)
           exact congrArg some (by omega)
 
+/-- One step of the chain from a vertex inside the graph. -/
+theorem chainList_succ {prev : Array Nat} {n fuel v : Nat} (hvn : v < n) :
+    chainList prev n (fuel + 1) v = v :: chainList prev n fuel (prev.getD v n) := by
+  show (if v ≥ n then [] else v :: chainList prev n fuel (prev.getD v n)) = _
+  rw [if_neg (by omega)]
+
+/-- No fuel completes no chain from a vertex inside the graph. -/
+theorem chainList_zero_incomplete {prev : Array Nat} {n v : Nat} (hvn : v < n) :
+    chainList prev n 0 v ≠ chainList prev n 1 v := by
+  rw [chainList_succ hvn, show chainList prev n 0 v = [] from rfl]
+  simp
+
+/-- A chain complete at `fuel + 1` leaves its tail complete at `fuel`. -/
+theorem chainList_complete_tail {prev : Array Nat} {n fuel v : Nat} (hvn : v < n)
+    (hcomp : chainList prev n (fuel + 1) v = chainList prev n (fuel + 2) v) :
+    chainList prev n fuel (prev.getD v n) = chainList prev n (fuel + 1) (prev.getD v n) := by
+  rw [chainList_succ hvn, chainList_succ hvn] at hcomp
+  exact ((List.cons.injEq _ _ _ _).mp hcomp).2
+
 /-- The route cost equals the target distance: the reversed `prev` chain from a
 done `v`, given fuel to reach the sentinel, costs exactly `dist[v]`
 (`done_dist_step` per step, `PInv`, `SInv` at the base). -/
@@ -444,28 +463,12 @@ theorem chainList_pathCost_eq {g : Graph} {maxR src L : Nat} {s : LState}
   induction fuel with
   | zero =>
     intro v hvdone hcomp
-    exfalso
-    have hvn : v < g.n := done_lt hds hvdone
-    rw [show chainList s.prev g.n 1 v = [v] by
-        show (if v ≥ g.n then [] else v :: chainList s.prev g.n 0 (s.prev.getD v g.n)) = [v]
-        rw [if_neg (by omega)]; rfl,
-      show chainList s.prev g.n 0 v = [] from rfl] at hcomp
-    exact absurd hcomp (by simp)
+    exact absurd hcomp (chainList_zero_incomplete (done_lt hds hvdone))
   | succ fuel ih =>
     intro v hvdone hcomp
     have hvn : v < g.n := done_lt hds hvdone
-    have hcons : chainList s.prev g.n (fuel + 1) v
-        = v :: chainList s.prev g.n fuel (s.prev.getD v g.n) := by
-      show (if v ≥ g.n then [] else v :: chainList s.prev g.n fuel (s.prev.getD v g.n)) = _
-      rw [if_neg (by omega)]
-    have hcomp_rest : chainList s.prev g.n fuel (s.prev.getD v g.n)
-        = chainList s.prev g.n (fuel + 1) (s.prev.getD v g.n) := by
-      have h3 : chainList s.prev g.n (fuel + 2) v
-          = v :: chainList s.prev g.n (fuel + 1) (s.prev.getD v g.n) := by
-        show (if v ≥ g.n then [] else v :: chainList s.prev g.n (fuel + 1) (s.prev.getD v g.n)) = _
-        rw [if_neg (by omega)]
-      rw [hcons, h3] at hcomp
-      exact ((List.cons.injEq _ _ _ _).mp hcomp).2
+    have hcons := chainList_succ (prev := s.prev) (fuel := fuel) hvn
+    have hcomp_rest := chainList_complete_tail hvn hcomp
     have hvdist_ne : s.dist.getD v none ≠ none := by
       obtain ⟨d, hd, _⟩ := hL.dle v hvdone; rw [hd]; simp
     rw [hcons, List.reverse_cons]
@@ -547,28 +550,12 @@ theorem chainList_getLast?_src {g : Graph} {src L : Nat} {s : LState}
   induction fuel with
   | zero =>
     intro v hvdone hcomp
-    exfalso
-    have hvn : v < g.n := done_lt hds hvdone
-    rw [show chainList s.prev g.n 1 v = [v] by
-        show (if v ≥ g.n then [] else v :: chainList s.prev g.n 0 (s.prev.getD v g.n)) = [v]
-        rw [if_neg (by omega)]; rfl,
-      show chainList s.prev g.n 0 v = [] from rfl] at hcomp
-    exact absurd hcomp (by simp)
+    exact absurd hcomp (chainList_zero_incomplete (done_lt hds hvdone))
   | succ fuel ih =>
     intro v hvdone hcomp
     have hvn : v < g.n := done_lt hds hvdone
-    have hcons : chainList s.prev g.n (fuel + 1) v
-        = v :: chainList s.prev g.n fuel (s.prev.getD v g.n) := by
-      show (if v ≥ g.n then [] else v :: chainList s.prev g.n fuel (s.prev.getD v g.n)) = _
-      rw [if_neg (by omega)]
-    have hcomp_rest : chainList s.prev g.n fuel (s.prev.getD v g.n)
-        = chainList s.prev g.n (fuel + 1) (s.prev.getD v g.n) := by
-      have h3 : chainList s.prev g.n (fuel + 2) v
-          = v :: chainList s.prev g.n (fuel + 1) (s.prev.getD v g.n) := by
-        show (if v ≥ g.n then [] else v :: chainList s.prev g.n (fuel + 1) (s.prev.getD v g.n)) = _
-        rw [if_neg (by omega)]
-      rw [hcons, h3] at hcomp
-      exact ((List.cons.injEq _ _ _ _).mp hcomp).2
+    have hcons := chainList_succ (prev := s.prev) (fuel := fuel) hvn
+    have hcomp_rest := chainList_complete_tail hvn hcomp
     have hvdist_ne : s.dist.getD v none ≠ none := by
       obtain ⟨d, hd, _⟩ := hL.dle v hvdone; rw [hd]; simp
     rw [hcons]

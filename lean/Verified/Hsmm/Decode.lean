@@ -168,24 +168,84 @@ theorem pickL_eq (P : Problem) (hmaxD : 1 ≤ P.maxD) (s t' : Nat) :
     simp [Score.listMax_cons]
   · simp
 
-/-- Reconstruct the (reversed) optimal segmentation from cell `(s, τ)` at
-minute `t` by re-searching each boundary argmax. -/
-def walk (P : Problem) : (t : Nat) → (s τ : Nat) → Option (List Seg)
+/-- `pickBest` only looks at values on members. -/
+theorem pickBest_congr {α : Type} {f g : α → Score} :
+    ∀ (l : List α), (∀ x ∈ l, f x = g x) → pickBest f l = pickBest g l := by
+  intro l
+  induction l with
+  | nil => intro _; rfl
+  | cons x xs ih =>
+    intro h
+    simp only [pickBest]
+    rw [ih fun y hy => h y (List.mem_cons_of_mem _ hy), h x (List.mem_cons_self ..)]
+
+/-- Reconstruct the (reversed) segmentation from cell `(s, τ)` at minute `t` by
+re-searching each boundary's argmax under `sc b s (sp, τ')`: the score of the
+path that ends at minute `b` in `sp` after `τ'` minutes and then enters `s`.
+`sc b` is applied once per boundary, so a source that rebuilds a column there
+does it once. -/
+def walkBy (S maxD : Nat) (sc : Nat → Nat → Nat × Nat → Score) :
+    (t : Nat) → (s τ : Nat) → Option (List Seg)
   | t, s, τ =>
     if _hτ : τ = 0 then none
     else if _hs0 : t + 1 - τ = 0 then some [⟨s, τ⟩]
     else
-      match pickBest
-          (fun p : Nat × Nat =>
-            col P (t + 1 - τ - 1) p.1 p.2 + P.dur p.1 p.2 (t + 1 - τ - 1)
-              + P.trans p.1 s (t + 1 - τ - 1 + 1))
-          ((List.range P.S).flatMap fun sp =>
+      match pickBest (sc (t + 1 - τ - 1) s)
+          ((List.range S).flatMap fun sp =>
             if sp == s then []
-            else (List.range P.maxD).map fun τ0 => (sp, τ0 + 1)) with
+            else (List.range maxD).map fun τ0 => (sp, τ0 + 1)) with
       | none => none
-      | some ((sp, τ'), _) => (walk P (t + 1 - τ - 1) sp τ').map (⟨s, τ⟩ :: ·)
+      | some ((sp, τ'), _) => (walkBy S maxD sc (t + 1 - τ - 1) sp τ').map (⟨s, τ⟩ :: ·)
   termination_by t _ _ => t
   decreasing_by omega
+
+/-- Two score sources that agree on every candidate before minute `B` walk
+alike from any cell before `B`. -/
+theorem walkBy_congr {S maxD B : Nat} {sc sc' : Nat → Nat → Nat × Nat → Score}
+    (h : ∀ b s sp τ, b < B → sp < S → 1 ≤ τ → τ ≤ maxD → sc b s (sp, τ) = sc' b s (sp, τ)) :
+    ∀ (t s τ : Nat), t < B → walkBy S maxD sc t s τ = walkBy S maxD sc' t s τ
+  | t, s, τ => by
+    intro ht
+    rw [walkBy, walkBy]
+    by_cases hτ : τ = 0
+    · rw [dif_pos hτ, dif_pos hτ]
+    · rw [dif_neg hτ, dif_neg hτ]
+      by_cases hs0 : t + 1 - τ = 0
+      · rw [dif_pos hs0, dif_pos hs0]
+      · rw [dif_neg hs0, dif_neg hs0]
+        have hpick : pickBest (sc (t + 1 - τ - 1) s)
+              ((List.range S).flatMap fun sp =>
+                if sp == s then [] else (List.range maxD).map fun τ0 => (sp, τ0 + 1))
+            = pickBest (sc' (t + 1 - τ - 1) s)
+              ((List.range S).flatMap fun sp =>
+                if sp == s then [] else (List.range maxD).map fun τ0 => (sp, τ0 + 1)) := by
+          apply pickBest_congr
+          intro p hp
+          simp only [List.mem_flatMap, List.mem_range] at hp
+          obtain ⟨sp, hspS, hp2⟩ := hp
+          cases hb : sp == s with
+          | true => rw [hb] at hp2; simp at hp2
+          | false =>
+            rw [hb] at hp2
+            simp only [Bool.false_eq_true, if_false, List.mem_map, List.mem_range] at hp2
+            obtain ⟨τ0, hτ0, hEq⟩ := hp2
+            subst hEq
+            exact h (t + 1 - τ - 1) s sp (τ0 + 1) (by omega) hspS (by omega) (by omega)
+        rw [hpick]
+        cases hq : pickBest (sc' (t + 1 - τ - 1) s)
+            ((List.range S).flatMap fun sp =>
+              if sp == s then [] else (List.range maxD).map fun τ0 => (sp, τ0 + 1)) with
+        | none => rfl
+        | some q =>
+          obtain ⟨⟨sp, τ'⟩, _⟩ := q
+          dsimp only
+          rw [walkBy_congr h (t + 1 - τ - 1) sp τ' (by omega)]
+  termination_by t _ _ => t
+  decreasing_by omega
+
+/-- The reference walk: each boundary re-searched over `col`. -/
+def walk (P : Problem) : (t : Nat) → (s τ : Nat) → Option (List Seg) :=
+  walkBy P.S P.maxD fun b s p => col P b p.1 p.2 + P.dur p.1 p.2 b + P.trans p.1 s (b + 1)
 
 /-- The walk succeeds from any finite cell and returns an open prefix that is
 structurally sound and achieves the cell's value exactly. -/
@@ -208,7 +268,7 @@ theorem walk_spec (P : Problem) (hmaxD : 1 ≤ P.maxD) :
     obtain ⟨hτ1, hτmax, hτt⟩ := hcond
     have hcolval : col P t s τ = openVal P (t + 1 - τ) s τ := by
       rw [hinv, if_pos ⟨hτ1, hτmax, hτt⟩]
-    rw [walk]
+    rw [walk, walkBy]
     rw [dif_neg (by omega : ¬τ = 0)]
     by_cases hs0 : t + 1 - τ = 0
     · rw [dif_pos hs0]
@@ -277,6 +337,7 @@ theorem walk_spec (P : Problem) (hmaxD : 1 ≤ P.maxD) :
           Score.ne_negInf_of_add_left (Score.ne_negInf_of_add_left hscne)
         obtain ⟨rest', hwalk, hsum', hbounds', hadj', hscore'⟩ :=
           walk_spec P hmaxD (t + 1 - τ - 1) sp τ' hspS hcol'
+        rw [walk] at hwalk
         rw [hwalk]
         refine ⟨⟨sp, τ'⟩ :: rest', rfl, ?_, ?_, ?_, ?_⟩
         · simp only [List.map_cons, List.sum_cons] at hsum' ⊢
@@ -314,19 +375,40 @@ theorem walk_spec (P : Problem) (hmaxD : 1 ≤ P.maxD) :
   termination_by t _ _ => t
   decreasing_by omega
 
+/-- The final pick over the last minute's cells under `final`, then the walk
+`wk` from the winner. -/
+def finishBy (S maxD : Nat) (final : Nat × Nat → Score)
+    (wk : Nat → Nat → Option (List Seg)) : Option DecodeResult :=
+  match pickBest final
+      ((List.range S).flatMap fun s => (List.range maxD).map fun τ0 => (s, τ0 + 1)) with
+  | none => none
+  | some ((s, τ), best) =>
+    match wk s τ with
+    | none => none
+    | some rsegs => some ⟨(toPath rsegs.reverse).toArray, best⟩
+
+/-- Final scores that agree on every cell, and walks that agree, finish alike. -/
+theorem finishBy_congr {S maxD : Nat} {f g : Nat × Nat → Score}
+    {w w' : Nat → Nat → Option (List Seg)}
+    (hf : ∀ s τ, s < S → 1 ≤ τ → τ ≤ maxD → f (s, τ) = g (s, τ))
+    (hw : ∀ s τ, w s τ = w' s τ) : finishBy S maxD f w = finishBy S maxD g w' := by
+  have hpick : pickBest f
+        ((List.range S).flatMap fun s => (List.range maxD).map fun τ0 => (s, τ0 + 1))
+      = pickBest g
+        ((List.range S).flatMap fun s => (List.range maxD).map fun τ0 => (s, τ0 + 1)) := by
+    apply pickBest_congr
+    intro p hp
+    simp only [List.mem_flatMap, List.mem_range, List.mem_map] at hp
+    obtain ⟨s, hs, τ0, hτ0, hEq⟩ := hp
+    subst hEq
+    exact hf s (τ0 + 1) hs (by omega) (by omega)
+  simp only [finishBy, hpick, hw]
+
 /-- The verified decoder: `pickBest` over final cells, then `walk`. -/
 def decode (P : Problem) : Option DecodeResult :=
   if P.T = 0 then some ⟨#[], Score.zero⟩
-  else
-    match pickBest
-        (fun p : Nat × Nat => col P (P.T - 1) p.1 p.2 + P.dur p.1 p.2 (P.T - 1))
-        ((List.range P.S).flatMap fun s =>
-          (List.range P.maxD).map fun τ0 => (s, τ0 + 1)) with
-    | none => none
-    | some ((s, τ), best) =>
-      match walk P (P.T - 1) s τ with
-      | none => none
-      | some rsegs => some ⟨(toPath rsegs.reverse).toArray, best⟩
+  else finishBy P.S P.maxD
+    (fun p => col P (P.T - 1) p.1 p.2 + P.dur p.1 p.2 (P.T - 1)) (walk P (P.T - 1))
 
 /-- The final-cell candidate maximum is the (proved) trellis closure. -/
 theorem finalMax_eq (P : Problem) (hT : P.T ≠ 0) :
@@ -348,7 +430,7 @@ theorem finalMax_eq (P : Problem) (hT : P.T ≠ 0) :
 /-- `decode` returns `none` exactly when no segmentation scores above `-∞`. -/
 theorem decode_none_iff (P : Problem) (hT : P.T ≠ 0) :
     decode P = none ↔ oracleBest P = Score.negInf := by
-  rw [decode, if_neg hT]
+  rw [decode, if_neg hT, finishBy]
   constructor
   · intro h
     cases hp : pickBest
@@ -409,7 +491,7 @@ theorem decode_correct (P : Problem) {r : DecodeResult} (h : decode P = some r) 
     · have h2 := trellisScore_eq_oracleBest P
       rw [trellisScore, if_pos hT] at h2
       exact h2
-  · rw [if_neg hT] at h
+  · rw [if_neg hT, finishBy] at h
     cases hp : pickBest
         (fun p : Nat × Nat => col P (P.T - 1) p.1 p.2 + P.dur p.1 p.2 (P.T - 1))
         ((List.range P.S).flatMap fun s =>

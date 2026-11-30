@@ -19,17 +19,6 @@ theorem getD_of_lt {α : Type} (a : Array α) (i : Nat) {d : α} (h : i < a.size
     a.getD i d = a[i] :=
   (Array.getElem_eq_getD (h := h) d).symm
 
-/-- `pickBest` only looks at values on members. -/
-theorem pickBest_congr {α : Type} {f g : α → Score} :
-    ∀ (l : List α), (∀ x ∈ l, f x = g x) → pickBest f l = pickBest g l := by
-  intro l
-  induction l with
-  | nil => intro _; rfl
-  | cons x xs ih =>
-    intro h
-    simp only [pickBest]
-    rw [ih fun y hy => h y (List.mem_cons_of_mem _ hy), h x (List.mem_cons_self ..)]
-
 /-- Flat-index arithmetic: the cell `(s, τ0)` of a row-major `S × maxD` array. -/
 theorem idx_div {s τ0 maxD : Nat} (hτ : τ0 < maxD) : (s * maxD + τ0) / maxD = s := by
   rw [Nat.mul_comm, Nat.mul_add_div (by omega), Nat.div_eq_of_lt hτ]
@@ -179,81 +168,18 @@ def lookupCol (P : Problem) (cols : Array (Array Score)) (t s τ : Nat) : Score 
   ((cols.getD t #[]).getD (s * P.maxD + (τ - 1)) .negInf)
 
 /-- `walk`, reading the prebuilt columns instead of recomputing `col`. -/
-def walkFast (P : Problem) (cols : Array (Array Score)) : (t s τ : Nat) → Option (List Seg)
-  | t, s, τ =>
-    if _hτ : τ = 0 then none
-    else if _hs0 : t + 1 - τ = 0 then some [⟨s, τ⟩]
-    else
-      match pickBest
-          (fun p : Nat × Nat =>
-            lookupCol P cols (t + 1 - τ - 1) p.1 p.2 + P.dur p.1 p.2 (t + 1 - τ - 1)
-              + P.trans p.1 s (t + 1 - τ - 1 + 1))
-          ((List.range P.S).flatMap fun sp =>
-            if sp == s then []
-            else (List.range P.maxD).map fun τ0 => (sp, τ0 + 1)) with
-      | none => none
-      | some ((sp, τ'), _) => (walkFast P cols (t + 1 - τ - 1) sp τ').map (⟨s, τ⟩ :: ·)
-  termination_by t _ _ => t
-  decreasing_by omega
+def walkFast (P : Problem) (cols : Array (Array Score)) : (t s τ : Nat) → Option (List Seg) :=
+  walkBy P.S P.maxD fun b s p => lookupCol P cols b p.1 p.2 + P.dur p.1 p.2 b + P.trans p.1 s (b + 1)
 
 theorem walkFast_eq (P : Problem) (cols : Array (Array Score)) (tmax : Nat)
     (hcols : ∀ t s τ, t ≤ tmax → s < P.S → 1 ≤ τ → τ ≤ P.maxD →
-      lookupCol P cols t s τ = col P t s τ) :
-    ∀ (t s τ : Nat), t ≤ tmax → walkFast P cols t s τ = walk P t s τ
-  | t, s, τ => by
-    intro ht
-    rw [walkFast, walk]
-    by_cases hτ : τ = 0
-    · rw [dif_pos hτ, dif_pos hτ]
-    · rw [dif_neg hτ, dif_neg hτ]
-      by_cases hs0 : t + 1 - τ = 0
-      · rw [dif_pos hs0, dif_pos hs0]
-      · rw [dif_neg hs0, dif_neg hs0]
-        have hpick :
-            pickBest
-                (fun p : Nat × Nat =>
-                  lookupCol P cols (t + 1 - τ - 1) p.1 p.2
-                    + P.dur p.1 p.2 (t + 1 - τ - 1)
-                    + P.trans p.1 s (t + 1 - τ - 1 + 1))
-                ((List.range P.S).flatMap fun sp =>
-                  if sp == s then []
-                  else (List.range P.maxD).map fun τ0 => (sp, τ0 + 1))
-              = pickBest
-                  (fun p : Nat × Nat =>
-                    col P (t + 1 - τ - 1) p.1 p.2
-                      + P.dur p.1 p.2 (t + 1 - τ - 1)
-                      + P.trans p.1 s (t + 1 - τ - 1 + 1))
-                  ((List.range P.S).flatMap fun sp =>
-                    if sp == s then []
-                    else (List.range P.maxD).map fun τ0 => (sp, τ0 + 1)) := by
-          apply pickBest_congr
-          intro p hp
-          simp only [List.mem_flatMap, List.mem_range] at hp
-          obtain ⟨sp, hspS, hp2⟩ := hp
-          cases hb : sp == s with
-          | true => rw [hb] at hp2; simp at hp2
-          | false =>
-            rw [hb] at hp2
-            simp only [Bool.false_eq_true, if_false, List.mem_map, List.mem_range] at hp2
-            obtain ⟨τ0, hτ0, hEq⟩ := hp2
-            subst hEq
-            dsimp only
-            rw [hcols (t + 1 - τ - 1) sp (τ0 + 1) (by omega) hspS (by omega) (by omega)]
-        rw [hpick]
-        cases hq : pickBest
-            (fun p : Nat × Nat =>
-              col P (t + 1 - τ - 1) p.1 p.2 + P.dur p.1 p.2 (t + 1 - τ - 1)
-                + P.trans p.1 s (t + 1 - τ - 1 + 1))
-            ((List.range P.S).flatMap fun sp =>
-              if sp == s then []
-              else (List.range P.maxD).map fun τ0 => (sp, τ0 + 1)) with
-        | none => rfl
-        | some q =>
-          obtain ⟨⟨sp, τ'⟩, sc⟩ := q
-          dsimp only
-          rw [walkFast_eq P cols tmax hcols (t + 1 - τ - 1) sp τ' (by omega)]
-  termination_by t _ _ => t
-  decreasing_by omega
+      lookupCol P cols t s τ = col P t s τ)
+    (t s τ : Nat) (ht : t ≤ tmax) : walkFast P cols t s τ = walk P t s τ :=
+  walkBy_congr (B := tmax + 1)
+    (fun b _ sp τ' hb hsp h1 hm => by
+      show lookupCol P cols b sp τ' + _ + _ = _
+      rw [hcols b sp τ' (by omega) hsp h1 hm])
+    t s τ (by omega)
 
 /-- The memoised verified decoder — `O(T·S·(S + maxD))`, same asymptotics as
 the imperative trellis. -/
@@ -261,16 +187,9 @@ def decodeFast (P : Problem) : Option DecodeResult :=
   if P.T = 0 then some ⟨#[], Score.zero⟩
   else
     let cols := buildCols P (P.T - 1)
-    match pickBest
-        (fun p : Nat × Nat =>
-          lookupCol P cols (P.T - 1) p.1 p.2 + P.dur p.1 p.2 (P.T - 1))
-        ((List.range P.S).flatMap fun s =>
-          (List.range P.maxD).map fun τ0 => (s, τ0 + 1)) with
-    | none => none
-    | some ((s, τ), best) =>
-      match walkFast P cols (P.T - 1) s τ with
-      | none => none
-      | some rsegs => some ⟨(toPath rsegs.reverse).toArray, best⟩
+    finishBy P.S P.maxD
+      (fun p => lookupCol P cols (P.T - 1) p.1 p.2 + P.dur p.1 p.2 (P.T - 1))
+      (walkFast P cols (P.T - 1))
 
 theorem decodeFast_eq (P : Problem) : decodeFast P = decode P := by
   simp only [decodeFast, decode]
@@ -278,40 +197,13 @@ theorem decodeFast_eq (P : Problem) : decodeFast P = decode P := by
   · rw [if_pos hT, if_pos hT]
   · rw [if_neg hT, if_neg hT]
     have hcols : ∀ t s τ, t ≤ P.T - 1 → s < P.S → 1 ≤ τ → τ ≤ P.maxD →
-        lookupCol P (buildCols P (P.T - 1)) t s τ = col P t s τ := by
-      intro t s τ ht hs h1 hm
-      exact buildCols_get P (P.T - 1) t ht s τ hs h1 hm
-    have hpick :
-        pickBest
-            (fun p : Nat × Nat =>
-              lookupCol P (buildCols P (P.T - 1)) (P.T - 1) p.1 p.2
-                + P.dur p.1 p.2 (P.T - 1))
-            ((List.range P.S).flatMap fun s =>
-              (List.range P.maxD).map fun τ0 => (s, τ0 + 1))
-          = pickBest
-              (fun p : Nat × Nat =>
-                col P (P.T - 1) p.1 p.2 + P.dur p.1 p.2 (P.T - 1))
-              ((List.range P.S).flatMap fun s =>
-                (List.range P.maxD).map fun τ0 => (s, τ0 + 1)) := by
-      apply pickBest_congr
-      intro p hp
-      simp only [List.mem_flatMap, List.mem_range, List.mem_map] at hp
-      obtain ⟨s2, hs2, τ0, hτ0, hEq⟩ := hp
-      subst hEq
-      dsimp only
-      rw [hcols (P.T - 1) s2 (τ0 + 1) (Nat.le_refl _) hs2 (by omega) (by omega)]
-    rw [hpick]
-    cases hq : pickBest
-        (fun p : Nat × Nat => col P (P.T - 1) p.1 p.2 + P.dur p.1 p.2 (P.T - 1))
-        ((List.range P.S).flatMap fun s =>
-          (List.range P.maxD).map fun τ0 => (s, τ0 + 1)) with
-    | none => rfl
-    | some q =>
-      obtain ⟨⟨s, τ⟩, best⟩ := q
-      dsimp only
-      rw [walkFast_eq P (buildCols P (P.T - 1)) (P.T - 1) hcols (P.T - 1) s τ
-        (Nat.le_refl _)]
-      rfl
+        lookupCol P (buildCols P (P.T - 1)) t s τ = col P t s τ :=
+      fun t s τ ht hs h1 hm => buildCols_get P (P.T - 1) t ht s τ hs h1 hm
+    exact finishBy_congr
+      (fun s τ hs h1 hm => by
+        show lookupCol P _ (P.T - 1) s τ + _ = _
+        rw [hcols (P.T - 1) s τ (Nat.le_refl _) hs h1 hm])
+      (fun s τ => walkFast_eq P _ (P.T - 1) hcols (P.T - 1) s τ (Nat.le_refl _))
 
 /-- `decode_correct`, inherited by the memoised decoder. -/
 theorem decodeFast_correct (P : Problem) {r : DecodeResult} (h : decodeFast P = some r) :
