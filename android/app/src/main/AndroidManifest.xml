@@ -23,6 +23,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- A link to this app's own site (a tapped alert) opens here, not in
+                 the browser: the canonical WebView manifest's shape; the origin
+                 comes from build.gradle.kts (appScheme, appHost). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${appScheme}" android:host="${appHost}" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>

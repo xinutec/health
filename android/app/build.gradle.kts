@@ -11,6 +11,9 @@ android {
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
+        // The app's own origin: its links open in the app (the manifest's VIEW
+        // filter, required of every WebView app; the shell's ownLink checks it).
+        manifestPlaceholders += mapOf("appScheme" to "https", "appHost" to "health.xinutec.org")
         applicationId = "org.xinutec.health"
         // minSdk 26 (Android 8): the system WebView is Chromium on any such device,
         // so the Angular dashboard renders as it does in Chrome.
