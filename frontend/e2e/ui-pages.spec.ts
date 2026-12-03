@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 // The fleet-shared harness, published as @xinutec/ui-harness (source repo
 // ~/Code/ui-harness). Ships compiled JS, so it loads straight from node_modules.
 import {
+	expectBackGoesUp,
 	expectBackClosesOverlay,
 	expectCleanLayout,
 	expectViewportIsPhone,
@@ -216,6 +217,10 @@ for (const { route, url } of screens(
   routesFrom("e2e/routes.json"),
   { token: "sample-share-token" },
 )) {
+  test(`back from ${route} as the first screen goes up`, async ({ page }) => {
+    await mockApi(page);
+    await expectBackGoesUp(page, url);
+  });
   test(`${route} lays out cleanly @ phone width`, async ({ page }, testInfo) => {
     await mockApi(page);
     await page.goto(url);
