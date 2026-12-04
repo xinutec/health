@@ -26,6 +26,9 @@ pub struct Config {
     /// nothing. Rejecting before upstream protects Nextcloud's brute-force
     /// counters and this process's state maps.
     pub owntracks_tokens: Vec<String>,
+    /// travel, which is told each newest fix so it can say when to leave for a
+    /// train. `TRAVEL_POSITION_URL` and `TRAVEL_POSITION_TOKEN`, both or none.
+    pub travel_position: Option<TravelPosition>,
     /// Where the dashboard is served from, for share URLs. Defaulted, since the
     /// serving pod does not set `PUBLIC_BASE_URL` and every share link uses it.
     pub public_base_url: String,
@@ -36,6 +39,13 @@ pub struct Config {
     /// the failure is silent: cookies verify, sessions work, and anyone can mint
     /// one.
     pub session_secret: Option<String>,
+}
+
+/// Where travel takes positions, and the token it checks.
+#[derive(Clone, Debug)]
+pub struct TravelPosition {
+    pub url: String,
+    pub token: String,
 }
 
 #[derive(Clone, Debug)]
@@ -162,6 +172,7 @@ impl Config {
             nextcloud_base_url: None,
             service_tokens: Vec::new(),
             owntracks_tokens: Vec::new(),
+            travel_position: None,
             public_base_url: "https://health.xinutec.org".to_string(),
             session_secret: None,
         }
@@ -176,6 +187,14 @@ impl Config {
             nextcloud_base_url: optional("NC_BASE_URL"),
             service_tokens: token_list("SERVICE_TOKEN"),
             owntracks_tokens: token_list("OWNTRACKS_ALLOWED_TOKENS"),
+            travel_position: match (
+                optional("TRAVEL_POSITION_URL"),
+                optional("TRAVEL_POSITION_TOKEN"),
+            ) {
+                (Some(url), Some(token)) => Some(TravelPosition { url, token }),
+                (None, None) => None,
+                _ => anyhow::bail!("TRAVEL_POSITION_URL and TRAVEL_POSITION_TOKEN go together"),
+            },
             public_base_url: with_default("PUBLIC_BASE_URL", "https://health.xinutec.org"),
             session_secret: optional("SESSION_SECRET"),
         })
