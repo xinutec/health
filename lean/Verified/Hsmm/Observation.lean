@@ -63,6 +63,9 @@ structure ObsRow where
   inBed : Bool
   roadDistM : Option Float
   railDistM : Option Float
+  /-- The proximity table held this minute, so a `none` distance is "nothing in
+      range"; without it `none` is "not asked". -/
+  proxKnown : Bool := false
   prevGpsFix : Option Fix
   nextGpsFix : Option Fix
   /-- The minute's own first and last raw fix. `gps` is the minute's median,
@@ -121,14 +124,15 @@ private def nextAliveDist (alive : Array Bool) : Array (Option Nat) :=
 
 /-- Build the observation tensor, one row for each of the day's `minutes`.
     `localCtx m = (hourLocal, dayOfWeek)` and
-    `proximityAt ts = (roadDistM?, railDistM?)` are caller-resolved (tz / OSM);
+    `proximityAt ts = some (roadDistM?, railDistM?)` (`none` for a minute not
+    asked) are caller-resolved (tz / OSM);
     everything else is computed here. -/
 def buildObservationTensor
     (startUtc : Int) (minutes : Nat)
     (points : List GpsPoint) (hr : List HrPoint) (steps : List StepPoint)
     (sleep : List SleepRec)
     (localCtx : Nat → Nat × Nat)
-    (proximityAt : Int → Option Float × Option Float) : Array ObsRow :=
+    (proximityAt : Int → Option (Option Float × Option Float)) : Array ObsRow :=
   let gpsB := bucketize startUtc minutes GpsPoint.ts points
   let hrB := bucketize startUtc minutes HrPoint.ts hr
   let stepB := bucketize startUtc minutes StepPoint.ts steps
@@ -177,11 +181,12 @@ def buildObservationTensor
   (List.range minutes).foldl (fun a m =>
     let ts := startUtc + (Int.ofNat m) * SECONDS_PER_MINUTE
     let (hour, dow) := localCtx m
-    let (road, rail) := proximityAt ts
+    let prox := proximityAt ts
+    let (road, rail) := prox.getD (none, none)
     a.push {
       ts, gps := gpsArr[m]?.getD none, hr := hrArr[m]?.getD none, cadence := cad[m]?.getD none,
       hourLocal := hour, dayOfWeekLocal := dow, inBed := inBed[m]?.getD false,
-      roadDistM := road, railDistM := rail,
+      roadDistM := road, railDistM := rail, proxKnown := prox.isSome,
       prevGpsFix := prevArr[m]?.getD none, nextGpsFix := nextArr[m]?.getD none,
       firstFix := (gpsB[m]?.getD #[]).foldl (fun (acc : Option Fix) p =>
         match acc with
@@ -209,7 +214,7 @@ private def hrs : List HrPoint := [hp 20 60, hp 50 70, hp 210 80, hp 425 72]
 private def stps : List StepPoint := [sp 60 50, sp 480 30]
 
 private def tensor : Array ObsRow :=
-  buildObservationTensor 1784156400 1440 pts hrs stps [] (fun _ => (0, 0)) (fun _ => (none, none))
+  buildObservationTensor 1784156400 1440 pts hrs stps [] (fun _ => (0, 0)) (fun _ => none)
 
 /-- Project a minute to the fields the reference pins (fix ts shown relative to
     startUtc). -/
@@ -241,7 +246,7 @@ private def proj (o : ObsRow) :
 -- The same day before its last two fixes arrived: the fix at minute 7 reaches
 -- back over the dark minutes 2–6 (`nextGpsFix`), so they are the first to move.
 private def tensorEarly : Array ObsRow :=
-  buildObservationTensor 1784156400 1440 (pts.take 3) hrs stps [] (fun _ => (0, 0)) (fun _ => (none, none))
+  buildObservationTensor 1784156400 1440 (pts.take 3) hrs stps [] (fun _ => (0, 0)) (fun _ => none)
 #guard firstDiff tensor tensor == none
 #guard firstDiff tensorEarly tensor == some 2
 
@@ -253,8 +258,8 @@ private def tensorEarly : Array ObsRow :=
 
 -- A DST day's tensor is as long as the day: a 25-hour day keeps its last hour.
 #guard (buildObservationTensor 1784156400 1500 [gp 89940 51.5 (-0.1) 4] [] [] []
-          (fun _ => (0, 0)) (fun _ => (none, none))).size == 1500
+          (fun _ => (0, 0)) (fun _ => none)).size == 1500
 #guard ((buildObservationTensor 1784156400 1500 [gp 89940 51.5 (-0.1) 4] [] [] []
-          (fun _ => (0, 0)) (fun _ => (none, none)))[1499]!.gps).isSome
+          (fun _ => (0, 0)) (fun _ => none))[1499]!.gps).isSome
 
 end Verified.Hsmm.Observation

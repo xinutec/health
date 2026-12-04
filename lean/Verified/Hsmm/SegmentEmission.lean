@@ -19,7 +19,8 @@ So each is scored under a generative model:
   squares. Asleep minutes have their own term.
 * Fix presence: a per-mode chain (`obsMinute`), so a regime change costs one
   switch. Without a chain the share is Beta(`fixA`, `fixB`) and the sequence
-  scores the beta-binomial, which splits a stay going from dark to lit.
+  scores the beta-binomial, which splits a stay going from dark to lit. A
+  train's fix is near a railway up to its own error (`TrainRail`).
 * Net displacement between the bracketing fixes: lognormal speed for a ride,
   lognormal metres for a stay, plus a flat share `eps` up to `uMaxKmh`, so it is
   evidence, never a veto. It replaces `SegmentEvidence` for fitted modes.
@@ -106,6 +107,21 @@ structure TrainLine where
   uncovered : Float
   deriving Inhabited
 
+/-- A train's minute as fix presence and, given a fix, whether it reads near a
+    railway (`Params.trainRail`). The train is on the track, so a fix reads
+    elsewhere only by its own error: with probability
+    `eps + (1 − eps)·exp(−coarseM / accuracy)`, where `coarseM` is the reported
+    accuracy at which 1/e of fixes land past `RAIL_NEAR_M` and `eps` the share
+    that jumped. Fitted on the narrated train minutes (`fitTrainRail`); a
+    3-class chain cannot tell a sharp fix on a road from a coarse one in a
+    tunnel, and priced both as a train's ordinary minute. -/
+structure TrainRail where
+  /-- `presence[prev][now]`, 0 no fix and 1 a fix. -/
+  presence : Array (Array Float)
+  coarseM : Float
+  eps : Float
+  deriving Inhabited
+
 structure Params where
   sigmaW : Float
   rho : Float
@@ -126,6 +142,8 @@ structure Params where
       presence and rail adjacency together. A listed mode skips the
       beta-binomial. -/
   obsChain : List (Mode × Array (Array Float)) := []
+  /-- The train's minute in place of its `obsChain` row. -/
+  trainRail : Option TrainRail := none
   /-- Asleep minutes' heart rate per segment, one physiology for every state
       (`hrMean`, `hrTau`, `sigmaW`, `rho`). A state-dependent per-minute mean
       made a night at Home want to become a placeless stay at waking. -/
@@ -543,6 +561,31 @@ def obsMinute (p : Params) (mode : Mode) (cls : Nat) (prev : Option Nat) : Optio
     | some i => Float.log (((m[i]?).bind (·[cls]?)).getD ONE_THIRD)
     | none => Float.log ONE_THIRD
 
+private def TWO_THIRDS : Float := 2 / 3
+private def ONE_HALF : Float := 1 / 2
+
+/-- `P(a train's fix of this accuracy reads elsewhere)`. -/
+def trainElsewhere (tr : TrainRail) (accuracyM : Float) : Float :=
+  tr.eps + (ONE - tr.eps) * Float.exp (-tr.coarseM / accuracyM)
+
+/-- A train's minute under `TrainRail`, given the minute before (`none` at the
+    day's first minute: a third dark, as the chains start). Adjacency is scored
+    only where it was observed: a fix with an accuracy, on a minute the
+    proximity table held. -/
+def trainRailMinute (tr : TrainRail) (o : ObsRow) (prev : Option ObsRow) : Float :=
+  let now := if o.gps.isSome then 1 else 0
+  let presence := match prev with
+    | some p => Float.log (((tr.presence[if p.gps.isSome then 1 else 0]?).bind (·[now]?)).getD ONE_HALF)
+    | none => Float.log (if o.gps.isSome then TWO_THIRDS else ONE_THIRD)
+  let adjacency := match o.gps.bind (·.accuracyM) with
+    | some a =>
+      if (o.proxKnown || o.railDistM.isSome) && a > ZERO then
+        let pe := trainElsewhere tr a
+        Float.log (if obsClass o == 1 then ONE - pe else pe)
+      else ZERO
+    | none => ZERO
+  presence + adjacency
+
 /-- What the speed outlier share adds to a minute whose Gaussian speed term is
     `gauss`: `log((1−ε)·e^gauss + ε/uMax) − gauss`. `0` without a share. -/
 def speedRobust (p : Params) (mode : Mode) (gauss : Float) : Float :=
@@ -644,6 +687,26 @@ private def idx (x : Float) : Nat := (x + HALF).toUInt64.toNat
 def scorePrepared (q : Prepared) (mode : Mode) (st : Stats) : Float :=
   let (fix, hr) := scorePreparedParts q mode st
   sleepScore q.p st + fix + hr
+
+-- A train's minute on the track, at the fitted shape's order of magnitude.
+private def trT : TrainRail := { presence := #[#[0.9, 0.1], #[0.05, 0.95]], coarseM := 190, eps := 0.014 }
+private def fixT (acc : Option Float) (rail : Option Float) (known : Bool) : ObsRow :=
+  { ts := 0, gps := some { lat := 0, lon := 0, speedKmh := 60, accuracyM := acc }, hr := none, cadence := none,
+    hourLocal := 12, dayOfWeekLocal := 1, inBed := false, roadDistM := some 2, railDistM := rail,
+    proxKnown := known, prevGpsFix := none, nextGpsFix := none }
+private def onTrack := fixT (some 5) (some 4) true
+-- A sharp fix on a road with no railway in range is a jumped fix or no train: under 2%.
+#guard trainRailMinute trT (fixT (some 5) none true) (some onTrack) < Float.log 0.02
+-- The same fix on the track costs its presence and next to nothing more.
+#guard trainRailMinute trT onTrack (some onTrack) > Float.log 0.9
+-- A coarse fix elsewhere is a tunnel's ordinary minute.
+#guard trainRailMinute trT (fixT (some 400) none true) (some onTrack) > Float.log 0.5
+-- Unasked ground and a fix without an accuracy say nothing about the track.
+#guard trainRailMinute trT (fixT (some 5) none false) (some onTrack) == Float.log 0.95
+#guard trainRailMinute trT (fixT none none true) (some onTrack) == Float.log 0.95
+-- The elsewhere share grows with the fix's error and never leaves (eps, 1).
+#guard trainElsewhere trT 5 < trainElsewhere trT 50 && trainElsewhere trT 50 < trainElsewhere trT 500
+#guard trainElsewhere trT 0.001 == 0.014 && trainElsewhere trT 1e9 < 1
 
 -- A dark five-hour stretch is a stay's, not a ride's; a lit one a walk's.
 private def pTest : Params :=

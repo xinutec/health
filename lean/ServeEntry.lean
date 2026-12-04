@@ -596,7 +596,7 @@ private def parseObservationInput (v : Json)
   return Verified.Hsmm.Observation.buildObservationTensor startUtc ctxArr.size
     points.toList hr.toList steps.toList sleep.toList
     (fun m => ctxArr.getD m (0, 0))
-    (fun ts => proxMap.getD ts (none, none))
+    (fun ts => proxMap.get? ts)
 
 /-- A Float zero for the record parser's branches (a literal there is a GMP call). -/
 private def recordZero : Float := 0
@@ -802,8 +802,17 @@ private def parseAssemble (j : Json) : Except String (Verified.Hsmm.Assemble.Mod
       let tl ← (f.getObjVal? "trainLine").toOption.filter (!·.isNull)
       let g := fun (k : String) => (tl.getObjVal? k).toOption >>= num
       pure { vouchedShare := ← g "vouchedShare", covered := ← g "covered", uncovered := ← g "uncovered" }
+    -- `trainRail: {presence: [[..], [..]], coarseM, eps}`, the train's minute on the track.
+    let trainRail : Option Verified.Hsmm.SegmentEmission.TrainRail := do
+      let tr ← (f.getObjVal? "trainRail").toOption.filter (!·.isNull)
+      let g := fun (k : String) => (tr.getObjVal? k).toOption >>= num
+      let rows ← ((tr.getObjVal? "presence") >>= (·.getArr?)).toOption
+      let presence := rows.filterMap fun r => (r.getArr?).toOption.map fun xs => xs.filterMap num
+      if presence.size == 2 && presence.all (·.size == 2) then
+        pure { presence, coarseM := ← g "coarseM", eps := ← g "eps" }
+      else none
     pure { sigmaW, rho, byMode, disp, uMaxKmh, speedEps, pairBoundaryMeanKmh, pairBoundaryEps,
-           obsChain, asleep, unlistedCentre, stayMove, journey, trainLine }
+           obsChain, trainRail, asleep, unlistedCentre, stayMove, journey, trainLine }
   let some segEm := segEm?
     | throw "flags.segEmission is missing or malformed: the decoder runs on its record (DECODER_PARAMS_JSON)"
   if segEm.trainLine.isNone then
@@ -1535,6 +1544,7 @@ private def emissionDebugJson (c : Verified.Hsmm.Assemble.ModelContext) (path : 
                 ("inBed", Json.bool o.inBed),
                 ("lat", optF (o.gps.map (·.lat))), ("lon", optF (o.gps.map (·.lon))),
                 ("accuracyM", optF (o.gps.bind (·.accuracyM))),
+                ("proxKnown", Json.bool o.proxKnown),
                 ("states", Json.arr per)]
   let spans : Array Json := ((dj.getObjVal? "segments") >>= (·.getArr?)).toOption.getD #[]
   let idxOf := fun (ts : Int) => c.obs.findIdx? (·.ts == ts)

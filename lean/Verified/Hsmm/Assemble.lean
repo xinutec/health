@@ -301,11 +301,15 @@ def segBaseAt (q : SegmentEmission.Prepared) (c : ModelContext) (st : State) (o 
   presence + speed + hr + cad + bed + place
 
 /-- What `SegmentEmission` adds per minute: the fix chain's class given the
-    minute before, and a train's best line-proximity rank. -/
+    minute before (a train's `TrainRail` minute when fitted), and a train's
+    best line-proximity rank. -/
 def segMinuteAt (q : SegmentEmission.Prepared) (c : ModelContext) (t : Nat) (st : State)
     (o : ObsRow) : Float :=
-  let chain := (SegmentEmission.obsMinute q.p st.mode (SegmentEmission.obsClass o)
-      (if t == 0 then none else (c.obs[t - 1]?).map SegmentEmission.obsClass)).getD SEG_ZERO
+  let prev := if t == 0 then none else c.obs[t - 1]?
+  let chain := match st.mode, q.p.trainRail with
+    | .train, some tr => SegmentEmission.trainRailMinute tr o prev
+    | _, _ => (SegmentEmission.obsMinute q.p st.mode (SegmentEmission.obsClass o)
+        (prev.map SegmentEmission.obsClass)).getD SEG_ZERO
   let rank :=
     if st.mode == .train then
       -c.weights.lineProximity * (c.lineProxBest[t]?).getD SEG_ZERO

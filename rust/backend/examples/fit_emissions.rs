@@ -107,6 +107,9 @@ struct Minute {
     covered: bool,
     /// The minute's steps, as the decoder scores them; `None` without step data.
     cadence: Option<f64>,
+    /// `(accuracy, reads elsewhere)` where rail adjacency was observed: a fix
+    /// with an accuracy on a minute the proximity table held (`trainRail`).
+    rail: Option<(f64, bool)>,
 }
 
 #[derive(Clone)]
@@ -424,6 +427,13 @@ fn read_day(name: &str, date: &str, md: &str) -> Result<Day> {
         cls: r["obsClass"].as_u64().unwrap_or(0) as usize,
         covered: r["covered"].as_bool() == Some(true),
         cadence: r["cadence"].as_f64(),
+        rail: r["accuracyM"].as_f64().filter(|a| *a > 0.0).and_then(|a| {
+            let asked = r["proxKnown"].as_bool() == Some(true) || r["railDistM"].is_number();
+            match r["obsClass"].as_u64() {
+                Some(c @ (1 | 2)) if asked => Some((a, c == 2)),
+                _ => None,
+            }
+        }),
     };
     let inner = |s: i64, e: i64| -> Vec<Minute> {
         (1..)
@@ -792,6 +802,32 @@ fn disp_mixture(mode: &str, ws: &[(f64, f64)], u_max: f64) -> Option<(f64, f64, 
     Some((mu, sg, eps))
 }
 
+/// `P(a train's fix reads elsewhere | accuracy)` = `eps + (1 − eps)·exp(−coarseM/accuracy)`
+/// (`SegmentEmission.trainElsewhere`), by maximum likelihood over
+/// `(accuracy, read elsewhere)`: a grid, since the surface has a ridge along
+/// `eps` that a gradient walks slowly. Returns `(coarseM, eps, logL)`.
+fn train_rail_fit(seen: &[(f64, bool)]) -> (f64, f64, f64) {
+    let ll = |coarse_m: f64, eps: f64| -> f64 {
+        seen.iter()
+            .map(|(a, elsewhere)| {
+                let p = (eps + (1.0 - eps) * (-coarse_m / a).exp()).clamp(1e-12, 1.0 - 1e-12);
+                if *elsewhere { p.ln() } else { (1.0 - p).ln() }
+            })
+            .sum()
+    };
+    let mut best = (f64::NEG_INFINITY, 0.0, 0.0);
+    for i in 1..=2000 {
+        for j in 0..=200 {
+            let (coarse_m, eps) = (f64::from(i) * 0.5, f64::from(j) * 0.0005);
+            let v = ll(coarse_m, eps);
+            if v > best.0 {
+                best = (v, coarse_m, eps);
+            }
+        }
+    }
+    (best.1, round4(best.2), best.0)
+}
+
 /// A chain's rows from transition counts, with `CHAIN_PSEUDO` per cell.
 fn chain_rows(counts: &[Vec<f64>]) -> Vec<Vec<f64>> {
     counts
@@ -883,6 +919,30 @@ fn write_fit(
             log.push(format!(
                 "train line: {k} of {} narrated starts vouched; share {q:.4}; coverage {} of {tr} train starts, {} of {ot} others: covered {covered:+.3}, uncovered {uncovered:+.3}",
                 xs.len(), n[0], n[2]
+            ));
+        }
+    }
+    if form.decoder["fitTrainRail"].as_bool() == Some(true) {
+        let trains = of("train");
+        let mut presence = vec![vec![0.0f64; 2]; 2];
+        for r in &trains {
+            for w in r.inner.windows(2) {
+                presence[usize::from(w[0].cls != 0)][usize::from(w[1].cls != 0)] += 1.0;
+            }
+        }
+        let seen: Vec<(f64, bool)> = trains
+            .iter()
+            .flat_map(|r| r.inner.iter().filter_map(|m| m.rail))
+            .collect();
+        if seen.len() >= MIN_N {
+            let (coarse_m, eps, ll) = train_rail_fit(&seen);
+            se["trainRail"] = json!({
+                "presence": chain_rows(&presence), "coarseM": coarse_m, "eps": eps,
+            });
+            log.push(format!(
+                "train rail: {} of {} observed train fixes read elsewhere; coarseM {coarse_m} eps {eps} (logL {ll:.2})",
+                seen.iter().filter(|x| x.1).count(),
+                seen.len()
             ));
         }
     }
