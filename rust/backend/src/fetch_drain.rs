@@ -263,7 +263,16 @@ pub async fn drain_osm(
                 }
             };
 
-            let features = osm_mirror::features_from_body(&body, venue_tags)?;
+            // An answer that does not read is this fetch failing, like a
+            // mirror that did not answer: the key rests with the reason.
+            let features = match osm_mirror::features_from_body(&body, venue_tags) {
+                Ok(f) => f,
+                Err(e) => {
+                    attempt.failed(&format!("{e:#}")).await?;
+                    out.failed += 1;
+                    return Ok(out);
+                }
+            };
             drop(body);
             let written = osm_mirror::upsert_features(pool, &features).await?;
             // After the rows. A coverage row is a promise the area can be

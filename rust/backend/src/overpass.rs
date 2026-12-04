@@ -137,7 +137,7 @@ pub async fn wait_for_slot(client: &reqwest::Client, cap_s: u64) -> u64 {
 
 /// What one fetch attempt produced.
 pub enum Outcome {
-    /// A 2xx, with the body.
+    /// A 2xx whose body is JSON ([`refusal`] found nothing).
     Ok(String),
     /// A permanent refusal — a non-429 4xx. Not worth another mirror, and not
     /// the breaker's business.
@@ -192,7 +192,13 @@ pub async fn fetch_attempt(
             .await;
         match res {
             Ok(r) if r.status().is_success() => match r.text().await {
-                Ok(body) => return Outcome::Ok(body),
+                Ok(body) => match refusal(&body) {
+                    None => return Outcome::Ok(body),
+                    Some(why) => {
+                        answered = true;
+                        errors.push(format!("{url} answered without data: {why}"));
+                    }
+                },
                 // A 2xx whose body could not be read is a transport failure, not
                 // a permanent one — try the other mirror.
                 Err(e) => errors.push(format!("{url}: reading the body failed: {e}")),
@@ -215,6 +221,26 @@ pub async fn fetch_attempt(
     Outcome::AllFailed { errors, answered }
 }
 
+/// Why a 2xx body is no answer, when it is none. A mirror whose database is
+/// down says so in an HTML page under a 200; that is the mirror failing, so
+/// the next one is asked.
+#[must_use]
+pub fn refusal(body: &str) -> Option<String> {
+    if body.trim_start().starts_with('{') {
+        return None;
+    }
+    // The page's own sentence: `<strong …>Error</strong>: … </p>`.
+    let said = body
+        .split_once("</strong>:")
+        .and_then(|(_, rest)| rest.split_once("</p>"))
+        .map(|(said, _)| said.trim())
+        .filter(|said| !said.is_empty());
+    Some(said.map_or_else(
+        || "a body that is not JSON".to_string(),
+        |said| said.chars().take(200).collect(),
+    ))
+}
+
 /// Parse an Overpass response body into its `elements`. Missing `elements` is an
 /// empty list (Overpass omits it when nothing matched), but a malformed one is an
 /// error: a default would shrink the mirror with every signal saying it worked.
@@ -228,8 +254,14 @@ pub fn elements_as<T: serde::de::DeserializeOwned>(body: &str) -> Result<Vec<T>>
     #[derive(serde::Deserialize)]
     struct Answer<T> {
         elements: Option<Vec<T>>,
+        remark: Option<String>,
     }
     let a: Answer<T> = serde_json::from_str(body)
         .context("the Overpass response is not JSON with an `elements` array")?;
+    // A query that timed out or ran out of memory answers 200 with what it had
+    // and says so here; kept, the area reads as fetched and empty.
+    if let Some(remark) = a.remark.filter(|r| r.contains("runtime error")) {
+        anyhow::bail!("Overpass gave up on the query: {remark}");
+    }
     Ok(a.elements.unwrap_or_default())
 }
