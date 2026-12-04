@@ -37,13 +37,37 @@ structure NearbyWay where
   subtype : String
   /-- `none` when the shell could not measure it — skipped, never treated as 0. -/
   distanceM : Option Float
+  /-- The way's `maxspeed` and `maxspeed:advisory` tags, as written. -/
+  maxspeed : Option String := none
+  maxspeedAdvisory : Option String := none
   deriving Repr, Inhabited
+
+private def KMH_PER_MPH : Float := 1.609344
+
+/-- A `maxspeed` value in km/h: `"50"`, `"30 mph"`. Anything else (`"none"`,
+`"walk"`, `"DE:urban"`) is no number. -/
+def parseKmh (s : String) : Option Float :=
+  match s.trimAscii.toString.splitOn " " with
+  | [n] => n.toNat?.map Verified.FloatConst.natToFloat
+  | [n, "mph"] => n.toNat?.map (Verified.FloatConst.natToFloat · * KMH_PER_MPH)
+  | _ => none
+
+/-- A road's limit in km/h: its `maxspeed`, or where that says there is none
+(a derestricted Autobahn) the advisory speed tagged beside it. `none` for an
+untagged road: its limit is the country's default, which the map does not hold. -/
+def limitKmh (w : NearbyWay) : Option Float :=
+  match w.maxspeed with
+  | some "none" => w.maxspeedAdvisory.bind parseKmh
+  | some m => parseKmh m
+  | none => none
 
 /-- The nearest rail and the nearest drivable road, in metres. `none` for a kind
 with nothing in range — which is a fact about the surroundings, not a failure. -/
 structure Proximity where
   railDistM : Option Float
   roadDistM : Option Float
+  /-- The nearest drivable road's limit (`limitKmh`). -/
+  roadMaxKmh : Option Float := none
   deriving Repr, Inhabited, BEq
 
 /-- ⚠ A non-finite distance is skipped, not compared: a NaN would otherwise win
@@ -58,6 +82,7 @@ drivable road, given that fix's `nearbyWays` list. -/
 def railRoadDistFromWays (ways : List NearbyWay) : Proximity := Id.run do
   let mut minRail : Option Float := none
   let mut minRoad : Option Float := none
+  let mut roadMax : Option Float := none
   for w in ways do
     let some d := usable w.distanceM | continue
     -- `else if`, not two `if`s: a way is rail or road, never both. A way
@@ -66,8 +91,11 @@ def railRoadDistFromWays (ways : List NearbyWay) : Proximity := Id.run do
     if w.type == "railway" && RAIL_ONLY_SUBTYPES.contains w.subtype then
       minRail := some (match minRail with | none => d | some m => min m d)
     else if w.type == "highway" && DRIVABLE_HIGHWAY_SUBTYPES.contains w.subtype then
-      minRoad := some (match minRoad with | none => d | some m => min m d)
-  return { railDistM := minRail, roadDistM := minRoad }
+      let nearer := match minRoad with | none => true | some m => d < m
+      if nearer then
+        minRoad := some d
+        roadMax := limitKmh w
+  return { railDistM := minRail, roadDistM := minRoad, roadMaxKmh := roadMax }
 
 /-! ## Which minutes to ask about, and how few times to ask -/
 
@@ -163,6 +191,16 @@ private def W (t s : String) (d : Float) : NearbyWay :=
   { type := t, subtype := s, distanceM := some d }
 
 #guard (railRoadDistFromWays []) == { railDistM := none, roadDistM := none }
+
+-- The limit is the nearest drivable road's, in km/h; a footway's is not read.
+#guard parseKmh "50" == some 50 && parseKmh "30 mph" == some 48.28032
+#guard parseKmh "none" == none && parseKmh "DE:urban" == none && parseKmh "" == none
+#guard limitKmh { W "highway" "motorway" 3 with maxspeed := some "none", maxspeedAdvisory := some "130" } == some 130
+#guard limitKmh { W "highway" "motorway" 3 with maxspeed := some "none" } == none
+#guard (railRoadDistFromWays [{ W "highway" "motorway" 40 with maxspeed := some "120" },
+                              { W "highway" "residential" 6 with maxspeed := some "30" },
+                              { W "highway" "footway" 1 with maxspeed := some "5" }]).roadMaxKmh == some 30
+#guard (railRoadDistFromWays [W "highway" "primary" 6]).roadMaxKmh == none
 
 -- The nearest of each kind wins, independently.
 #guard (railRoadDistFromWays [W "railway" "subway" 40, W "railway" "rail" 12,

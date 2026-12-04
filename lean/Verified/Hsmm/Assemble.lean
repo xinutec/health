@@ -245,6 +245,22 @@ def spanScore (prior : Emissions.ModePrior) (v noise : Float) : Float :=
       + (MIN_ONE - prior.stopShare) * Float.exp (moving - mx))
   else moving
 
+/-- A driving prior on a road of known limit: the moving speed about the
+    fitted share of the limit (`SegmentEmission.DrivingLimit`). Unchanged
+    without the fit or the limit. -/
+def onRoad (prior : Emissions.ModePrior) (dl : Option SegmentEmission.DrivingLimit)
+    (limitKmh : Option Float) : Emissions.ModePrior :=
+  match dl, limitKmh with
+  | some d, some l => { prior with speedMean := d.mean * l, speedStd := d.sd * l }
+  | _, _ => prior
+
+-- 100 km/h is a motorway's ordinary minute and no car's on a 30 mph street.
+#guard spanScore (onRoad (Emissions.modePriors .driving) (some ⟨0.8, 0.25⟩) (some 100)) 100 0
+  > spanScore (onRoad (Emissions.modePriors .driving) (some ⟨0.8, 0.25⟩) (some 48)) 100 0 + 5
+-- Without a limit or without the fit the prior is the mode's own.
+#guard (onRoad (Emissions.modePriors .driving) (some ⟨0.8, 0.25⟩) none).speedMean == (Emissions.modePriors .driving).speedMean
+#guard (onRoad (Emissions.modePriors .driving) none (some 100)).speedMean == (Emissions.modePriors .driving).speedMean
+
 /-- The one-minute span between minute `t` and `t + 1`, both lit:
     `(km/h, (km/h)² noise)`. -/
 def pairSpan (obs : Array ObsRow) (t : Nat) : Option (Float × Float) := do
@@ -265,10 +281,11 @@ def pairTables (c : ModelContext) : Array (Array Float) × Array Float :=
   let spans := (Array.range c.obs.size).map (pairSpan c.obs)
   let pref := c.states.map fun st =>
     let prior := Emissions.priorOf c.priors st
-    spans.foldl (fun acc sp =>
-      let x := match sp with
+    let limited := if st.mode == .driving then q.p.drivingLimit else none
+    (Array.range spans.size).foldl (fun acc t =>
+      let x := match spans[t]! with
         | some (v, noise) =>
-          let g := spanScore prior v noise
+          let g := spanScore (onRoad prior limited ((c.obs[t]?).bind (·.roadMaxKmh))) v noise
           c.weights.base * (g + SegmentEmission.speedRobust q.p st.mode g)
         | none => SEG_ZERO
       acc.push (acc.back! + x)) #[SEG_ZERO]

@@ -562,7 +562,8 @@ private def parseSleepRec (j : Json) : Except String Verified.Hsmm.Observation.S
 
 /-- Build the tensor from raw materials. `localCtx` is one `[hourLocal,
 dayOfWeek]` per minute, and its length is the tensor's; `proximity` is a sparse
-`[minuteTs, roadDistM|null, railDistM|null]` list, and a minute missing from it
+`[minuteTs, roadDistM|null, railDistM|null, roadMaxKmh|null]` list (the last
+optional), and a minute missing from it
 is no evidence, not "far from both". -/
 private def parseObservationInput (v : Json)
     : Except String (Array Verified.Hsmm.Observation.ObsRow) := do
@@ -583,16 +584,17 @@ private def parseObservationInput (v : Json)
   -- The proximity table, sparse and keyed by top-of-minute ts.
   let proxPairs ← (← (← v.getObjVal? "proximity").getArr?).mapM (fun e => do
     let a ← e.getArr?
-    let some tsJ := a[0]? | throw "proximity: a row is not [ts, road, rail]"
+    let some tsJ := a[0]? | throw "proximity: a row is not [ts, road, rail, roadMax?]"
     -- Either encoding (`jFloat`): bit patterns or numbers. Absent or null is
     -- "not known to be near either"; anything else malformed is an error.
     let dist : Json → Except String (Option Float) := fun x =>
       if x.isNull then pure none else some <$> jFloat x
     let road ← match a[1]? with | some x => dist x | none => pure none
     let rail ← match a[2]? with | some x => dist x | none => pure none
-    pure ((← tsJ.getInt?), road, rail))
-  let proxMap : Std.HashMap Int (Option Float × Option Float) :=
-    proxPairs.foldl (fun m (t, r, l) => m.insert t (r, l)) {}
+    let roadMax ← match a[3]? with | some x => dist x | none => pure none
+    pure ((← tsJ.getInt?), road, rail, roadMax))
+  let proxMap : Std.HashMap Int (Option Float × Option Float × Option Float) :=
+    proxPairs.foldl (fun m (t, p) => m.insert t p) {}
   return Verified.Hsmm.Observation.buildObservationTensor startUtc ctxArr.size
     points.toList hr.toList steps.toList sleep.toList
     (fun m => ctxArr.getD m (0, 0))
@@ -811,8 +813,14 @@ private def parseAssemble (j : Json) : Except String (Verified.Hsmm.Assemble.Mod
       if presence.size == 2 && presence.all (·.size == 2) then
         pure { presence, coarseM := ← g "coarseM", eps := ← g "eps" }
       else none
+    -- `drivingLimit: [mean, sd]`, driving speed as a share of the road's limit.
+    let drivingLimit : Option Verified.Hsmm.SegmentEmission.DrivingLimit := do
+      let arr ← ((f.getObjVal? "drivingLimit") >>= (·.getArr?)).toOption
+      match arr.toList.filterMap num with
+      | [mean, sd] => some { mean, sd }
+      | _ => none
     pure { sigmaW, rho, byMode, disp, uMaxKmh, speedEps, pairBoundaryMeanKmh, pairBoundaryEps,
-           obsChain, trainRail, asleep, unlistedCentre, stayMove, journey, trainLine }
+           obsChain, trainRail, drivingLimit, asleep, unlistedCentre, stayMove, journey, trainLine }
   let some segEm := segEm?
     | throw "flags.segEmission is missing or malformed: the decoder runs on its record (DECODER_PARAMS_JSON)"
   if segEm.trainLine.isNone then
@@ -1545,6 +1553,7 @@ private def emissionDebugJson (c : Verified.Hsmm.Assemble.ModelContext) (path : 
                 ("lat", optF (o.gps.map (·.lat))), ("lon", optF (o.gps.map (·.lon))),
                 ("accuracyM", optF (o.gps.bind (·.accuracyM))),
                 ("proxKnown", Json.bool o.proxKnown),
+                ("roadMaxKmh", optF o.roadMaxKmh),
                 ("states", Json.arr per)]
   let spans : Array Json := ((dj.getObjVal? "segments") >>= (·.getArr?)).toOption.getD #[]
   let idxOf := fun (ts : Int) => c.obs.findIdx? (·.ts == ts)
@@ -3203,7 +3212,7 @@ private def proximityQueriesResult (j : Json) : Json :=
 
 /-- `{ minutes, answers }` → `{ proximity, unanswered }`.
 
-`proximity` is the sparse `[minuteTs, roadBits|null, railBits|null]` table
+`proximity` is the sparse `[minuteTs, roadBits|null, railBits|null, roadMaxBits|null]` table
 `assemblesegments` takes, passed through unread. `answers` omits a failed
 query; `unanswered` counts the minutes left uncovered, which tells a failed
 mirror from an empty neighbourhood. ⚠ Road then rail: swapped, every fix would
@@ -3216,9 +3225,12 @@ private def proximityTableResult (j : Json) : Json :=
         let d ← match w.getObjVal? "distanceM" with
           | .ok v => if v.isNull then pure none else some <$> jBits v
           | .error _ => pure none
+        let tag := fun (k : String) => (w.getObjVal? k >>= (·.getStr?)).toOption
         pure ({ type := ← (← w.getObjVal? "type").getStr?
               , subtype := ← (← w.getObjVal? "subtype").getStr?
-              , distanceM := d } : Verified.Hsmm.RailRoadProximity.NearbyWay))
+              , distanceM := d
+              , maxspeed := tag "maxspeed", maxspeedAdvisory := tag "maxspeedAdvisory" }
+              : Verified.Hsmm.RailRoadProximity.NearbyWay))
       pure ({ lat := ← jBits (← a.getObjVal? "lat")
             , lon := ← jBits (← a.getObjVal? "lon")
             , ways := ways.toList } : Verified.Hsmm.RailRoadProximity.WayAnswer))
@@ -3226,7 +3238,7 @@ private def proximityTableResult (j : Json) : Json :=
     let optB : Option Float → Json := fun | none => Json.null | some v => fBits v
     return Json.mkObj
       [ ("proximity", Json.arr (rows.map (fun (ts, p) =>
-          Json.arr #[Lean.toJson ts, optB p.roadDistM, optB p.railDistM])))
+          Json.arr #[Lean.toJson ts, optB p.roadDistM, optB p.railDistM, optB p.roadMaxKmh])))
       , ("unanswered", Lean.toJson unanswered) ]
   match parsed with
   | .error e => Json.mkObj [("error", Json.str e)]

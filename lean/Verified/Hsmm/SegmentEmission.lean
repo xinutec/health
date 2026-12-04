@@ -122,6 +122,15 @@ structure TrainRail where
   eps : Float
   deriving Inhabited
 
+/-- Driving speed on a road whose limit the map tags (`Params.drivingLimit`):
+    the moving speed is Gaussian about `mean`·limit with spread `sd`·limit,
+    fitted on the narrated drives (`fitDrivingLimit`). One Gaussian in km/h for
+    every road was a city's on a motorway and a motorway's in a city. -/
+structure DrivingLimit where
+  mean : Float
+  sd : Float
+  deriving Inhabited
+
 structure Params where
   sigmaW : Float
   rho : Float
@@ -144,6 +153,8 @@ structure Params where
   obsChain : List (Mode × Array (Array Float)) := []
   /-- The train's minute in place of its `obsChain` row. -/
   trainRail : Option TrainRail := none
+  /-- Driving speed as a share of the road's limit, where one is known. -/
+  drivingLimit : Option DrivingLimit := none
   /-- Asleep minutes' heart rate per segment, one physiology for every state
       (`hrMean`, `hrTau`, `sigmaW`, `rho`). A state-dependent per-minute mean
       made a night at Home want to become a placeless stay at waking. -/

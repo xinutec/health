@@ -321,15 +321,15 @@ pub fn request(fx: &Value) -> Result<Value> {
         .collect();
     let (edges, nodes) = crate::lean::build_wire_graph(&ways, &stops)?;
 
-    // Sparse proximity: fixture `[ts, {railDistM, roadDistM}]` →
-    // wire `[ts, road, rail]` — the order the parser documents.
+    // Sparse proximity: fixture `[ts, {railDistM, roadDistM, roadMaxKmh?}]` →
+    // wire `[ts, road, rail, roadMax]` — the order the parser documents.
     let proximity: Vec<Value> = inputs["proximityByMinute"]
         .as_array()
         .context("inputs.proximityByMinute")?
         .iter()
         .map(|e| {
             let (ts, d) = (&e[0], &e[1]);
-            json!([ts, d["roadDistM"], d["railDistM"]])
+            json!([ts, d["roadDistM"], d["railDistM"], d["roadMaxKmh"]])
         })
         .collect();
 

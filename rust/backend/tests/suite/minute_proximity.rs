@@ -45,8 +45,8 @@ fn fixes_outside_the_day_produce_no_minutes() {
     assert!(plan.queries.is_empty());
 }
 
-/// The row is `[ts, road, rail]` and the struct names rail first; swapped, every
-/// fix is on a road, the evidence against a tube line.
+/// The row is `[ts, road, rail, roadMax]` and the struct names rail first;
+/// swapped, every fix is on a road, the evidence against a tube line.
 #[test]
 fn the_table_is_ts_then_road_then_rail() {
     setup();
@@ -63,8 +63,33 @@ fn the_table_is_ts_then_road_then_rail() {
     assert_eq!(unanswered, 0);
     assert_eq!(
         table,
-        serde_json::json!([[T0, bits(30.0), bits(12.0)]]),
-        "road is element 1 and rail element 2"
+        serde_json::json!([[T0, bits(30.0), bits(12.0), null]]),
+        "road is element 1 and rail element 2; an untagged road has no limit"
+    );
+}
+
+/// The limit is the nearest drivable road's, in km/h, read from the tags the
+/// way carries: a farther motorway's would make a side street a fast road.
+#[test]
+fn the_row_carries_the_nearest_roads_limit() {
+    setup();
+    let plan = lean::proximity_queries(T0, T1, &[(T0 + 5, 51.5, -0.1)]).unwrap();
+    let tagged = |subtype: &str, d: f64, maxspeed: &str| {
+        let mut w = way("highway", subtype, d);
+        w["maxspeed"] = serde_json::json!(maxspeed);
+        w
+    };
+    let answers = vec![ProximityAnswer::new(
+        &plan.queries[0],
+        vec![
+            tagged("motorway", 40.0, "120"),
+            tagged("residential", 6.0, "30 mph"),
+        ],
+    )];
+    let (table, _) = lean::proximity_table(&plan.minutes, &answers).unwrap();
+    assert_eq!(
+        table,
+        serde_json::json!([[T0, bits(6.0), null, bits(30.0 * 1.609_344)]])
     );
 }
 
@@ -82,7 +107,7 @@ fn a_declined_query_leaves_no_row_and_is_counted() {
         vec![way("railway", "rail", 12.0)],
     )];
     let (table, unanswered) = lean::proximity_table(&plan.minutes, &answers).unwrap();
-    assert_eq!(table, serde_json::json!([[T0, null, bits(12.0)]]));
+    assert_eq!(table, serde_json::json!([[T0, null, bits(12.0), null]]));
     assert_eq!(unanswered, 1);
 }
 

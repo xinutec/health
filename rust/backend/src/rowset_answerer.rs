@@ -814,12 +814,25 @@ fn push_ways(out: &mut Vec<Value>, bucket: &str, answer: &Value) {
     {
         let o = row.as_object();
         let g = |k: &str| o.and_then(|o| o.get(k)).cloned().unwrap_or(Value::Null);
+        // The row's tags are `[[key, value], …]`.
+        let tag = |k: &str| {
+            g("tags")
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|kv| kv.get(0).and_then(Value::as_str) == Some(k))
+                .and_then(|kv| kv.get(1).cloned())
+                .unwrap_or(Value::Null)
+        };
         out.push(json!({
             "type": bucket,
             // An absent subtype is the empty string, not null.
             "subtype": match g("subtype") { Value::String(s) => Value::String(s), _ => Value::String(String::new()) },
             "name": g("name"),
             "distanceM": g("distanceM"),
+            // A road's limit as tagged, for the decoder's driving speed.
+            "maxspeed": tag("maxspeed"),
+            "maxspeedAdvisory": tag("maxspeed:advisory"),
         }));
     }
 }

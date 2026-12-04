@@ -66,6 +66,8 @@ structure ObsRow where
   /-- The proximity table held this minute, so a `none` distance is "nothing in
       range"; without it `none` is "not asked". -/
   proxKnown : Bool := false
+  /-- The nearest drivable road's limit (km/h), where the map tags one. -/
+  roadMaxKmh : Option Float := none
   prevGpsFix : Option Fix
   nextGpsFix : Option Fix
   /-- The minute's own first and last raw fix. `gps` is the minute's median,
@@ -124,15 +126,15 @@ private def nextAliveDist (alive : Array Bool) : Array (Option Nat) :=
 
 /-- Build the observation tensor, one row for each of the day's `minutes`.
     `localCtx m = (hourLocal, dayOfWeek)` and
-    `proximityAt ts = some (roadDistM?, railDistM?)` (`none` for a minute not
-    asked) are caller-resolved (tz / OSM);
+    `proximityAt ts = some (roadDistM?, railDistM?, roadMaxKmh?)` (`none` for a
+    minute not asked) are caller-resolved (tz / OSM);
     everything else is computed here. -/
 def buildObservationTensor
     (startUtc : Int) (minutes : Nat)
     (points : List GpsPoint) (hr : List HrPoint) (steps : List StepPoint)
     (sleep : List SleepRec)
     (localCtx : Nat → Nat × Nat)
-    (proximityAt : Int → Option (Option Float × Option Float)) : Array ObsRow :=
+    (proximityAt : Int → Option (Option Float × Option Float × Option Float)) : Array ObsRow :=
   let gpsB := bucketize startUtc minutes GpsPoint.ts points
   let hrB := bucketize startUtc minutes HrPoint.ts hr
   let stepB := bucketize startUtc minutes StepPoint.ts steps
@@ -182,11 +184,11 @@ def buildObservationTensor
     let ts := startUtc + (Int.ofNat m) * SECONDS_PER_MINUTE
     let (hour, dow) := localCtx m
     let prox := proximityAt ts
-    let (road, rail) := prox.getD (none, none)
+    let (road, rail, roadMax) := prox.getD (none, none, none)
     a.push {
       ts, gps := gpsArr[m]?.getD none, hr := hrArr[m]?.getD none, cadence := cad[m]?.getD none,
       hourLocal := hour, dayOfWeekLocal := dow, inBed := inBed[m]?.getD false,
-      roadDistM := road, railDistM := rail, proxKnown := prox.isSome,
+      roadDistM := road, railDistM := rail, proxKnown := prox.isSome, roadMaxKmh := roadMax,
       prevGpsFix := prevArr[m]?.getD none, nextGpsFix := nextArr[m]?.getD none,
       firstFix := (gpsB[m]?.getD #[]).foldl (fun (acc : Option Fix) p =>
         match acc with

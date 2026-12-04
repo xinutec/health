@@ -220,6 +220,10 @@ pub struct MirrorSource {
     rail_stations: Option<Vec<Value>>,
     /// The line and point reads, by tile ([`TileCache`]).
     tiles: TileCache,
+    /// Whether an unanswered lookup is recorded for the drain. Off for a
+    /// measurement over old days ([`with_mirror_reader`]): it would queue every
+    /// place the mirror never held.
+    record_declines: bool,
 }
 
 impl MirrorSource {
@@ -235,6 +239,7 @@ impl MirrorSource {
             coverage: HashMap::new(),
             decided: HashMap::new(),
             tiles: TileCache::default(),
+            record_declines: true,
         }
     }
 
@@ -553,6 +558,7 @@ impl MirrorSource {
         // no place inside a fold. Inside the memo, so one question is recorded
         // once even though `nearbyWays` asks four buckets per coordinate.
         if !covered
+            && self.record_declines
             && crate::osm_mirror::bucket_of(&crate::osm_mirror::queue_kind(bucket)).is_some()
         {
             let pool = self.pool.clone();
@@ -998,9 +1004,28 @@ where
     F: FnOnce(&mut crate::rowset_answerer::OsmAnswerer<MirrorSource>) -> Result<T> + Send + 'static,
     T: Send + 'static,
 {
+    with_mirror(pool, now_ms, true, f).await
+}
+
+/// [`with_mirror_answerer`] that only reads: an unanswered way lookup is not
+/// queued for the drain.
+pub async fn with_mirror_reader<F, T>(pool: MySqlPool, now_ms: i64, f: F) -> Result<T>
+where
+    F: FnOnce(&mut crate::rowset_answerer::OsmAnswerer<MirrorSource>) -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
+    with_mirror(pool, now_ms, false, f).await
+}
+
+async fn with_mirror<F, T>(pool: MySqlPool, now_ms: i64, record_declines: bool, f: F) -> Result<T>
+where
+    F: FnOnce(&mut crate::rowset_answerer::OsmAnswerer<MirrorSource>) -> Result<T> + Send + 'static,
+    T: Send + 'static,
+{
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
-        let source = MirrorSource::new(pool, handle, now_ms);
+        let mut source = MirrorSource::new(pool, handle, now_ms);
+        source.record_declines = record_declines;
         f(&mut crate::rowset_answerer::OsmAnswerer::with_source(
             source,
         ))

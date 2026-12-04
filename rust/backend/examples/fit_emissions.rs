@@ -110,6 +110,9 @@ struct Minute {
     /// `(accuracy, reads elsewhere)` where rail adjacency was observed: a fix
     /// with an accuracy on a minute the proximity table held (`trainRail`).
     rail: Option<(f64, bool)>,
+    /// The nearest drivable road's limit, km/h, where the map tags one
+    /// (`drivingLimit`).
+    limit: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -427,6 +430,7 @@ fn read_day(name: &str, date: &str, md: &str) -> Result<Day> {
         cls: r["obsClass"].as_u64().unwrap_or(0) as usize,
         covered: r["covered"].as_bool() == Some(true),
         cadence: r["cadence"].as_f64(),
+        limit: r["roadMaxKmh"].as_f64().filter(|l| *l > 0.0),
         rail: r["accuracyM"].as_f64().filter(|a| *a > 0.0).and_then(|a| {
             let asked = r["proxKnown"].as_bool() == Some(true) || r["railDistM"].is_number();
             match r["obsClass"].as_u64() {
@@ -1177,16 +1181,55 @@ fn write_fit(
     log.push(format!(
         "a stop: under {stop_cut:.2} km/h (the stays' 95th percentile)"
     ));
+    // With `fitDrivingLimit`, a drive on a road of tagged limit is fitted as a
+    // share of the limit, and the km/h prior on the minutes that have none: one
+    // Gaussian over both made 100 km/h a car's ordinary minute in a city.
+    let by_limit = form.decoder["fitDrivingLimit"].as_bool() == Some(true);
+    if by_limit {
+        let shares: Vec<f64> = of("driving")
+            .iter()
+            .flat_map(|r| r.inner.iter())
+            .filter_map(|m| Some(m.pair_kmh? / m.limit?))
+            .collect();
+        let moving: Vec<f64> = of("driving")
+            .iter()
+            .flat_map(|r| r.inner.iter())
+            .filter_map(|m| {
+                let v = m.pair_kmh?;
+                (v >= stop_cut).then_some(v / m.limit?)
+            })
+            .collect();
+        if moving.len() >= MIN_N {
+            let n = moving.len() as f64;
+            let mean = moving.iter().sum::<f64>() / n;
+            let sd = (moving.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / n).sqrt();
+            se["drivingLimit"] = json!([round4(mean), round4(sd)]);
+            log.push(format!(
+                "driving on a tagged limit: moving at {mean:.3} ± {sd:.3} of the limit ({} of {} min moving)",
+                moving.len(),
+                shares.len()
+            ));
+        }
+    }
     let trains = of("train");
+    let drives = of("driving");
     for (key, xs) in [
-        ("driving", speeds(&of("driving"))),
+        (
+            "driving",
+            speeds_where(&drives, &|m| !(by_limit && m.limit.is_some())),
+        ),
         ("train", speeds_where(&trains, &|m| m.covered)),
         ("mainline", speeds_where(&trains, &|m| !m.covered)),
     ] {
         if xs.len() < MIN_N {
             continue;
         }
-        let (pi, sstop, mu, sd) = stop_split(&xs, stop_cut);
+        let (mut pi, mut sstop, mu, sd) = stop_split(&xs, stop_cut);
+        // A stop is a stop on any road: the share over every driving minute,
+        // not only those without a limit.
+        if key == "driving" && by_limit {
+            (pi, sstop, _, _) = stop_split(&speeds(&drives), stop_cut);
+        }
         if key != "mainline" {
             let f = |x: f64| (1.0 - pi) * normal_pdf(x, mu, sd) + pi * normal_pdf(x, 0.0, sstop);
             let (eps, _) = outlier_share(&xs, u_max, &f);
