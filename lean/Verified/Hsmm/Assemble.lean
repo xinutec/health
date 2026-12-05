@@ -10,8 +10,7 @@ import Verified.Hsmm.SegmentEmission
 Bundles the resolved per-day context (observation tensor, state space, route
 model, coverage, place maps, duration fits, flags, continuity) and produces the
 five per-cell callbacks `emitAt`/`entryAt`/`initAt`/`transAt`/`durAt` from the
-factor kernels. `Assembly`'s `buildCellTensor`/`buildVector` turn them into the
-integer tensors the trellis reads.
+factor kernels.
 
 The callbacks add no arithmetic, only lookups feeding already pinned composed
 callbacks, so the guards here check that each pulls the right row, state,
@@ -652,13 +651,6 @@ def transAt (c : ModelContext) (a b t : Nat) : Float :=
     (c.weights.chain * chainVal) c.transWeight
     + stayEntryAt c a dst
 
-/-- Quantised emission tensor `emit[t][s]`. -/
-def buildEmit (c : ModelContext) : Array (Array (Option Float)) :=
-  Assembly.buildCellTensor c.obs.size c.states.size (emitAt c)
-/-- Quantised initial vector `init[s]`. -/
-def buildInit (c : ModelContext) : Array (Option Float) :=
-  Assembly.buildVector c.states.size (initAt c)
-
 -- Resolution wiring (composition values ride on EmissionFull / Assembly's own
 -- pins). A connected-underground "Jubilee Line" pair so the route-rail term
 -- fires on a bracketed no-GPS train minute.
@@ -717,9 +709,5 @@ private def trainsN : Float := Verified.FloatConst.natToFloat (ctxU.states.filte
 
 -- transAt: the `−∞` hard-zero short-circuit survives the chain-context layer.
 #guard transAt ctxU statIdx noneIdx 0 == negInf  -- stat@5 → stat@none
-
--- tensor dims.
-#guard (buildEmit ctxU).size == 1 && (buildEmit ctxU)[0]!.size == 9
-#guard (buildInit ctxU).size == 9
 
 end Verified.Hsmm.Assemble

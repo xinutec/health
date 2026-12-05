@@ -1,14 +1,12 @@
 import Verified.Hsmm.Entry
 import Verified.Hsmm.TrainHopDuration
 import Verified.Hsmm.Transitions
-import Verified.Hsmm.Quantize
 import Verified.FloatConst
 /-!
-# Model assembly — factor composition + quantised tensor build
+# Model assembly — factor composition
 
-Composes the per-cell callbacks from the factors and quantises them into the
-integer tensors the trellis reads. With `EmissionFull.emissionLogProbFull`
-this is the whole model surface:
+Composes the per-cell callbacks from the factors. With
+`EmissionFull.emissionLogProbFull` this is the whole model surface:
 
 * `emission   = base + geometric + routeRail + lineProximity`  — `EmissionFull`.
 * `entry      = entryPrior`                                    — `entryLogProbFull`.
@@ -17,9 +15,8 @@ this is the whole model surface:
 * `transition = transition (+ chainContext, −∞ short-circuit)` — `transitionLogProbFull`.
 
 The guards pin the wiring (summands, gate, short-circuit) over sub-values pinned
-in their own modules; chain-context's penalty is caller-resolved. Tensors are
-the dense `quantize` map (`buildCellTensor` / `buildVector`). UNPROVEN; pinned
-by the `#guard`s.
+in their own modules; chain-context's penalty is caller-resolved. UNPROVEN;
+pinned by the `#guard`s.
 -/
 
 namespace Verified.Hsmm.Assembly
@@ -27,7 +24,6 @@ namespace Verified.Hsmm.Assembly
 open Verified.Hsmm.FloatScore (negInf)
 open Verified.Hsmm.Emissions (Mode State)
 open Verified.Hsmm.Duration (GammaFit)
-open Verified.Hsmm.Quantize (quantize)
 
 /-! ## Factor composition (the `buildHsmmModel` sums) -/
 
@@ -60,18 +56,6 @@ def transitionLogProbFull (placeNear : Int → String → Bool) (states : List S
   let t := Transitions.transitionLogProbP placeNear states selfLoop src dst weight
   if t == negInf then t
   else t + chainVal
-
-/-! ## Quantised tensor assembly (the dense in-process `quantizeModel`) -/
-
-/-- `emit[t][s]` / `entry[t][s]` / `trans[a][b]` / `dur[s][d]` all share one shape:
-    quantise a per-cell scorer over an `rows × cols` grid. `f i j` is the composed
-    float score for cell `(i, j)`; `−∞ ↦ none` (the packed decoder's hard zero). -/
-def buildCellTensor (rows cols : Nat) (f : Nat → Nat → Float) : Array (Array (Option Float)) :=
-  (Array.range rows).map (fun i => (Array.range cols).map (fun j => quantize (f i j)))
-
-/-- `init[s]`: quantise a per-state scorer over the state vector. -/
-def buildVector (n : Nat) (f : Nat → Float) : Array (Option Float) :=
-  (Array.range n).map (fun i => quantize (f i))
 
 -- Parity with `buildHsmmModel`'s composition (sub-values are the sibling modules'
 -- own pinned constants; these guards pin the wiring).
@@ -106,10 +90,5 @@ private def allNear : Int → String → Bool := fun _ _ => true
 #guard approx (transitionLogProbFull allNear space sl space[0]! space[2]! (-0.05555555555555555))
   (-4.149900117777655)                                  -- base + chain penalty
 #guard transitionLogProbFull allNear space sl space[0]! space[1]! (-0.05555555555555555) == negInf  -- hard-zero short-circuits chain
-
--- tensor assembly: dense quantise over the grid; −∞ → none.
-#guard buildCellTensor 2 2 (fun i j => if i == 1 && j == 1 then negInf else 0.0)
-  == #[#[some 0, some 0], #[some 0, none]]
-#guard buildVector 3 (fun i => -(i.toFloat)) == #[some 0, some (-1048576), some (-2097152)]
 
 end Verified.Hsmm.Assembly
