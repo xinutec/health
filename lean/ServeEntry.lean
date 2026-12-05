@@ -693,6 +693,91 @@ private def parseSegEmission (flags : Json) : Option Verified.Hsmm.SegmentEmissi
   pure { sigmaW, rho, byMode, disp, uMaxKmh, speedEps, pairBoundaryMeanKmh, pairBoundaryEps,
          obsChain, trainRail, drivingLimit, asleep, unlistedCentre, stayMove, journey, trainLine }
 
+/-- The record's `fittedPriors` as the tables the model reads: each mode it
+    names replaces the shipped prior and duration fit, the rest stay. -/
+private structure FittedTables where
+  priors : Verified.Hsmm.Emissions.Mode → Verified.Hsmm.Emissions.ModePrior
+  fits : Verified.Hsmm.Emissions.Mode → Verified.Hsmm.Duration.GammaFit
+  mainlineFit : Option Verified.Hsmm.Duration.GammaFit
+  waitFit : Option Verified.Hsmm.Duration.GammaFit
+  waitMin : Float
+
+private def parseFitted (flags : Json) : FittedTables :=
+  let fitted := (flags.getObjVal? "fittedPriors").toOption.filter (!·.isNull)
+  let row (sect : String) (m : Verified.Hsmm.Emissions.Mode) : Option (Array Float) := do
+    let f ← fitted
+    let arr ← ((f.getObjVal? sect) >>= (·.getObjVal? (Verified.Hsmm.StateSpace.modeName m)) >>= (·.getArr?)).toOption
+    arr.mapM fun v => (v.getNum?).toOption.map (·.toFloat)
+  -- `mainlineSpeed: [mean, std]` beside `modePriors`: the train's speed on
+  -- `unknown_rail`, apart from the metro lines'.
+  let mainline : Option (Float × Float) := do
+    let f ← fitted
+    let arr ← ((f.getObjVal? "mainlineSpeed") >>= (·.getArr?)).toOption
+    match arr.toList.filterMap (fun v => (v.getNum?).toOption.map (·.toFloat)) with
+    | [m, sd] => some (m, sd)
+    | _ => none
+  -- `speedStop: {mode: [share, std]}` (and `mainline`): the standstill
+  -- component of a vehicle's windowed speed.
+  let stop := fun (k : String) => (do
+    let f ← fitted
+    let arr ← ((f.getObjVal? "speedStop") >>= (·.getObjVal? k) >>= (·.getArr?)).toOption
+    match arr.toList.filterMap (fun v => (v.getNum?).toOption.map (·.toFloat)) with
+    | [share, sd] => some (share, sd)
+    | _ => none : Option (Float × Float))
+  let priorsOf := fun (m : Verified.Hsmm.Emissions.Mode) =>
+    let base : Verified.Hsmm.Emissions.ModePrior := match row "modePriors" m with
+      | some #[g, sm, ss, hm, hs, z, cm, cs] =>
+        ⟨g, sm, ss, hm, hs, z, cm, cs, Verified.Hsmm.Emissions.MAINLINE_SPEED_MEAN,
+         Verified.Hsmm.Emissions.MAINLINE_SPEED_STD, Verified.Hsmm.Emissions.NO_STOP_SHARE,
+         Verified.Hsmm.Emissions.STOP_STD_DEFAULT, Verified.Hsmm.Emissions.NO_STOP_SHARE,
+         Verified.Hsmm.Emissions.STOP_STD_DEFAULT⟩
+      | _ => Verified.Hsmm.Emissions.modePriors m
+    let base := match mainline with
+      | some (mm, ms) => { base with mainlineSpeedMean := mm, mainlineSpeedStd := ms }
+      | none => base
+    let base := match stop (Verified.Hsmm.StateSpace.modeName m) with
+      | some (sh, sd) => { base with stopShare := sh, stopStd := sd }
+      | none => base
+    match m, stop "mainline" with
+    | .train, some (sh, sd) => { base with mainlineStopShare := sh, mainlineStopStd := sd }
+    | _, _ => base
+  let fitsOf := fun (m : Verified.Hsmm.Emissions.Mode) =>
+    match row "durationFits" m with
+    | some #[a, b] => ({ alpha := a, beta := b, sampleCount := 10 } : Verified.Hsmm.Duration.GammaFit)
+    | _ => Verified.Hsmm.Assemble.baselineFit m
+  -- Both read once per mode here: the emissions ask them for every minute of
+  -- every state, and as closures over the record each ask re-read its JSON
+  -- (a third of the emission table's time, in GMP from the numbers' decoding).
+  let modeIdx : Verified.Hsmm.Emissions.Mode → Nat := fun m => match m with
+    | .stationary => 0 | .walking => 1 | .cycling => 2 | .driving => 3
+    | .train => 4 | .plane => 5 | .unknown => 6
+  let modeList : List Verified.Hsmm.Emissions.Mode :=
+    [.stationary, .walking, .cycling, .driving, .train, .plane, .unknown]
+  let priorsT := (modeList.map priorsOf).toArray
+  let fitsT := (modeList.map fitsOf).toArray
+  let priors := fun (m : Verified.Hsmm.Emissions.Mode) =>
+    match priorsT[modeIdx m]? with | some p => p | none => priorsOf m
+  let fits := fun (m : Verified.Hsmm.Emissions.Mode) =>
+    match fitsT[modeIdx m]? with | some f => f | none => fitsOf m
+  let mainlineFit : Option Verified.Hsmm.Duration.GammaFit := do
+    let f ← fitted
+    let arr ← ((f.getObjVal? "durationFits") >>= (·.getObjVal? "mainline") >>= (·.getArr?)).toOption
+    match arr.toList.filterMap (fun v => (v.getNum?).toOption.map (·.toFloat)) with
+    | [a, b] => some { alpha := a, beta := b, sampleCount := 10 }
+    | _ => none
+  -- The platform wait's duration (`durationFits.wait`), the journey's wait legs;
+  -- a third number is its floor in minutes (the shortest narrated wait).
+  let waitFitFloor : Option (Verified.Hsmm.Duration.GammaFit × Option Float) := do
+    let f ← fitted
+    let arr ← ((f.getObjVal? "durationFits") >>= (·.getObjVal? "wait") >>= (·.getArr?)).toOption
+    match arr.toList.filterMap (fun v => (v.getNum?).toOption.map (·.toFloat)) with
+    | [a, b] => some ({ alpha := a, beta := b, sampleCount := 10 }, none)
+    | [a, b, m] => some ({ alpha := a, beta := b, sampleCount := 10 }, some m)
+    | _ => none
+  let waitFit := waitFitFloor.map (·.1)
+  let waitMin := (waitFitFloor.bind (·.2)).getD (Verified.Hsmm.Duration.minDurationByMode .stationary)
+  { priors, fits, mainlineFit, waitFit, waitMin }
+
 private def parseAssemble (j : Json) : Except String (Verified.Hsmm.Assemble.ModelContext × Nat) := do
   -- `observation` wins when both are present: it is what the tensor would be
   -- built from anyway, so it cannot be stale.
@@ -736,46 +821,7 @@ private def parseAssemble (j : Json) : Except String (Verified.Hsmm.Assemble.Mod
   let maxD ← match j.getObjVal? "maxD" with
     | .ok v => if v.isNull then pure Verified.Hsmm.Assemble.DEFAULT_MAX_DURATION else v.getNat?
     | .error _ => pure Verified.Hsmm.Assemble.DEFAULT_MAX_DURATION
-  -- A fitted parameter table (`examples/fit_emissions`), harness-only: each
-  -- mode it names replaces the shipped prior and duration fit, the rest stay.
-  let fitted := (flags.getObjVal? "fittedPriors").toOption.filter (!·.isNull)
-  let row (sect : String) (m : Verified.Hsmm.Emissions.Mode) : Option (Array Float) := do
-    let f ← fitted
-    let arr ← ((f.getObjVal? sect) >>= (·.getObjVal? (Verified.Hsmm.StateSpace.modeName m)) >>= (·.getArr?)).toOption
-    arr.mapM fun v => (v.getNum?).toOption.map (·.toFloat)
-  -- `mainlineSpeed: [mean, std]` beside `modePriors`: the train's speed on
-  -- `unknown_rail`, apart from the metro lines'.
-  let mainline : Option (Float × Float) := do
-    let f ← fitted
-    let arr ← ((f.getObjVal? "mainlineSpeed") >>= (·.getArr?)).toOption
-    match arr.toList.filterMap (fun v => (v.getNum?).toOption.map (·.toFloat)) with
-    | [m, sd] => some (m, sd)
-    | _ => none
-  -- `speedStop: {mode: [share, std]}` (and `mainline`): the standstill
-  -- component of a vehicle's windowed speed.
-  let stop := fun (k : String) => (do
-    let f ← fitted
-    let arr ← ((f.getObjVal? "speedStop") >>= (·.getObjVal? k) >>= (·.getArr?)).toOption
-    match arr.toList.filterMap (fun v => (v.getNum?).toOption.map (·.toFloat)) with
-    | [share, sd] => some (share, sd)
-    | _ => none : Option (Float × Float))
-  let priorsOf := fun (m : Verified.Hsmm.Emissions.Mode) =>
-    let base : Verified.Hsmm.Emissions.ModePrior := match row "modePriors" m with
-      | some #[g, sm, ss, hm, hs, z, cm, cs] =>
-        ⟨g, sm, ss, hm, hs, z, cm, cs, Verified.Hsmm.Emissions.MAINLINE_SPEED_MEAN,
-         Verified.Hsmm.Emissions.MAINLINE_SPEED_STD, Verified.Hsmm.Emissions.NO_STOP_SHARE,
-         Verified.Hsmm.Emissions.STOP_STD_DEFAULT, Verified.Hsmm.Emissions.NO_STOP_SHARE,
-         Verified.Hsmm.Emissions.STOP_STD_DEFAULT⟩
-      | _ => Verified.Hsmm.Emissions.modePriors m
-    let base := match mainline with
-      | some (mm, ms) => { base with mainlineSpeedMean := mm, mainlineSpeedStd := ms }
-      | none => base
-    let base := match stop (Verified.Hsmm.StateSpace.modeName m) with
-      | some (sh, sd) => { base with stopShare := sh, stopStd := sd }
-      | none => base
-    match m, stop "mainline" with
-    | .train, some (sh, sd) => { base with mainlineStopShare := sh, mainlineStopStd := sd }
-    | _, _ => base
+  let ⟨priors, fits, mainlineFit, waitFit, waitMin⟩ := parseFitted flags
   -- Per-family term weights (harness-only): a name absent keeps the model's own.
   let d : Verified.Hsmm.EmissionFull.TermWeights := {}
   let tw (k : String) (dflt : Float) : Float :=
@@ -787,41 +833,6 @@ private def parseAssemble (j : Json) : Except String (Verified.Hsmm.Assemble.Mod
       rail := tw "rail" d.rail, lineProximity := tw "lineProximity" d.lineProximity
       continuity := tw "continuity" d.continuity, entry := tw "entry" d.entry
       chain := tw "chain" d.chain, duration := tw "duration" d.duration }
-  let fitsOf := fun (m : Verified.Hsmm.Emissions.Mode) =>
-    match row "durationFits" m with
-    | some #[a, b] => ({ alpha := a, beta := b, sampleCount := 10 } : Verified.Hsmm.Duration.GammaFit)
-    | _ => Verified.Hsmm.Assemble.baselineFit m
-  -- Both read once per mode here: the emissions ask them for every minute of
-  -- every state, and as closures over the record each ask re-read its JSON
-  -- (a third of the emission table's time, in GMP from the numbers' decoding).
-  let modeIdx : Verified.Hsmm.Emissions.Mode → Nat := fun m => match m with
-    | .stationary => 0 | .walking => 1 | .cycling => 2 | .driving => 3
-    | .train => 4 | .plane => 5 | .unknown => 6
-  let modeList : List Verified.Hsmm.Emissions.Mode :=
-    [.stationary, .walking, .cycling, .driving, .train, .plane, .unknown]
-  let priorsT := (modeList.map priorsOf).toArray
-  let fitsT := (modeList.map fitsOf).toArray
-  let priors := fun (m : Verified.Hsmm.Emissions.Mode) =>
-    match priorsT[modeIdx m]? with | some p => p | none => priorsOf m
-  let fits := fun (m : Verified.Hsmm.Emissions.Mode) =>
-    match fitsT[modeIdx m]? with | some f => f | none => fitsOf m
-  let mainlineFit : Option Verified.Hsmm.Duration.GammaFit := do
-    let f ← fitted
-    let arr ← ((f.getObjVal? "durationFits") >>= (·.getObjVal? "mainline") >>= (·.getArr?)).toOption
-    match arr.toList.filterMap (fun v => (v.getNum?).toOption.map (·.toFloat)) with
-    | [a, b] => some { alpha := a, beta := b, sampleCount := 10 }
-    | _ => none
-  -- The platform wait's duration (`durationFits.wait`), the journey's wait legs;
-  -- a third number is its floor in minutes (the shortest narrated wait).
-  let waitFitFloor : Option (Verified.Hsmm.Duration.GammaFit × Option Float) := do
-    let f ← fitted
-    let arr ← ((f.getObjVal? "durationFits") >>= (·.getObjVal? "wait") >>= (·.getArr?)).toOption
-    match arr.toList.filterMap (fun v => (v.getNum?).toOption.map (·.toFloat)) with
-    | [a, b] => some ({ alpha := a, beta := b, sampleCount := 10 }, none)
-    | [a, b, m] => some ({ alpha := a, beta := b, sampleCount := 10 }, some m)
-    | _ => none
-  let waitFit := waitFitFloor.map (·.1)
-  let waitMin := (waitFitFloor.bind (·.2)).getD (Verified.Hsmm.Duration.minDurationByMode .stationary)
   -- Required: the decoder has no form without its record's `segEmission`.
   let segEm? := parseSegEmission flags
   let some segEm := segEm?
