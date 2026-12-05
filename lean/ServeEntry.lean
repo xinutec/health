@@ -603,6 +603,96 @@ private def parseObservationInput (v : Json)
 /-- A Float zero for the record parser's branches (a literal there is a GMP call). -/
 private def recordZero : Float := 0
 
+/-- Segment-level emissions, the decoder record's `segEmission`: `{sigmaW,
+    rho, modes: {mode: [hrMean, hrTau, fixA, fixB]}, …}`. `none` when a required
+    part is missing or malformed. -/
+private def parseSegEmission (flags : Json) : Option Verified.Hsmm.SegmentEmission.Params := do
+  let f ← (flags.getObjVal? "segEmission").toOption.filter (!·.isNull)
+  let num := fun (v : Json) => (v.getNum?).toOption.map (·.toFloat)
+  let sigmaW ← num (← (f.getObjVal? "sigmaW").toOption)
+  let rho ← num (← (f.getObjVal? "rho").toOption)
+  let modes ← (f.getObjVal? "modes").toOption
+  let all : List Verified.Hsmm.Emissions.Mode :=
+    [.stationary, .walking, .cycling, .driving, .train, .plane]
+  let disp := all.filterMap fun m => do
+    let arr ← (((f.getObjVal? "disp") >>= (·.getObjVal? (Verified.Hsmm.StateSpace.modeName m)))
+      >>= (·.getArr?)).toOption
+    match arr.toList.filterMap num with
+    | [mu, sigma, eps] => some (m, ({ mu, sigma, eps } : Verified.Hsmm.SegmentEmission.DispParams))
+    | _ => none
+  let uMaxKmh := ((f.getObjVal? "uMaxKmh").toOption.bind num).getD
+    Verified.Hsmm.SegmentEmission.DEFAULT_U_MAX_KMH
+  -- `unknown` is the journey's level (`Params.journey`), absent otherwise.
+  let byMode := (all ++ [Verified.Hsmm.Emissions.Mode.unknown]).filterMap fun m => do
+    let arr ← ((modes.getObjVal? (Verified.Hsmm.StateSpace.modeName m)) >>= (·.getArr?)).toOption
+    match arr.toList.filterMap num with
+    | [a, b, c, d] => some (m, ({ hrMean := a, hrTau := b, fixA := c, fixB := d } :
+        Verified.Hsmm.SegmentEmission.ModeParams))
+    | _ => none
+  let speedEps := all.filterMap fun m => do
+    let v ← ((f.getObjVal? "speedEps") >>= (·.getObjVal? (Verified.Hsmm.StateSpace.modeName m))).toOption
+    pure (m, ← num v)
+  let pairBoundaryMeanKmh := (f.getObjVal? "pairBoundaryMeanKmh").toOption >>= num
+  let pairBoundaryEps := (f.getObjVal? "pairBoundaryEps").toOption >>= num
+  let unlistedCentre := (f.getObjVal? "unlistedCentre").toOption >>= num
+  let stayMove : Option (Float × Float) := do
+    let arr ← ((f.getObjVal? "stayMove") >>= (·.getArr?)).toOption
+    match arr.toList.filterMap num with
+    | [aIn, pStay] => some (aIn, pStay)
+    | _ => none
+  let asleep : Option Verified.Hsmm.SegmentEmission.SleepParams := do
+    let arr ← ((f.getObjVal? "asleep") >>= (·.getArr?)).toOption
+    match arr.toList.filterMap num with
+    | [hrMean, hrTau, sigmaW, rho] => some { hrMean, hrTau, sigmaW, rho }
+    | [hrMean, hrTau, sigmaW, rho, diffSd] => some { hrMean, hrTau, sigmaW, rho, diffSd }
+    | _ => none
+  let obsChain := all.filterMap fun m => do
+    let rows ← (((f.getObjVal? "obsChain") >>= (·.getObjVal? (Verified.Hsmm.StateSpace.modeName m)))
+      >>= (·.getArr?)).toOption
+    let mat := rows.filterMap fun r => (r.getArr?).toOption.map fun xs => xs.filterMap num
+    if mat.size == 3 && mat.all (·.size == 3) then some (m, mat) else none
+  -- `journey: {maxJ, firstLeg: {mode: p}, lastLeg: {mode: p}}`, the journey state's arm.
+  let journey : Option Verified.Hsmm.SegmentEmission.JourneyParams := do
+    let jj ← (f.getObjVal? "journey").toOption.filter (!·.isNull)
+    let maxJ ← (jj.getObjVal? "maxJ" >>= (·.getNat?)).toOption
+    let legs := fun (k : String) => all.filterMap fun m => do
+      let v ← ((jj.getObjVal? k) >>= (·.getObjVal? (Verified.Hsmm.StateSpace.modeName m))).toOption
+      let pr ← num v
+      if pr > recordZero then pure (m, Float.log pr) else none
+    let continueLog := match ((jj.getObjVal? "continue").toOption >>= num) with
+      | some pr => if pr > recordZero then Float.log pr else Verified.FloatConst.negInf
+      | none => Verified.FloatConst.negInf
+    -- `stops: {piCall, piThrough, rate, mean, sd}`, the train legs' calling evidence.
+    let stops : Option Verified.Hsmm.StopCalls.Params := do
+      let sj ← (jj.getObjVal? "stops").toOption.filter (!·.isNull)
+      let g := fun (k : String) => (sj.getObjVal? k).toOption >>= num
+      pure { piCall := ← g "piCall", piThrough := ← g "piThrough", rate := ← g "rate",
+             mean := ← g "mean", sd := ← g "sd" }
+    pure { maxJ, firstLeg := legs "firstLeg", lastLeg := legs "lastLeg", continueLog, stops }
+  -- `trainLine: {vouchedShare, covered, uncovered}`, the train generator's
+  -- evidence at a leg's start.
+  let trainLine : Option Verified.Hsmm.SegmentEmission.TrainLine := do
+    let tl ← (f.getObjVal? "trainLine").toOption.filter (!·.isNull)
+    let g := fun (k : String) => (tl.getObjVal? k).toOption >>= num
+    pure { vouchedShare := ← g "vouchedShare", covered := ← g "covered", uncovered := ← g "uncovered" }
+  -- `trainRail: {presence: [[..], [..]], coarseM, eps}`, the train's minute on the track.
+  let trainRail : Option Verified.Hsmm.SegmentEmission.TrainRail := do
+    let tr ← (f.getObjVal? "trainRail").toOption.filter (!·.isNull)
+    let g := fun (k : String) => (tr.getObjVal? k).toOption >>= num
+    let rows ← ((tr.getObjVal? "presence") >>= (·.getArr?)).toOption
+    let presence := rows.filterMap fun r => (r.getArr?).toOption.map fun xs => xs.filterMap num
+    if presence.size == 2 && presence.all (·.size == 2) then
+      pure { presence, coarseM := ← g "coarseM", eps := ← g "eps" }
+    else none
+  -- `drivingLimit: [mean, sd]`, driving speed as a share of the road's limit.
+  let drivingLimit : Option Verified.Hsmm.SegmentEmission.DrivingLimit := do
+    let arr ← ((f.getObjVal? "drivingLimit") >>= (·.getArr?)).toOption
+    match arr.toList.filterMap num with
+    | [mean, sd] => some { mean, sd }
+    | _ => none
+  pure { sigmaW, rho, byMode, disp, uMaxKmh, speedEps, pairBoundaryMeanKmh, pairBoundaryEps,
+         obsChain, trainRail, drivingLimit, asleep, unlistedCentre, stayMove, journey, trainLine }
+
 private def parseAssemble (j : Json) : Except String (Verified.Hsmm.Assemble.ModelContext × Nat) := do
   -- `observation` wins when both are present: it is what the tensor would be
   -- built from anyway, so it cannot be stale.
@@ -732,95 +822,8 @@ private def parseAssemble (j : Json) : Except String (Verified.Hsmm.Assemble.Mod
     | _ => none
   let waitFit := waitFitFloor.map (·.1)
   let waitMin := (waitFitFloor.bind (·.2)).getD (Verified.Hsmm.Duration.minDurationByMode .stationary)
-  -- Segment-level emissions, the decoder record's `segEmission`: `{sigmaW,
-  -- rho, modes: {mode: [hrMean, hrTau, fixA, fixB]}, …}`. Required: the
-  -- decoder has no form without it.
-  let segEm? : Option Verified.Hsmm.SegmentEmission.Params := do
-    let f ← (flags.getObjVal? "segEmission").toOption.filter (!·.isNull)
-    let num := fun (v : Json) => (v.getNum?).toOption.map (·.toFloat)
-    let sigmaW ← num (← (f.getObjVal? "sigmaW").toOption)
-    let rho ← num (← (f.getObjVal? "rho").toOption)
-    let modes ← (f.getObjVal? "modes").toOption
-    let all : List Verified.Hsmm.Emissions.Mode :=
-      [.stationary, .walking, .cycling, .driving, .train, .plane]
-    let disp := all.filterMap fun m => do
-      let arr ← (((f.getObjVal? "disp") >>= (·.getObjVal? (Verified.Hsmm.StateSpace.modeName m)))
-        >>= (·.getArr?)).toOption
-      match arr.toList.filterMap num with
-      | [mu, sigma, eps] => some (m, ({ mu, sigma, eps } : Verified.Hsmm.SegmentEmission.DispParams))
-      | _ => none
-    let uMaxKmh := ((f.getObjVal? "uMaxKmh").toOption.bind num).getD
-      Verified.Hsmm.SegmentEmission.DEFAULT_U_MAX_KMH
-    -- `unknown` is the journey's level (`Params.journey`), absent otherwise.
-    let byMode := (all ++ [Verified.Hsmm.Emissions.Mode.unknown]).filterMap fun m => do
-      let arr ← ((modes.getObjVal? (Verified.Hsmm.StateSpace.modeName m)) >>= (·.getArr?)).toOption
-      match arr.toList.filterMap num with
-      | [a, b, c, d] => some (m, ({ hrMean := a, hrTau := b, fixA := c, fixB := d } :
-          Verified.Hsmm.SegmentEmission.ModeParams))
-      | _ => none
-    let speedEps := all.filterMap fun m => do
-      let v ← ((f.getObjVal? "speedEps") >>= (·.getObjVal? (Verified.Hsmm.StateSpace.modeName m))).toOption
-      pure (m, ← num v)
-    let pairBoundaryMeanKmh := (f.getObjVal? "pairBoundaryMeanKmh").toOption >>= num
-    let pairBoundaryEps := (f.getObjVal? "pairBoundaryEps").toOption >>= num
-    let unlistedCentre := (f.getObjVal? "unlistedCentre").toOption >>= num
-    let stayMove : Option (Float × Float) := do
-      let arr ← ((f.getObjVal? "stayMove") >>= (·.getArr?)).toOption
-      match arr.toList.filterMap num with
-      | [aIn, pStay] => some (aIn, pStay)
-      | _ => none
-    let asleep : Option Verified.Hsmm.SegmentEmission.SleepParams := do
-      let arr ← ((f.getObjVal? "asleep") >>= (·.getArr?)).toOption
-      match arr.toList.filterMap num with
-      | [hrMean, hrTau, sigmaW, rho] => some { hrMean, hrTau, sigmaW, rho }
-      | [hrMean, hrTau, sigmaW, rho, diffSd] => some { hrMean, hrTau, sigmaW, rho, diffSd }
-      | _ => none
-    let obsChain := all.filterMap fun m => do
-      let rows ← (((f.getObjVal? "obsChain") >>= (·.getObjVal? (Verified.Hsmm.StateSpace.modeName m)))
-        >>= (·.getArr?)).toOption
-      let mat := rows.filterMap fun r => (r.getArr?).toOption.map fun xs => xs.filterMap num
-      if mat.size == 3 && mat.all (·.size == 3) then some (m, mat) else none
-    -- `journey: {maxJ, firstLeg: {mode: p}, lastLeg: {mode: p}}`, the journey state's arm.
-    let journey : Option Verified.Hsmm.SegmentEmission.JourneyParams := do
-      let jj ← (f.getObjVal? "journey").toOption.filter (!·.isNull)
-      let maxJ ← (jj.getObjVal? "maxJ" >>= (·.getNat?)).toOption
-      let legs := fun (k : String) => all.filterMap fun m => do
-        let v ← ((jj.getObjVal? k) >>= (·.getObjVal? (Verified.Hsmm.StateSpace.modeName m))).toOption
-        let pr ← num v
-        if pr > recordZero then pure (m, Float.log pr) else none
-      let continueLog := match ((jj.getObjVal? "continue").toOption >>= num) with
-        | some pr => if pr > recordZero then Float.log pr else Verified.FloatConst.negInf
-        | none => Verified.FloatConst.negInf
-      -- `stops: {piCall, piThrough, rate, mean, sd}`, the train legs' calling evidence.
-      let stops : Option Verified.Hsmm.StopCalls.Params := do
-        let sj ← (jj.getObjVal? "stops").toOption.filter (!·.isNull)
-        let g := fun (k : String) => (sj.getObjVal? k).toOption >>= num
-        pure { piCall := ← g "piCall", piThrough := ← g "piThrough", rate := ← g "rate",
-               mean := ← g "mean", sd := ← g "sd" }
-      pure { maxJ, firstLeg := legs "firstLeg", lastLeg := legs "lastLeg", continueLog, stops }
-    -- `trainLine: {vouchedShare, covered, uncovered}`, the train generator's
-    -- evidence at a leg's start.
-    let trainLine : Option Verified.Hsmm.SegmentEmission.TrainLine := do
-      let tl ← (f.getObjVal? "trainLine").toOption.filter (!·.isNull)
-      let g := fun (k : String) => (tl.getObjVal? k).toOption >>= num
-      pure { vouchedShare := ← g "vouchedShare", covered := ← g "covered", uncovered := ← g "uncovered" }
-    -- `trainRail: {presence: [[..], [..]], coarseM, eps}`, the train's minute on the track.
-    let trainRail : Option Verified.Hsmm.SegmentEmission.TrainRail := do
-      let tr ← (f.getObjVal? "trainRail").toOption.filter (!·.isNull)
-      let g := fun (k : String) => (tr.getObjVal? k).toOption >>= num
-      let rows ← ((tr.getObjVal? "presence") >>= (·.getArr?)).toOption
-      let presence := rows.filterMap fun r => (r.getArr?).toOption.map fun xs => xs.filterMap num
-      if presence.size == 2 && presence.all (·.size == 2) then
-        pure { presence, coarseM := ← g "coarseM", eps := ← g "eps" }
-      else none
-    -- `drivingLimit: [mean, sd]`, driving speed as a share of the road's limit.
-    let drivingLimit : Option Verified.Hsmm.SegmentEmission.DrivingLimit := do
-      let arr ← ((f.getObjVal? "drivingLimit") >>= (·.getArr?)).toOption
-      match arr.toList.filterMap num with
-      | [mean, sd] => some { mean, sd }
-      | _ => none
-    pure { sigmaW, rho, byMode, disp, uMaxKmh, speedEps, pairBoundaryMeanKmh, pairBoundaryEps,
-           obsChain, trainRail, drivingLimit, asleep, unlistedCentre, stayMove, journey, trainLine }
+  -- Required: the decoder has no form without its record's `segEmission`.
+  let segEm? := parseSegEmission flags
   let some segEm := segEm?
     | throw "flags.segEmission is missing or malformed: the decoder runs on its record (DECODER_PARAMS_JSON)"
   if segEm.trainLine.isNone then
