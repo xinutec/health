@@ -1877,10 +1877,16 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
   let legAt : Array (Option Nat) := match journey with
     | some tb => Verified.Hsmm.Journey.expandLegs tb r.path isJ
     | none => #[]
+  -- A journey's legs tile its window: they never run past it
+  -- (`Journey.backLegs_len`), so one minute of a journey without a leg is a
+  -- walk back that stopped short. An error, never a default state.
+  let untiled := journey.isSome && (List.range r.path.size).any fun i =>
+    isJ r.path[i]! && (legAt[i]?.bind id).isNone
   -- Index → the state the model actually holds. An out-of-range index is
   -- an error, not a skipped minute: it would shorten the path and shift
   -- every later segment boundary.
   let states : Except String (Array Verified.HsmmSegments.State) :=
+    if untiled then .error "a decoded journey's legs do not cover its window" else
     path.foldlM (fun acc i => do
       match c.states[i]? with
       | none => throw s!"decoded state index {i} is outside the {c.states.size}-state space"

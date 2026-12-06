@@ -592,13 +592,11 @@ def bestFrom (tb : Tables) (start : Nat) (prev : FloatArray) : FloatArray := Id.
 def best (tb : Tables) : FloatArray := bestFrom tb 0 FloatArray.empty
 
 /-- Whether a leg `l` of `d` minutes ending at offset `i` of the sweep from
-    `s0` is one the tables admit: at least a minute and no longer than `maxJ`;
-    a station leg beginning at one of its `reachStarts`, a free leg inside the
-    window. -/
+    `s0` is one the tables admit: at least a minute, no longer than `maxJ`,
+    inside the window; a station leg beginning at one of its `reachStarts`. -/
 def legOk (tb : Tables) (s0 i l d : Nat) : Bool :=
-  d != 0 && decide (d ≤ tb.maxJ) &&
-    (if (tb.reachStarts[l]!).isEmpty then decide (d ≤ i + 1)
-     else (tb.reachStarts[l]!).contains (s0 + i + 1 - d))
+  d != 0 && decide (d ≤ tb.maxJ) && decide (d ≤ i + 1) &&
+    ((tb.reachStarts[l]!).isEmpty || (tb.reachStarts[l]!).contains (s0 + i + 1 - d))
 
 /-- The legs of the path walked back from leg `l` ending at offset `i`, last
     leg first, as `(leg, length)`: each length the sweep's back-pointer, each
@@ -696,6 +694,39 @@ theorem backLegs_legsOk (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 : N
           exact ih _ a
     · simp only [hok, Bool.not_false, if_true, legsOk]
 
+/-- A reconstructed journey never runs past its window: its legs' minutes sum
+    to at most the minutes up to where it ends. With every journey minute
+    holding a leg (the assembler refuses a day where one does not), the legs
+    tile the window exactly. -/
+theorem backLegs_len (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 : Nat) :
+    ∀ fuel i l, ((backLegs tb v bpD s0 fuel i l).map (·.2)).sum ≤ i + 1 := by
+  intro fuel
+  induction fuel with
+  | zero => intro i l; simp [backLegs]
+  | succ fuel ih =>
+    intro i l
+    unfold backLegs
+    by_cases hok : legOk tb s0 i l bpD[i * tb.legs.size + l]! = true
+    · have hle : bpD[i * tb.legs.size + l]! ≤ i + 1 := by
+        have := hok
+        simp only [legOk, Bool.and_eq_true, decide_eq_true_eq] at this
+        exact this.1.2
+      by_cases hd : bpD[i * tb.legs.size + l]! ≥ i + 1
+      · simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, if_true, List.map_cons,
+          List.map_nil, List.sum_cons, List.sum_nil]
+        omega
+      · cases ha : argFrom tb v s0 (i - bpD[i * tb.legs.size + l]!) l with
+        | none =>
+          simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, ha, List.map_cons,
+            List.map_nil, List.sum_cons, List.sum_nil]
+          omega
+        | some a =>
+          simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, ha, List.map_cons,
+            List.sum_cons]
+          have := ih (i - bpD[i * tb.legs.size + l]!) a
+          omega
+    · simp only [hok, Bool.not_false, if_true, List.map_nil, List.sum_nil]; omega
+
 /-- The leg a journey over a window of `w` minutes ends in: the best, with the
     last-leg prior, among the legs a journey may end in (`mayEnd`). -/
 def lastLeg (tb : Tables) (v : FloatArray) (w : Nat) : Option Nat :=
@@ -752,8 +783,8 @@ def legsPath (tb : Tables) (s0 e : Nat) : Array (Nat × Nat) :=
 
 * each leg follows only a leg the pair rule admits (a wait is followed only by
   a ride boarding at its station);
-* each leg is at least a minute and no longer than `maxJ`, a station leg
-  beginning where the fixes reach its station, a free leg inside the window;
+* each leg is at least a minute, no longer than `maxJ` and inside the window, a
+  station leg beginning where the fixes reach its station;
 * its last leg is one a journey may end in — never a wait. -/
 theorem legsPathRev_legal (tb : Tables) (s0 e : Nat) :
     pairsOk tb (legsPathRev tb s0 e) = true ∧
