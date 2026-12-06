@@ -7,8 +7,15 @@ A journey is one outer-trellis segment whose cell is the best leg path over its
 window: `Spec.bestEnd` of the leg problem (`T' = maxJ`, leg states, first-leg
 prior, leg matrix, level-free segment cell). One forward sweep from `s0` gives
 every end before `s0 + maxJ`; `best` sweeps from every start into a `maxJ × T`
-table, and `legsOf` re-runs one window with back-pointers. Unproved as code; its
-specification is `bestEnd`.
+table, and `legsOf` re-runs one window with back-pointers. Its specification is
+`bestEnd`; the scores are `Float`s and their optimality is pinned by `#guard`s.
+
+Proved, from the enumeration alone and whatever the scores compare as: a
+back-pointer is a legal leg — no longer than `maxJ`, a station leg beginning at
+one of its `reachStarts` (`legArg_legal`) — and every reconstructed journey
+obeys the pair rule, each leg following only a leg `pairOk` admits
+(`legsPathRev_pairsOk`). Not yet: that the sweep stores `legArg` in its
+back-pointer table, and that a journey's last leg is no wait.
 
 A leg is an outer base state, or a line with its board station (`train L from
 σ`). That shares its base's emissions, entry and transitions, may begin only
@@ -339,25 +346,101 @@ def legBest (tb : Tables) (m : FloatArray) (firstAt : Array Nat) (s0 w i l : Nat
         k := k + 1
       return best
 
+/-! ## Back-pointers, in a form that can be reasoned about
+
+`legBest` is the hot loop and compares `Float`s. Which length it chose is
+recovered here by structural recursion over the candidates it could have
+taken, so what a back-pointer can be follows from the enumeration alone,
+whatever the comparisons answer. -/
+
+/-- The first length from `d` up to `dMax` that `hit`s; `0` when none. -/
+def freeArg (dMax : Nat) (hit : Nat → Bool) (d : Nat) : Nat :=
+  if d ≤ dMax then (if hit d then d else freeArg dMax hit (d + 1)) else 0
+termination_by dMax + 1 - d
+
+/-- The first start of `starts` from position `k`, at or before `e`, whose leg
+    is no longer than `maxJ` and `hit`s: the leg's length; `0` when none. -/
+def startArg (starts : Array Nat) (e maxJ : Nat) (hit : Nat → Nat → Bool) (k : Nat) : Nat :=
+  if h : k < starts.size then
+    if starts[k] ≤ e then
+      let d := e + 1 - starts[k]
+      if d ≤ maxJ && hit d k then d else startArg starts e maxJ hit (k + 1)
+    else 0
+  else 0
+termination_by starts.size - k
+
+theorem freeArg_range {dMax : Nat} {hit : Nat → Bool} {d : Nat}
+    (h : freeArg dMax hit d ≠ 0) : d ≤ freeArg dMax hit d ∧ freeArg dMax hit d ≤ dMax := by
+  induction d using freeArg.induct dMax hit with
+  | case1 d hd hhit =>
+    have eq : freeArg dMax hit d = d := by rw [freeArg]; simp only [hd, hhit, if_true]
+    rw [eq]; exact ⟨Nat.le_refl d, hd⟩
+  | case2 d hd hhit ih =>
+    have eq : freeArg dMax hit d = freeArg dMax hit (d + 1) := by
+      rw [freeArg]; simp only [hd, hhit, if_true, if_false, Bool.false_eq_true]
+    rw [eq] at h ⊢
+    have := ih h; omega
+  | case3 d hd =>
+    have eq : freeArg dMax hit d = 0 := by rw [freeArg]; simp only [hd, if_false]
+    exact absurd eq h
+
+/-- A length `startArg` returns is a start of `starts`, and fits `maxJ`. -/
+theorem startArg_reach {starts : Array Nat} {e maxJ : Nat} {hit : Nat → Nat → Bool} {k : Nat}
+    (h : startArg starts e maxJ hit k ≠ 0) :
+    e + 1 - startArg starts e maxJ hit k ∈ starts ∧ startArg starts e maxJ hit k ≤ maxJ := by
+  induction k using startArg.induct starts e maxJ hit with
+  | case1 k hk hle d hhit =>
+    have eq : startArg starts e maxJ hit k = e + 1 - starts[k] := by
+      rw [startArg]; simp only [hk, dite_true, hle, if_true]; exact if_pos hhit
+    have hfit : e + 1 - starts[k] ≤ maxJ := by
+      have := hhit; simp only [Bool.and_eq_true, decide_eq_true_eq] at this; exact this.1
+    rw [eq]
+    refine ⟨?_, hfit⟩
+    have : e + 1 - (e + 1 - starts[k]) = starts[k] := by omega
+    rw [this]; exact Array.getElem_mem hk
+  | case2 k hk hle d hhit ih =>
+    have eq : startArg starts e maxJ hit k = startArg starts e maxJ hit (k + 1) := by
+      rw [startArg]; simp only [hk, dite_true, hle, if_true]; exact if_neg hhit
+    rw [eq] at h ⊢
+    exact ih h
+  | case3 k hk hle =>
+    have eq : startArg starts e maxJ hit k = 0 := by
+      rw [startArg]; simp only [hk, dite_true, hle, if_false]
+    exact absurd eq h
+  | case4 k hk =>
+    have eq : startArg starts e maxJ hit k = 0 := by rw [startArg]; simp only [hk, dite_false]
+    exact absurd eq h
+
 /-- The length `legBest` chose: the first, in its order, whose candidate is the
     best (lengths ascending for a free leg, starts ascending for a paired one);
     `0` where every candidate is `−∞`. -/
 def legArg (tb : Tables) (m : FloatArray) (firstAt : Array Nat) (s0 w i l : Nat) (best : Float) : Nat :=
-  Id.run do
-    if best == negInf then return 0
-    let e := s0 + i
-    let starts := tb.reachStarts[l]!
-    if starts.isEmpty then
-      for d in [1:min tb.maxJ (i + 1) + 1] do
-        if legCand tb m s0 w i l d 0 == best then return d
-      return 0
-    else
-      let mut k := firstAt[l]!
-      while k < starts.size && starts[k]! ≤ e do
-        let d := e + 1 - starts[k]!
-        if d ≤ tb.maxJ && legCand tb m s0 w i l d k == best then return d
-        k := k + 1
-      return 0
+  if best == negInf then 0 else
+  let starts := tb.reachStarts[l]!
+  if starts.isEmpty then
+    freeArg (min tb.maxJ (i + 1)) (fun d => legCand tb m s0 w i l d 0 == best) 1
+  else
+    startArg starts (s0 + i) tb.maxJ (fun d k => legCand tb m s0 w i l d k == best) firstAt[l]!
+
+/-- A back-pointer is a legal leg, whatever the scores were: no longer than
+    `maxJ`; a station leg begins at one of its `reachStarts` (where the fixes
+    reach its station), a free leg inside the window. -/
+theorem legArg_legal {tb : Tables} {m : FloatArray} {firstAt : Array Nat} {s0 w i l : Nat}
+    {best : Float} (h : legArg tb m firstAt s0 w i l best ≠ 0) :
+    legArg tb m firstAt s0 w i l best ≤ tb.maxJ ∧
+    (if (tb.reachStarts[l]!).isEmpty then legArg tb m firstAt s0 w i l best ≤ i + 1
+     else s0 + i + 1 - legArg tb m firstAt s0 w i l best ∈ tb.reachStarts[l]!) := by
+  unfold legArg at h ⊢
+  by_cases hb : (best == negInf) = true
+  · simp only [hb, if_true] at h; exact absurd rfl h
+  · simp only [hb, if_false, Bool.false_eq_true] at h ⊢
+    by_cases he : (tb.reachStarts[l]!).isEmpty = true
+    · simp only [he, if_true] at h ⊢
+      have := freeArg_range h
+      omega
+    · simp only [he, if_false, Bool.false_eq_true] at h ⊢
+      have := startArg_reach h
+      exact ⟨this.2, this.1⟩
 
 /-- The sweep from `s0` over `w` minutes: `V[i * L + l]`, the best path over
     `[s0, s0 + i]` ending in leg `l`, and its back-pointers (the leg's length;
@@ -426,25 +509,59 @@ def sweepWith (tb : Tables) (pre : Pre) (s0 w : Nat) (withBp : Bool := true) :
 
 def sweep (tb : Tables) (s0 w : Nat) : FloatArray × Array Nat := sweepWith tb (prep tb) s0 w
 
+/-- The first of `xs` whose candidate beats every one before it: what a
+    left-to-right scan keeping a strict `>` returns. `none` when none beats `−∞`. -/
+def firstBest (xs : List Nat) (cand : Nat → Float) : Option Nat :=
+  (xs.foldl (fun (st : Float × Option Nat) a =>
+    if cand a > st.1 then (cand a, some a) else st) (negInf, none)).2
+
+/-- Whatever the scores, the choice is one of the candidates offered. -/
+theorem firstBest_mem {xs : List Nat} {cand : Nat → Float} {a : Nat}
+    (h : firstBest xs cand = some a) : a ∈ xs := by
+  have key : ∀ (xs : List Nat) (st : Float × Option Nat),
+      (xs.foldl (fun (st : Float × Option Nat) a =>
+        if cand a > st.1 then (cand a, some a) else st) st).2 = some a →
+      st.2 = some a ∨ a ∈ xs := by
+    intro xs
+    induction xs with
+    | nil => intro st h; exact Or.inl h
+    | cons x xs ih =>
+      intro st h
+      rw [List.foldl_cons] at h
+      rcases ih _ h with h' | h'
+      · by_cases hc : cand x > st.1
+        · rw [if_pos hc] at h'
+          exact Or.inr (by simp only [Option.some.injEq] at h'; simp [h'])
+        · rw [if_neg hc] at h'; exact Or.inl h'
+      · exact Or.inr (List.mem_cons_of_mem _ h')
+  rcases key xs (negInf, none) h with h' | h'
+  · exact absurd h' (by simp)
+  · exact h'
+
+/-- The legs that may come straight before `l`: any other leg the pair rule
+    (`pairOk`) admits. -/
+def preds (tb : Tables) (l : Nat) : List Nat :=
+  (List.range tb.legs.size).filter fun a => a != l && tb.pairOk[a * tb.legs.size + l]!
+
 /-- The leg before `l` in the best path ending at `s0 + k` that continues into
-    `l` at `s0 + k + 1`: `m`'s argmax, recomputed from `v`. -/
-def argFrom (tb : Tables) (v : FloatArray) (s0 k l : Nat) : Nat := Id.run do
+    `l` at `s0 + k + 1`: `m`'s argmax, recomputed from `v` over `preds`; `none`
+    when no leg that may precede `l` ends there. -/
+def argFrom (tb : Tables) (v : FloatArray) (s0 k l : Nat) : Option Nat :=
   let L := tb.legs.size
   let B := tb.nBase
-  let e := s0 + k
   let bl := tb.baseOf[l]!
-  let mut best := negInf
-  let mut arg := 0
-  for a in [0:L] do
-    if a == l then continue
-    if !tb.pairOk[a * L + l]! then continue
+  firstBest (preds tb l) fun a =>
     let va := v.get! (k * L + a)
-    if va == negInf then continue
-    let cand := va + tb.trans.get! (((e + 1) * B + tb.baseOf[a]!) * B + bl)
-    if cand > best then
-      best := cand
-      arg := a
-  return arg
+    if va == negInf then negInf
+    else va + tb.trans.get! (((s0 + k + 1) * B + tb.baseOf[a]!) * B + bl)
+
+/-- The leg a path is traced back to may precede the one it leads into. -/
+theorem argFrom_pairOk {tb : Tables} {v : FloatArray} {s0 k l a : Nat}
+    (h : argFrom tb v s0 k l = some a) :
+    a < tb.legs.size ∧ a ≠ l ∧ tb.pairOk[a * tb.legs.size + l]! = true := by
+  have hm := firstBest_mem h
+  simp only [preds, List.mem_filter, List.mem_range, Bool.and_eq_true, bne_iff_ne, ne_eq] at hm
+  exact ⟨hm.1, hm.2.1, hm.2.2⟩
 
 /-- `best`'s table with the sweeps from `start` on, the cells of earlier starts
     taken from `prev` (an earlier day's table of the same shape; otherwise `−∞`):
@@ -470,31 +587,83 @@ def bestFrom (tb : Tables) (start : Nat) (prev : FloatArray) : FloatArray := Id.
     ending at `e`, with the last-leg prior; `−∞` where none fits. -/
 def best (tb : Tables) : FloatArray := bestFrom tb 0 FloatArray.empty
 
-/-- The decoded journey over `[s0, e]` as its legs, first to last: `(leg,
-    length)`. -/
-def legsPath (tb : Tables) (s0 e : Nat) : Array (Nat × Nat) := Id.run do
+/-- The legs of the path walked back from leg `l` ending at offset `i`, last
+    leg first, as `(leg, length)`: each length the sweep's back-pointer, each
+    earlier leg the best that may precede the one after it (`argFrom`). At most
+    `fuel` legs. -/
+def backLegs (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 : Nat) :
+    Nat → Nat → Nat → List (Nat × Nat)
+  | 0, _, _ => []
+  | fuel + 1, i, l =>
+    let d := bpD[i * tb.legs.size + l]!
+    if d ≥ i + 1 then [(l, d)]
+    else match argFrom tb v s0 (i - d) l with
+      | some a => (l, d) :: backLegs tb v bpD s0 fuel (i - d) a
+      | none => [(l, d)]
+
+/-- A path, last leg first, in which every leg may follow the one before it
+    in time: the pair rule along the whole journey. -/
+def pairsOk (tb : Tables) : List (Nat × Nat) → Bool
+  | (l, _) :: (a, d) :: rest => tb.pairOk[a * tb.legs.size + l]! && pairsOk tb ((a, d) :: rest)
+  | _ => true
+
+/-- A walked-back path begins with the leg it was asked for. -/
+theorem backLegs_head (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 fuel i l : Nat) :
+    ∃ rest, backLegs tb v bpD s0 (fuel + 1) i l = (l, bpD[i * tb.legs.size + l]!) :: rest := by
+  unfold backLegs
+  by_cases hd : bpD[i * tb.legs.size + l]! ≥ i + 1
+  · exact ⟨[], by simp only [hd, if_true]⟩
+  · cases ha : argFrom tb v s0 (i - bpD[i * tb.legs.size + l]!) l with
+    | none => exact ⟨[], by simp only [hd, if_false, ha]⟩
+    | some a =>
+      exact ⟨backLegs tb v bpD s0 fuel (i - bpD[i * tb.legs.size + l]!) a,
+        by simp only [hd, if_false, ha]⟩
+
+/-- **The pair rule holds along every reconstructed journey.** No leg follows
+    one it may not: a wait is followed only by a ride boarding at its station.
+    From the enumeration alone; no score is compared. -/
+theorem backLegs_pairsOk (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 : Nat) :
+    ∀ fuel i l, pairsOk tb (backLegs tb v bpD s0 fuel i l) = true := by
+  intro fuel
+  induction fuel with
+  | zero => intro i l; simp [backLegs, pairsOk]
+  | succ fuel ih =>
+    intro i l
+    unfold backLegs
+    by_cases hd : bpD[i * tb.legs.size + l]! ≥ i + 1
+    · simp only [hd, if_true, pairsOk]
+    · cases ha : argFrom tb v s0 (i - bpD[i * tb.legs.size + l]!) l with
+      | none => simp only [hd, if_false, ha, pairsOk]
+      | some a =>
+        simp only [hd, if_false, ha]
+        cases fuel with
+        | zero => simp [backLegs, pairsOk]
+        | succ fuel' =>
+          obtain ⟨rest, hrest⟩ := backLegs_head tb v bpD s0 fuel' (i - bpD[i * tb.legs.size + l]!) a
+          have hih := ih (i - bpD[i * tb.legs.size + l]!) a
+          rw [hrest] at hih ⊢
+          simp only [pairsOk, Bool.and_eq_true]
+          exact ⟨(argFrom_pairOk ha).2.2, hih⟩
+
+/-- The decoded journey over `[s0, e]`, last leg first: the sweep, the last
+    leg its best with the last-leg prior, then the walk back. -/
+def legsPathRev (tb : Tables) (s0 e : Nat) : List (Nat × Nat) :=
   let L := tb.legs.size
   let w := e + 1 - s0
   let (v, bpD) := sweep tb s0 w
-  let mut i := w - 1
-  let mut l := 0
-  let mut b := negInf
-  for c in [0:L] do
-    let x := v.get! (i * L + c) + tb.last[c]!
-    if x > b then
-      b := x
-      l := c
-  let mut out : Array (Nat × Nat) := #[]
-  let mut guard := 0
-  while guard < w do
-    guard := guard + 1
-    let d := bpD[i * L + l]!
-    out := out.push (l, d)
-    if d ≥ i + 1 then break
-    let prev := argFrom tb v s0 (i - d) l
-    i := i - d
-    l := prev
-  return out.reverse
+  let last := (firstBest (List.range L) fun c => v.get! ((w - 1) * L + c) + tb.last[c]!).getD 0
+  backLegs tb v bpD s0 w (w - 1) last
+
+/-- The decoded journey over `[s0, e]` as its legs, first to last: `(leg,
+    length)`. -/
+def legsPath (tb : Tables) (s0 e : Nat) : Array (Nat × Nat) :=
+  (legsPathRev tb s0 e).reverse.toArray
+
+/-- Every decoded journey obeys the pair rule. -/
+theorem legsPathRev_pairsOk (tb : Tables) (s0 e : Nat) :
+    pairsOk tb (legsPathRev tb s0 e) = true := by
+  unfold legsPathRev
+  exact backLegs_pairsOk tb _ _ s0 _ _ _
 
 /-- The decoded journey over `[s0, e]` as a state per minute: the outer indices
     of its legs. -/
