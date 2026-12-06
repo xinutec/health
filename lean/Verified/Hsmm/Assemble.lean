@@ -157,10 +157,15 @@ def buildContext (obs : Array ObsRow) (model : RouteGraphModel)
   { obs
     states := (buildStateSpace (places.map (·.1)) lines
       ++ [(⟨.train, none, some Emissions.UNKNOWN_METRO⟩ : State)]
-      -- The journey state (`segEm.journey`): mode `unknown`, which no other
-      -- state wears. Two of them, so a journey longer than the bound decodes as
-      -- two back to back (the trellis never continues a state into itself).
-      ++ (if segEm.journey.isSome then [(⟨.unknown, none, none⟩ : State), (⟨.unknown, none, some "second"⟩ : State)] else [])
+      -- The journey states (`segEm.journey`): mode `unknown`, which no other
+      -- state wears. One for a journey of any length within the bound, and two
+      -- that last exactly the bound (`isFullJourney`): only those continue
+      -- into another journey, so a journey longer than the bound decodes as
+      -- several back to back and a shorter one never does (two of them: the
+      -- trellis never continues a state into itself).
+      ++ (if segEm.journey.isSome then
+            [(⟨.unknown, none, none⟩ : State), (⟨.unknown, none, some "full"⟩ : State),
+             (⟨.unknown, none, some "full-second"⟩ : State)] else [])
       ++ (if segEm.journey.any (·.wait) then [(⟨.stationary, none, some WAIT_MARK⟩ : State)] else [])).toArray
     model
     connGraph := RouteModel.toConnGraph model
@@ -604,6 +609,11 @@ def durAtFromW (c : ModelContext) (s d : Nat) (covered : Bool)
   | some st =>
   Assembly.durationLogProbFrom st d covered (Duration.minDurationByMode .train) base
     + segEmFrom c s d w sst level dv
+
+/-- A journey state that lasts exactly the bound and may continue into another
+    journey. Two journeys back to back are one journey too long for the table,
+    never two short ones: between those a rule between legs would not reach. -/
+def isFullJourney (st : State) : Bool := st.mode == .unknown && st.lineName.isSome
 
 /-- The journey state's index, when the context has one. -/
 def journeyIdx (c : ModelContext) : Option Nat := c.states.findIdx? (·.mode == .unknown)

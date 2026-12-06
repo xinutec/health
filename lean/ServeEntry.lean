@@ -1030,7 +1030,9 @@ private def buildTransitions (c : Verified.Hsmm.Assemble.ModelContext) (T S : Na
     if !jOn then baseTransF src dst ws a
     else if isLeg src || isLeg dst then Verified.FloatConst.negInf
     else if src.mode == .unknown && dst.mode == .unknown then
-      -- Two journeys back to back: one longer than the bound, at its rate.
+      -- Two journeys back to back: one longer than the bound, at its rate,
+      -- and so only out of a journey that lasted the bound.
+      if !Verified.Hsmm.Assemble.isFullJourney src then Verified.FloatConst.negInf else
       (match c.segEm.p.journey with | some jp => jp.continueLog | none => Verified.FloatConst.negInf)
     else if src.mode == .unknown || dst.mode == .unknown then
       (if a == b then Verified.FloatConst.negInf else journeyZero)
@@ -1150,6 +1152,17 @@ structure IncFrom where
   legDur : FloatArray
   inner : FloatArray
 
+/-- The journey states' duration bases: none longer than `maxJ`, and a full
+    journey (`Assemble.isFullJourney`) of exactly `maxJ` minutes. `0` is `−∞`. -/
+private def journeyDurBase (c : Verified.Hsmm.Assemble.ModelContext) (jAll : Array Nat)
+    (maxJ maxD : Nat) (durBase : Array Nat) : Array Nat := Id.run do
+  let mut out := durBase
+  for ji in jAll do
+    let full := Verified.Hsmm.Assemble.isFullJourney c.states[ji]!
+    for d0 in [0:maxD] do
+      if d0 ≥ maxJ || (full && d0 + 1 != maxJ) then out := out.set! (ji * maxD + d0) 0
+  return out
+
 /-- Phase three: the duration base and the per-class deltas —
     `(durClass, durBase, durDelta)`. With `inc`, only the cells ending at
     `inc.f` or later are computed; with `tablesOnly`, none, and the journey's
@@ -1248,13 +1261,8 @@ private def buildDurations (c : Verified.Hsmm.Assemble.ModelContext) (T S maxD h
       | none => Verified.Hsmm.JourneyBuild.buildTables c T maxJ jI legs legSlots durClass reps slotOfCls
           legDur trans firstCtx g? rels?
     if tablesOnly then
-      -- The same base the full build returns: a journey longer than `maxJ`
-      -- is impossible (the loop below).
-      let mut durBaseJ := durBase
-      for d0 in [maxJ:maxD] do
-        for ji in jAll do
-          durBaseJ := durBaseJ.set! (ji * maxD + d0) 0
-      return (durClass, durBaseJ, durDelta, some tb)
+      -- The same base the full build returns (`journeyDurBase`).
+      return (durClass, journeyDurBase c jAll maxJ maxD durBase, durDelta, some tb)
     let tb := Verified.Hsmm.Journey.withOwn tb (f + 1 - maxJ)
     let inner := Verified.Hsmm.Journey.bestFrom tb (f + 1 - maxJ)
       ((inc.map (·.inner)).getD FloatArray.empty)
@@ -1270,13 +1278,10 @@ private def buildDurations (c : Verified.Hsmm.Assemble.ModelContext) (T S maxD h
     let (durDelta, durBaseJ, bad) : Array Nat × Array Nat × Option Int := Id.run do
       let tri := Verified.Hsmm.triOff maxD T
       let mut durDelta := durDelta
-      let mut durBaseJ := durBase
+      let durBaseJ := journeyDurBase c jAll maxJ maxD durBase
       let mut bad : Option Int := none
       for d0 in [0:maxD] do
-        if d0 ≥ maxJ then
-          for ji in jAll do
-            durBaseJ := durBaseJ.set! (ji * maxD + d0) 0
-          continue
+        if d0 ≥ maxJ then continue
         let base := Verified.Hsmm.Assemble.durPriorBase c jI (d0 + 1)
         let qRef := match quant base with
           | some v => qiOf v | none => 0

@@ -4566,14 +4566,14 @@
     },
     {
       "startTs": 1792940501,
-      "budgetM": 1008.75,
-      "inferredM": 46.21275282881244,
-      "lenM": 908.091087140402,
-      "offPathM": 0.0,
+      "budgetM": 1001.25,
+      "inferredM": 0.0,
+      "lenM": 1228.5078772422864,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 3.805736802916702,
-      "stallM": 27.619326324247595
+      "speedKmh": 5.535204453156735,
+      "stallM": 14.547274337985442
     }
   ],
   "2026-10-27": [
