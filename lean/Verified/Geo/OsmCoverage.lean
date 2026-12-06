@@ -18,8 +18,10 @@ brought back as overflow does not loop on Overpass timeouts. The host reads a
 landmark box only under its fetch vocabulary (`osm_mirror::coverage_rows`)
 and never asks `hasLocalData` for landmarks (`mirror_source`).
 
-Pure and total; `cos` reaches only a box edge. UNPROVEN; pinned by the
-`#guard`s.
+Pure and total; `cos` reaches only a box edge. Proved: a fresh area is held,
+more boxes never lose hold, and freshness only decays (`held_of_fresh`,
+`held_mono`, `fresh_earlier`). The arithmetic of containment is on `Float` and
+is pinned by the `#guard`s.
 -/
 
 namespace Verified.Geo.OsmCoverage
@@ -82,6 +84,46 @@ months, and the whole lookup declined: the day lost its roads and rails too,
 with every row still in the mirror. -/
 def held (lat lon radiusM : Float) (coverage : List CoverageRow) : Bool :=
   isPointCovered lat lon radiusM coverage
+
+/-! ## What the gate guarantees
+
+Three facts the callers lean on, proved from the definitions rather than
+sampled: the comparisons on `Float` stay opaque, the structure does not. -/
+
+/-- An area that needs no fetch can be read: a fresh box is a held one. The
+serving path reads on `held` and fetches on `¬ decideCoverage`, so nothing can
+be both unreadable and not due a fetch. -/
+theorem held_of_fresh {lat lon radiusM : Float} {coverage : List CoverageRow} {nowMs : Int}
+    (h : decideCoverage lat lon radiusM coverage nowMs false = true) :
+    held lat lon radiusM coverage = true := by
+  simp only [decideCoverage, Bool.false_eq_true, if_false, isPointCovered, List.any_eq_true,
+    List.mem_filter] at h
+  simp only [held, isPointCovered, List.any_eq_true]
+  obtain ⟨c, ⟨hc, _⟩, hf⟩ := h
+  exact ⟨c, hc, hf⟩
+
+/-- Fetching more never loses hold of an area. -/
+theorem held_mono {lat lon radiusM : Float} {a b : List CoverageRow}
+    (hsub : ∀ c ∈ a, c ∈ b) (h : held lat lon radiusM a = true) :
+    held lat lon radiusM b = true := by
+  simp only [held, isPointCovered, List.any_eq_true] at h ⊢
+  obtain ⟨c, hc, hf⟩ := h
+  exact ⟨c, hsub c hc, hf⟩
+
+/-- Freshness only decays: an area fresh now was fresh at every earlier
+moment. Waiting never makes a refresh unnecessary. -/
+theorem fresh_earlier {lat lon radiusM : Float} {coverage : List CoverageRow} {t₁ t₂ : Int}
+    (hle : t₁ ≤ t₂) (h : decideCoverage lat lon radiusM coverage t₂ false = true) :
+    decideCoverage lat lon radiusM coverage t₁ false = true := by
+  simp only [decideCoverage, Bool.false_eq_true, if_false, isPointCovered, List.any_eq_true,
+    List.mem_filter] at h ⊢
+  obtain ⟨c, ⟨hc, hfresh⟩, hf⟩ := h
+  refine ⟨c, ⟨hc, ?_⟩, hf⟩
+  cases hfa : c.fetchedAt with
+  | none => simp
+  | some t =>
+    simp only [hfa, decide_eq_true_eq] at hfresh ⊢
+    omega
 
 /-! ## Guards
 
