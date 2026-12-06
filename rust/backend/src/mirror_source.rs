@@ -537,13 +537,17 @@ impl MirrorSource {
         // Timed apart from `foldLeanMs` (which is candidate scoring): a second
         // Lean round trip per (bucket, point).
         let t0 = std::time::Instant::now();
-        let mut covered = lean::osm_covered(lat, lon, radius_m, &boxes, now, false)
+        let hold = lean::osm_coverage(lat, lon, radius_m, &boxes, now, false)
             .with_context(|| format!("coverage gate for {bucket}"))?;
         crate::fold::LEDGER.charge("cover", t0.elapsed().as_nanos() as u64);
+        let mut covered = hold.fresh;
+        // An expired box: its rows are read, and its refresh is recorded below.
+        let expired = !hold.fresh && hold.held;
         // Not for the landmark bucket: only the landmark fetch writes landmarks,
         // so the probe would only bypass the box's date and vocabulary, which
         // must decline.
         if !covered
+            && !expired
             && bucket != crate::osm_mirror::VOCAB_BUCKET
             && self.has_local_data(bucket, lat, lon, radius_m)?
         {
@@ -565,12 +569,17 @@ impl MirrorSource {
             let kind = crate::osm_mirror::queue_kind(bucket);
             let key = crate::osm_mirror::queue_key(lat, lon, radius_m);
             self.block("queue", async move {
-                crate::fetch_queue::record(&pool, &kind, &key).await;
+                if expired {
+                    crate::fetch_queue::record_refresh(&pool, &kind, &key).await;
+                } else {
+                    crate::fetch_queue::record(&pool, &kind, &key).await;
+                }
                 Ok::<(), anyhow::Error>(())
             })?;
         }
-        self.decided.insert(k, covered);
-        Ok(covered)
+        let readable = covered || expired;
+        self.decided.insert(k, readable);
+        Ok(readable)
     }
 
     /// Guard the backstop. See [`CANDIDATE_LIMIT`].

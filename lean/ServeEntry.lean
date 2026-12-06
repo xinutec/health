@@ -2977,7 +2977,10 @@ fetched this area, and an empty result would look like an area with no roads.
     "coverage": [[minLatBits, maxLatBits, minLonBits, maxLonBits, fetchedAtMs|null], …],
     "nowMs": int,
     "hasLocalData": bool }
-→ { "covered": true|false }
+→ { "covered": true|false, "held": true|false }
+
+`held`: some box contains the circle whatever its age, so an expired area is
+read while its refresh is due (`Verified.Geo.OsmCoverage.held`).
 
 `coverage` holds one feature type's boxes. `nowMs` is passed in: the host owns
 the clock, Lean the decision. -/
@@ -2999,7 +3002,8 @@ private def osmCoverageResult (j : Json) : Json :=
     let nowMs ← (← j.getObjVal? "nowMs").getInt?
     let hasLocalData ← optBool j "hasLocalData" false
     return Json.mkObj [("covered", Json.bool
-      (Verified.Geo.OsmCoverage.decideCoverage lat lon radiusM rows.toList nowMs hasLocalData))]
+      (Verified.Geo.OsmCoverage.decideCoverage lat lon radiusM rows.toList nowMs hasLocalData)),
+      ("held", Json.bool (Verified.Geo.OsmCoverage.held lat lon radiusM rows.toList))]
   match parsed with
   | .error e => Json.mkObj [("error", Json.str e)]
   | .ok out => out

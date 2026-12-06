@@ -9,7 +9,8 @@ here, so an empty answer would be a false claim.
 * The search circle is approximated by its bounding box (over-demanding).
 * One row must contain the whole box; there is no union of rows.
 * Boxes are inclusive at both ends.
-* Rows older than `COVERAGE_FRESH_DAYS` are dropped before containment.
+* Rows older than `COVERAGE_FRESH_DAYS` are dropped before containment: the
+  area is due a fetch. It is still `held`: the mirror reads it meanwhile.
 * A row with no `fetchedAt` (legacy) is fresh, or the whole mirror refetches.
 
 `hasLocalData` short-circuits all of it, staleness included, so a city already
@@ -74,6 +75,14 @@ def decideCoverage
       | some t => t > cutoffMs
     isPointCovered lat lon radiusM fresh
 
+/-- Was the search circle ever fetched, whatever the row's age? An expired row
+still holds its area, so the mirror reads it while the refresh is due. Refused,
+a bucket with nothing in it (no runway, no river) read as never asked after six
+months, and the whole lookup declined: the day lost its roads and rails too,
+with every row still in the mirror. -/
+def held (lat lon radiusM : Float) (coverage : List CoverageRow) : Bool :=
+  isPointCovered lat lon radiusM coverage
+
 /-! ## Guards
 
 Expectations are recorded answers; a mismatch means the behaviour changed. -/
@@ -105,6 +114,10 @@ private def east : CoverageRow :=
 #guard decideCoverage 51.5 (-0.1) 500 [big] NOW == true
 #guard decideCoverage 51.5 (-0.1) 500 [staleRow] NOW == false
 #guard decideCoverage 51.5 (-0.1) 500 [legacy] NOW == true
+-- An expired row is due a fetch and still held; no row, or two halves, hold nothing.
+#guard held 51.5 (-0.1) 500 [staleRow] == true
+#guard held 51.5 (-0.1) 500 [] == false
+#guard held 51.5 (-0.1) 500 [west, east] == false
 -- A radius that pokes outside the row.
 #guard decideCoverage 51.5 (-0.1) 500000 [big] NOW == false
 -- Two rows that jointly cover the box, neither alone. There is no union.

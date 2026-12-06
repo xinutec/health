@@ -293,9 +293,15 @@ pub struct CoverageRow {
     pub fetched_at: Option<i64>,
 }
 
-#[derive(Deserialize)]
-struct Covered {
-    covered: bool,
+/// The mirror's hold on a search circle for one bucket.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Coverage {
+    /// A fresh box contains it (`decideCoverage`): an answer needs no fetch.
+    #[serde(rename = "covered")]
+    pub fresh: bool,
+    /// Some box contains it, expired or not (`OsmCoverage.held`): the mirror
+    /// may be read, and an expired one is due its refresh.
+    pub held: bool,
 }
 
 /// `Verified.Geo.OsmCoverage.decideCoverage`: may the mirror be read here?
@@ -312,6 +318,18 @@ pub fn osm_covered(
     now_ms: i64,
     has_local_data: bool,
 ) -> Result<bool> {
+    Ok(osm_coverage(lat, lon, radius_m, coverage, now_ms, has_local_data)?.fresh)
+}
+
+/// [`osm_covered`] with whether an expired box still holds the area.
+pub fn osm_coverage(
+    lat: f64,
+    lon: f64,
+    radius_m: f64,
+    coverage: &[CoverageRow],
+    now_ms: i64,
+    has_local_data: bool,
+) -> Result<Coverage> {
     let bits = |v: f64| serde_json::Value::String(v.to_bits().to_string());
     let rows: Vec<serde_json::Value> = coverage
         .iter()
@@ -336,8 +354,7 @@ pub fn osm_covered(
     if let Some(e) = v.get("error") {
         anyhow::bail!("osmcoverage: {e}");
     }
-    let c: Covered = serde_json::from_value(v).context("osmcoverage answer has no `covered`")?;
-    Ok(c.covered)
+    serde_json::from_value(v).context("osmcoverage answer has no `covered` and `held`")
 }
 
 /// The tags whose named features are places (`Verified.Geo.Landmarks.VENUE_TAGS`):

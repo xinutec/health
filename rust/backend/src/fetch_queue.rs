@@ -85,12 +85,24 @@ pub struct Pending {
 ///
 /// Errors are logged, not returned — see the module header.
 pub async fn record(pool: &MySqlPool, kind: &str, key: &str) {
+    record_as(pool, kind, key, false).await;
+}
+
+/// Note that a lookup was answered from an expired box, which is due a fetch.
+/// It waits behind every unanswered lookup ([`due`]): re-decoding old days
+/// asks for hundreds of these, and none of them is a blank on a page.
+pub async fn record_refresh(pool: &MySqlPool, kind: &str, key: &str) {
+    record_as(pool, kind, key, true).await;
+}
+
+async fn record_as(pool: &MySqlPool, kind: &str, key: &str, refresh: bool) {
     let out = sqlx::query(
-        "INSERT INTO osm_fetch_queue (kind, fetch_key) VALUES (?, ?) \
+        "INSERT INTO osm_fetch_queue (kind, fetch_key, refresh) VALUES (?, ?, ?) \
          ON DUPLICATE KEY UPDATE asked_count = asked_count + 1",
     )
     .bind(kind)
     .bind(key)
+    .bind(refresh)
     .execute(pool)
     .await;
     if let Err(e) = out {
@@ -101,7 +113,8 @@ pub async fn record(pool: &MySqlPool, kind: &str, key: &str) {
     }
 }
 
-/// Keys whose wait is over, capped: never-failed first, so a key that keeps
+/// Keys whose wait is over, capped: unanswered lookups before refreshes of
+/// expired boxes, then never-failed first, so a key that keeps
 /// failing cannot hold a new one back, then most-wanted (`asked_count` DESC),
 /// so the rate-limited budget goes to coordinates several days want. `retry_at`
 /// is when a key is next tried; NULL is retired, which no comparison matches.
@@ -109,7 +122,7 @@ pub async fn due(pool: &MySqlPool, kind: &str, limit: i64) -> Result<Vec<Pending
     let rows = sqlx::query(
         "SELECT kind, fetch_key, asked_count, attempts FROM osm_fetch_queue \
          WHERE kind = ? AND retry_at <= NOW() \
-         ORDER BY attempts ASC, asked_count DESC, first_seen ASC LIMIT ?",
+         ORDER BY refresh ASC, attempts ASC, asked_count DESC, first_seen ASC LIMIT ?",
     )
     .bind(kind)
     .bind(limit)

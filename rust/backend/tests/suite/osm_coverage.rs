@@ -152,3 +152,22 @@ fn the_point_prefilter_changes_no_coverage_verdict() {
         "covered {covered} of {agreed}"
     );
 }
+
+/// An expired box no longer counts as fresh and is still held: the mirror reads
+/// it while its refresh is due. A place nobody fetched is neither.
+#[test]
+fn an_expired_box_is_due_a_fetch_and_still_held() {
+    use backend::lean::osm_coverage;
+    let day = 86_400_000;
+    let old = CoverageRow {
+        min_lat: 51.0,
+        max_lat: 52.0,
+        min_lon: -1.0,
+        max_lon: 1.0,
+        fetched_at: Some(NOW - 181 * day),
+    };
+    let c = osm_coverage(51.5, -0.1, 500.0, &[old], NOW, false).expect("the bridge answers");
+    assert!(!c.fresh && c.held, "{c:?}");
+    let none = osm_coverage(51.5, -0.1, 500.0, &[], NOW, false).expect("the bridge answers");
+    assert!(!none.fresh && !none.held, "{none:?}");
+}

@@ -51,7 +51,7 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
     // A fn-local literal array, not a const: `DL-SQLX-SCHEMA-TRUTH` replays it
     // as the schema and type-checks the crate's queries against it. Oldest
     // first; the index is the version. Append only.
-    let migrations: [&str; 102] = [
+    let migrations: [&str; 103] = [
         r#"CREATE TABLE IF NOT EXISTS tokens (
     user_id VARCHAR(64) PRIMARY KEY,
     access_token TEXT NOT NULL,
@@ -685,6 +685,7 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
         // When a queued key is next tried (`fetch_queue::retry_wait_s`); NULL is
         // retired. The rows before it take the default and are due at once.
         r#"ALTER TABLE osm_fetch_queue ADD COLUMN IF NOT EXISTS retry_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP"#,
+        r#"ALTER TABLE osm_fetch_queue ADD COLUMN IF NOT EXISTS refresh TINYINT(1) NOT NULL DEFAULT 0"#,
     ];
 
     sqlx::query(
