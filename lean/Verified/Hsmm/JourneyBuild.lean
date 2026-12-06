@@ -533,6 +533,6 @@ def buildTables (c : Assemble.ModelContext) (T maxJ jI : Nat)
     firstCtx := firstCtxOf T baseOf firstCtx, reachStarts := starts, reachMask := reachMask T starts
     expectedMin, alightName, pairPathM, pairCalls
     boardAt := boardAt c T g? fixes all keptIdx, durBaseF := durBase c maxJ legSlots reps
-    pairOk := pairOk c legList }
+    pairOk := pairOk c legList, mayEnd := legOuter.map fun l => !isWaitLeg c l }
 
 end Verified.Hsmm.JourneyBuild

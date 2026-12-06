@@ -13,9 +13,10 @@ table, and `legsOf` re-runs one window with back-pointers. Its specification is
 Proved, from the enumeration alone and whatever the scores compare as: a
 back-pointer is a legal leg — no longer than `maxJ`, a station leg beginning at
 one of its `reachStarts` (`legArg_legal`) — and every reconstructed journey
-obeys the pair rule, each leg following only a leg `pairOk` admits
-(`legsPathRev_pairsOk`). Not yet: that the sweep stores `legArg` in its
-back-pointer table, and that a journey's last leg is no wait.
+obeys the pair rule, each leg following only a leg `pairOk` admits,
+and is `legOk` where it lies; its last leg is one a journey may end in, never
+a wait (`legsPathRev_legal`). The walk back tests each back-pointer with
+`legOk` rather than trust the sweep's table, which an imperative loop fills.
 
 A leg is an outer base state, or a line with its board station (`train L from
 σ`). That shares its base's emissions, entry and transitions, may begin only
@@ -83,6 +84,9 @@ structure Tables where
   /-- `pairOk[a * L + b]`: leg `b` may follow leg `a` — the rule beside the base
       matrix (a wait at σ continues only into a ride boarding at σ). -/
   pairOk : Array Bool
+  /-- Per leg, whether a journey may end in it: a wait may not. A leg the
+      table does not reach (an empty table) may. -/
+  mayEnd : Array Bool := #[]
   /-- Per leg `l`, `stopPre[l * (T + 1) + t]`: its line's calling evidence at
       the passes before minute `t`, its board station's left out
       (`StationStops`); empty without the record's `stops`. -/
@@ -587,16 +591,27 @@ def bestFrom (tb : Tables) (start : Nat) (prev : FloatArray) : FloatArray := Id.
     ending at `e`, with the last-leg prior; `−∞` where none fits. -/
 def best (tb : Tables) : FloatArray := bestFrom tb 0 FloatArray.empty
 
+/-- Whether a leg `l` of `d` minutes ending at offset `i` of the sweep from
+    `s0` is one the tables admit: at least a minute and no longer than `maxJ`;
+    a station leg beginning at one of its `reachStarts`, a free leg inside the
+    window. -/
+def legOk (tb : Tables) (s0 i l d : Nat) : Bool :=
+  d != 0 && decide (d ≤ tb.maxJ) &&
+    (if (tb.reachStarts[l]!).isEmpty then decide (d ≤ i + 1)
+     else (tb.reachStarts[l]!).contains (s0 + i + 1 - d))
+
 /-- The legs of the path walked back from leg `l` ending at offset `i`, last
     leg first, as `(leg, length)`: each length the sweep's back-pointer, each
     earlier leg the best that may precede the one after it (`argFrom`). At most
-    `fuel` legs. -/
+    `fuel` legs. A back-pointer that is no legal leg ends the walk: `legArg`
+    writes none (`legArg_legal`), and the path never carries one. -/
 def backLegs (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 : Nat) :
     Nat → Nat → Nat → List (Nat × Nat)
   | 0, _, _ => []
   | fuel + 1, i, l =>
     let d := bpD[i * tb.legs.size + l]!
-    if d ≥ i + 1 then [(l, d)]
+    if !legOk tb s0 i l d then []
+    else if d ≥ i + 1 then [(l, d)]
     else match argFrom tb v s0 (i - d) l with
       | some a => (l, d) :: backLegs tb v bpD s0 fuel (i - d) a
       | none => [(l, d)]
@@ -607,17 +622,30 @@ def pairsOk (tb : Tables) : List (Nat × Nat) → Bool
   | (l, _) :: (a, d) :: rest => tb.pairOk[a * tb.legs.size + l]! && pairsOk tb ((a, d) :: rest)
   | _ => true
 
-/-- A walked-back path begins with the leg it was asked for. -/
+/-- A path, last leg first and ending at offset `i`, whose every leg is
+    `legOk` where it lies. -/
+def legsOk (tb : Tables) (s0 : Nat) : Nat → List (Nat × Nat) → Bool
+  | _, [] => true
+  | i, (l, d) :: rest => legOk tb s0 i l d && legsOk tb s0 (i - d) rest
+
+/-- A walked-back path is empty or begins with the leg it was asked for. -/
 theorem backLegs_head (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 fuel i l : Nat) :
-    ∃ rest, backLegs tb v bpD s0 (fuel + 1) i l = (l, bpD[i * tb.legs.size + l]!) :: rest := by
-  unfold backLegs
-  by_cases hd : bpD[i * tb.legs.size + l]! ≥ i + 1
-  · exact ⟨[], by simp only [hd, if_true]⟩
-  · cases ha : argFrom tb v s0 (i - bpD[i * tb.legs.size + l]!) l with
-    | none => exact ⟨[], by simp only [hd, if_false, ha]⟩
-    | some a =>
-      exact ⟨backLegs tb v bpD s0 fuel (i - bpD[i * tb.legs.size + l]!) a,
-        by simp only [hd, if_false, ha]⟩
+    backLegs tb v bpD s0 fuel i l = [] ∨
+    ∃ rest, backLegs tb v bpD s0 fuel i l = (l, bpD[i * tb.legs.size + l]!) :: rest := by
+  cases fuel with
+  | zero => exact Or.inl rfl
+  | succ fuel =>
+    unfold backLegs
+    by_cases hok : legOk tb s0 i l bpD[i * tb.legs.size + l]! = true
+    · right
+      by_cases hd : bpD[i * tb.legs.size + l]! ≥ i + 1
+      · exact ⟨[], by simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, if_true]⟩
+      · cases ha : argFrom tb v s0 (i - bpD[i * tb.legs.size + l]!) l with
+        | none => exact ⟨[], by simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, ha]⟩
+        | some a =>
+          exact ⟨backLegs tb v bpD s0 fuel (i - bpD[i * tb.legs.size + l]!) a,
+            by simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, ha]⟩
+    · left; simp only [hok, Bool.not_false, if_true]
 
 /-- **The pair rule holds along every reconstructed journey.** No leg follows
     one it may not: a wait is followed only by a ride boarding at its station.
@@ -630,40 +658,108 @@ theorem backLegs_pairsOk (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 : 
   | succ fuel ih =>
     intro i l
     unfold backLegs
-    by_cases hd : bpD[i * tb.legs.size + l]! ≥ i + 1
-    · simp only [hd, if_true, pairsOk]
-    · cases ha : argFrom tb v s0 (i - bpD[i * tb.legs.size + l]!) l with
-      | none => simp only [hd, if_false, ha, pairsOk]
-      | some a =>
-        simp only [hd, if_false, ha]
-        cases fuel with
-        | zero => simp [backLegs, pairsOk]
-        | succ fuel' =>
-          obtain ⟨rest, hrest⟩ := backLegs_head tb v bpD s0 fuel' (i - bpD[i * tb.legs.size + l]!) a
+    by_cases hok : legOk tb s0 i l bpD[i * tb.legs.size + l]! = true
+    · by_cases hd : bpD[i * tb.legs.size + l]! ≥ i + 1
+      · simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, if_true, pairsOk]
+      · cases ha : argFrom tb v s0 (i - bpD[i * tb.legs.size + l]!) l with
+        | none => simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, ha, pairsOk]
+        | some a =>
+          simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, ha]
           have hih := ih (i - bpD[i * tb.legs.size + l]!) a
-          rw [hrest] at hih ⊢
-          simp only [pairsOk, Bool.and_eq_true]
-          exact ⟨(argFrom_pairOk ha).2.2, hih⟩
+          rcases backLegs_head tb v bpD s0 fuel (i - bpD[i * tb.legs.size + l]!) a with hnil | ⟨rest, hrest⟩
+          · rw [hnil]; simp [pairsOk]
+          · rw [hrest] at hih ⊢
+            simp only [pairsOk, Bool.and_eq_true]
+            exact ⟨(argFrom_pairOk ha).2.2, hih⟩
+    · simp only [hok, Bool.not_false, if_true, pairsOk]
 
-/-- The decoded journey over `[s0, e]`, last leg first: the sweep, the last
-    leg its best with the last-leg prior, then the walk back. -/
-def legsPathRev (tb : Tables) (s0 e : Nat) : List (Nat × Nat) :=
+/-- **Every leg of a reconstructed journey is one the tables admit**, where it
+    lies: a station leg begins where the fixes reach its station. -/
+theorem backLegs_legsOk (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 : Nat) :
+    ∀ fuel i l, legsOk tb s0 i (backLegs tb v bpD s0 fuel i l) = true := by
+  intro fuel
+  induction fuel with
+  | zero => intro i l; simp [backLegs, legsOk]
+  | succ fuel ih =>
+    intro i l
+    unfold backLegs
+    by_cases hok : legOk tb s0 i l bpD[i * tb.legs.size + l]! = true
+    · by_cases hd : bpD[i * tb.legs.size + l]! ≥ i + 1
+      · simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, if_true, legsOk,
+          Bool.and_self]
+      · cases ha : argFrom tb v s0 (i - bpD[i * tb.legs.size + l]!) l with
+        | none =>
+          simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, ha, legsOk, Bool.and_self]
+        | some a =>
+          simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, ha, legsOk,
+            Bool.true_and]
+          exact ih _ a
+    · simp only [hok, Bool.not_false, if_true, legsOk]
+
+/-- The leg a journey over a window of `w` minutes ends in: the best, with the
+    last-leg prior, among the legs a journey may end in (`mayEnd`). -/
+def lastLeg (tb : Tables) (v : FloatArray) (w : Nat) : Option Nat :=
   let L := tb.legs.size
+  firstBest ((List.range L).filter fun c => tb.mayEnd.getD c true)
+    fun c => v.get! ((w - 1) * L + c) + tb.last[c]!
+
+/-- A journey ends in a leg it may end in: never a wait. -/
+theorem lastLeg_mayEnd {tb : Tables} {v : FloatArray} {w l : Nat}
+    (h : lastLeg tb v w = some l) : tb.mayEnd.getD l true = true := by
+  have hm := firstBest_mem h
+  simp only [List.mem_filter] at hm
+  exact hm.2
+
+/-- The walk back over a window of `w` minutes from its last leg; empty
+    where no leg may end the journey. -/
+def pathFrom (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 w : Nat) :
+    Option Nat → List (Nat × Nat)
+  | some l => backLegs tb v bpD s0 w (w - 1) l
+  | none => []
+
+theorem pathFrom_legal (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 w : Nat)
+    (o : Option Nat) (ho : ∀ l, o = some l → tb.mayEnd.getD l true = true) :
+    pairsOk tb (pathFrom tb v bpD s0 w o) = true ∧
+    legsOk tb s0 (w - 1) (pathFrom tb v bpD s0 w o) = true ∧
+    (∀ l d rest, pathFrom tb v bpD s0 w o = (l, d) :: rest → tb.mayEnd.getD l true = true) := by
+  cases o with
+  | none => exact ⟨rfl, rfl, fun l d rest h => by simp [pathFrom] at h⟩
+  | some l0 =>
+    refine ⟨backLegs_pairsOk tb v bpD s0 w (w - 1) l0, backLegs_legsOk tb v bpD s0 w (w - 1) l0, ?_⟩
+    intro l d rest hpath
+    simp only [pathFrom] at hpath
+    rcases backLegs_head tb v bpD s0 w (w - 1) l0 with hnil | ⟨r, hr⟩
+    · rw [hnil] at hpath; exact absurd hpath (by simp)
+    · rw [hr] at hpath
+      have hl : l0 = l := by
+        have := congrArg (fun p => p.headD (0, 0)) hpath
+        simpa using congrArg Prod.fst this
+      exact hl ▸ ho l0 rfl
+
+/-- The decoded journey over `[s0, e]`, last leg first: the sweep, its last
+    leg, then the walk back. Empty where no leg path fits the window. -/
+def legsPathRev (tb : Tables) (s0 e : Nat) : List (Nat × Nat) :=
   let w := e + 1 - s0
-  let (v, bpD) := sweep tb s0 w
-  let last := (firstBest (List.range L) fun c => v.get! ((w - 1) * L + c) + tb.last[c]!).getD 0
-  backLegs tb v bpD s0 w (w - 1) last
+  let r := sweep tb s0 w
+  pathFrom tb r.1 r.2 s0 w (lastLeg tb r.1 w)
 
 /-- The decoded journey over `[s0, e]` as its legs, first to last: `(leg,
     length)`. -/
 def legsPath (tb : Tables) (s0 e : Nat) : Array (Nat × Nat) :=
   (legsPathRev tb s0 e).reverse.toArray
 
-/-- Every decoded journey obeys the pair rule. -/
-theorem legsPathRev_pairsOk (tb : Tables) (s0 e : Nat) :
-    pairsOk tb (legsPathRev tb s0 e) = true := by
-  unfold legsPathRev
-  exact backLegs_pairsOk tb _ _ s0 _ _ _
+/-- **Every decoded journey is legal**, whatever the scores were:
+
+* each leg follows only a leg the pair rule admits (a wait is followed only by
+  a ride boarding at its station);
+* each leg is at least a minute and no longer than `maxJ`, a station leg
+  beginning where the fixes reach its station, a free leg inside the window;
+* its last leg is one a journey may end in — never a wait. -/
+theorem legsPathRev_legal (tb : Tables) (s0 e : Nat) :
+    pairsOk tb (legsPathRev tb s0 e) = true ∧
+    legsOk tb s0 (e + 1 - s0 - 1) (legsPathRev tb s0 e) = true ∧
+    (∀ l d rest, legsPathRev tb s0 e = (l, d) :: rest → tb.mayEnd.getD l true = true) :=
+  pathFrom_legal tb _ _ s0 _ _ fun _ h => lastLeg_mayEnd h
 
 /-- The decoded journey over `[s0, e]` as a state per minute: the outer indices
     of its legs. -/
