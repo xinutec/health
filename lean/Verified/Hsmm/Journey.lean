@@ -66,10 +66,14 @@ structure Tables where
       beginning in `l` at `t` — a train's fix-anchored boarding term; what the
       flat model charges on a stay → train transition. -/
   firstCtx : FloatArray
-  /-- Per leg, the minutes it may begin at, sorted; empty means every minute
-      (a base leg). -/
+  /-- Per leg, whether it boards at a station (a wait's, a `train L@σ`'s).
+      Such a leg begins only at its `reachStarts` — nowhere, when it has
+      none; any other leg begins at any minute. -/
+  stationLeg : Array Bool
+  /-- Per station leg, the minutes it may begin at, sorted; unread for any
+      other leg. -/
   reachStarts : Array (Array Nat)
-  /-- `reachMask[l * T + t]`: `reachStarts` as a lookup. -/
+  /-- `reachMask[l * T + t]`: whether leg `l` may begin at `t`. -/
   reachMask : Array Bool
   /-- Per leg `l`, `expectedMin[l * T + e]`: the ride time the pair (its board
       station, the station the fixes put minute `e` at) implies; `−∞` where
@@ -119,6 +123,9 @@ structure Tables where
   /-- `best`'s table once computed (`cell[(d - 1) * T + e]`), for the path
       debugger; empty until then. -/
   cell : FloatArray := FloatArray.empty
+
+/-- Whether leg `l` may begin at any minute: it boards at no station. -/
+@[inline] def Tables.free (tb : Tables) (l : Nat) : Bool := !tb.stationLeg[l]!
 
 /-- The ride-time density's width in minutes, shared with the station chain:
     fitted to the corpus's paired rides (rms 1.84 min). A width proportional to
@@ -268,7 +275,7 @@ structure Own where
 def Own.of (tb : Tables) (fromStart : Nat) : Own := Id.run do
   let L := tb.legs.size
   let T := tb.T
-  let freeLegs := (Array.range L).filter fun l => tb.reachStarts[l]!.isEmpty
+  let freeLegs := (Array.range L).filter tb.free
   let mut slot : Array Nat := Array.replicate L 0
   for (l, k) in freeLegs.zipIdx do slot := slot.set! l k
   let mut free := Verified.FloatConst.floats (freeLegs.size * tb.maxJ * T) negInf
@@ -294,7 +301,7 @@ def legBest (tb : Tables) (own : Own) (m : FloatArray) (firstAt : Array Nat) (s0
   let e := s0 + i
   let starts := tb.reachStarts[l]!
   let firstPrev := tb.first[l]! + tb.firstCtx.get! (l * tb.T + s0)
-  if starts.isEmpty then
+  if tb.free l then
     bestOwn m own.free firstPrev (l * w) ((own.slot[l]! * tb.T + e) * tb.maxJ) i (min tb.maxJ (i + 1))
   else
     bestPairedGo m own.paired[l]! starts firstPrev (l * w).toUSize i.toUSize e.toUSize
@@ -324,7 +331,7 @@ def sweep (tb : Tables) (own : Own) (pre : Pre) (s0 w : Nat) : FloatArray := Id.
   -- as its initial value, and adds nothing to a maximum.
   let live := (Array.range L).filter fun l =>
     let starts := tb.reachStarts[l]!
-    starts.isEmpty || (firstAt[l]! < starts.size && starts[firstAt[l]!]! < s0 + w)
+    tb.free l || (firstAt[l]! < starts.size && starts[firstAt[l]!]! < s0 + w)
   for i in [0:w] do
     let e := s0 + i
     for l in live do

@@ -72,7 +72,7 @@ def mayFollow (tb : Tables) (a l : Nat) : Bool :=
     inside the window; a station leg beginning at one of its `reachStarts`. -/
 def legOk (tb : Tables) (s0 i l d : Nat) : Bool :=
   d != 0 && decide (d ≤ tb.maxJ) && decide (d ≤ i + 1) &&
-    ((tb.reachStarts[l]!).isEmpty || (tb.reachStarts[l]!).contains (s0 + i + 1 - d))
+    (tb.free l || (tb.reachStarts[l]!).contains (s0 + i + 1 - d))
 
 /-- The lengths a station leg `l` may have ending at offset `i`, by its starts
     ascending: the fast sweep's order. -/
@@ -187,14 +187,14 @@ theorem cellFor_val {tb : Tables} {rows : Array Row} {s0 i l d : Nat} {c : Cell}
     the lengths it may have, a free leg's ascending (`1 … min maxJ (i + 1)`), a
     station leg's by its starts (`stationLengths`). -/
 def lengthAt (tb : Tables) (rows : Array Row) (s0 i l : Nat) : Option Nat :=
-  if (tb.reachStarts[l]!).isEmpty then
+  if tb.free l then
     bestLength (candVal tb rows s0 i l) (min tb.maxJ (i + 1)) 1 negInf none
   else firstBest (stationLengths tb s0 i l) (candVal tb rows s0 i l)
 
 theorem lengthAt_legOk {tb : Tables} {rows : Array Row} {s0 i l d : Nat}
     (h : lengthAt tb rows s0 i l = some d) : legOk tb s0 i l d = true := by
   unfold lengthAt at h
-  by_cases he : (tb.reachStarts[l]!).isEmpty = true
+  by_cases he : tb.free l = true
   · simp only [he, if_true] at h
     rcases bestLength_range h with h' | h'
     · exact absurd h' (by simp)
@@ -637,7 +637,7 @@ def tableFaults (tb : Tables) : Array (Nat × Nat × Float × Float) := Id.run d
 -- One leg state, three minutes, emissions 1 a minute, a flat cell of 0: the
 -- journey of three minutes scores first + 3 + last, and its legs are the leg.
 private def one : Tables :=
-  { T := 3, maxJ := 3, journey := 9, legs := #[4], baseOf := #[0], nBase := 1
+  { T := 3, maxJ := 3, journey := 9, legs := #[4], baseOf := #[0], nBase := 1, stationLeg := #[false]
     legSlot := #[0], nSlots := 1
     emitPre := FloatArray.mk #[0, 1, 2, 3]
     entry := FloatArray.mk #[0, 0, 0]
@@ -665,6 +665,7 @@ private def paired : Tables :=
     first := #[-1, -1]
     last := #[-2, -2]
     firstCtx := Verified.FloatConst.floats 6 0
+    stationLeg := #[false, true]
     reachStarts := #[#[], #[1]]
     reachMask := #[true, true, true, false, true, false]
     expectedMin := FloatArray.mk #[negInf, negInf, negInf, negInf, negInf, 2]

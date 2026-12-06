@@ -1823,7 +1823,10 @@ private def journeyDebugJson (c : Verified.Hsmm.Assemble.ModelContext)
         i := i + 1
     return (out, ())
   Json.mkObj [("journeys", Json.arr out),
-    ("legNames", Json.arr (tb.legName.map Json.str))]
+    ("legNames", Json.arr (tb.legName.map Json.str)),
+    -- Station legs the fixes give no start: built, and on no path.
+    ("startless", Json.arr (((Array.range tb.legs.size).filter fun l =>
+      tb.stationLeg[l]! && tb.reachStarts[l]!.isEmpty).map fun l => Json.str (tb.legName.getD l "?")))]
 
 /-- The served answer for a decoded day: the segments, the journey's legs, the
     station chain and the debuggers a request asks for. -/
@@ -2155,6 +2158,7 @@ private def todayFrontier (old : TodayState) (obs : Array Verified.Hsmm.Observat
       if a.T == b.T && a.maxJ == b.maxJ && a.journey == b.journey && a.legs == b.legs
           && a.legName == b.legName && a.legStation == b.legStation && a.legNode == b.legNode
           && a.baseOf == b.baseOf && a.nBase == b.nBase && a.legSlot == b.legSlot
+          && a.stationLeg == b.stationLeg
           && a.nSlots == b.nSlots && a.first == b.first && a.last == b.last
           && a.pairOk == b.pairOk && sameF a.durBaseF b.durBaseF
           && a.stopAlightPre.size == a.stopAlightKey.size

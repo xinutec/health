@@ -275,12 +275,12 @@ def reachStarts (c : Assemble.ModelContext) (T : Nat) (fixes : Array (Option Coo
         (Array.range T).filter fun t => near t && (!seen t || !stillHere t || !stillHere (t + 1))
       else (Array.range T).filter near
 
-/-- `reachStarts` as a mask per leg and minute; a leg with no starts may start
-    anywhere. -/
-def reachMask (T : Nat) (starts : Array (Array Nat)) : Array Bool := Id.run do
+/-- Where each leg may begin, per leg and minute: a station leg at its
+    `reachStarts`, any other anywhere. -/
+def reachMask (T : Nat) (station : Array Bool) (starts : Array (Array Nat)) : Array Bool := Id.run do
   let mut out := Array.replicate (starts.size * T) true
   for (ts, li) in starts.zipIdx do
-    if ts.isEmpty then continue
+    if !station[li]! then continue
     for t in [0:T] do out := out.set! (li * T + t) false
     for t in ts do out := out.set! (li * T + t) true
   return out
@@ -549,6 +549,7 @@ def buildTables (c : Assemble.ModelContext) (T maxJ jI : Nat)
   let legOuter := legList.map (·.1)
   let baseOf := legList.map (·.2.1)
   let starts := reachStarts c T fixes legList
+  let station := legList.map fun (_, _, st?) => st?.isSome
   let okBase := baseOk c legs
   let (expectedMin, alightName, pairPathM, pairCalls) := alightTables c T g? sv legList
   let (stopPre, stopAlight, stopAlightPre, stopActive, stopActiveFirst, stopAlightKey) :=
@@ -562,7 +563,7 @@ def buildTables (c : Assemble.ModelContext) (T maxJ jI : Nat)
     trans := transUnder T okBase legs.size trans
     first := legOuter.map (legPrior c legs true jp.firstLeg)
     last := legOuter.map fun l => if isWaitLeg c l then negInf else legPrior c legs false jp.lastLeg l
-    firstCtx := firstCtxOf T baseOf firstCtx, reachStarts := starts, reachMask := reachMask T starts
+    firstCtx := firstCtxOf T baseOf firstCtx, stationLeg := station, reachStarts := starts, reachMask := reachMask T station starts
     expectedMin, alightName, pairPathM, pairCalls
     boardAt := boardAt c T g? fixes all keptIdx, durBaseF := durBase c maxJ legSlots reps
     pairOk := pairOk c legList, mayEnd := legOuter.map fun l => !isWaitLeg c l, baseOk := okBase }
