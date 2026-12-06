@@ -1861,7 +1861,10 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
     (match journey with
      | some tb =>
        let faults := Verified.Hsmm.Journey.tableFaults tb
-       Json.mkObj [("cells", Lean.toJson (tb.T * tb.maxJ)), ("faults", Lean.toJson faults.size),
+       -- How many cells hold a journey at all: an audit of an empty table agrees too.
+       let finite := (List.range tb.cell.size).countP fun k => tb.cell.get! k != Verified.FloatConst.negInf
+       Json.mkObj [("cells", Lean.toJson (tb.T * tb.maxJ)), ("finite", Lean.toJson finite),
+         ("faults", Lean.toJson faults.size),
          ("first", Json.arr ((faults.extract 0 20).map fun (i, j, table, legs) =>
            Json.mkObj [("from", Lean.toJson i), ("to", Lean.toJson j),
              ("table", Lean.toJson table), ("legs", Lean.toJson legs)]))]

@@ -56,7 +56,8 @@ structure Tables where
       `e`, its duration prior and segment terms WITHOUT the level. -/
   legDur : FloatArray
   /-- `trans[(t * B + a) * B + b]`: into base `b` from base `a` at minute `t`,
-      `t` the new leg's first minute. -/
+      `t` the new leg's first minute. No base follows itself: the diagonal is
+      `−∞`, which the sweep's hoisted transition relies on. -/
   trans : FloatArray
   /-- Per leg, `log P(first leg)` and `log P(last leg)`. -/
   first : Array Float
@@ -214,17 +215,17 @@ partial def bestPairedGo (m po : FloatArray) (starts : Array Nat) (firstPrev : F
     bestPairedGo m po starts firstPrev mBase i e maxJ (k + 1) (if cand > best then cand else best)
   else best
 
-/-- The hoisted transition's maximum over the bases `ba … B - 1` into leg
-    `l`: each base's best free leg, its second where the best is `l` itself,
-    plus the transition at `ti` (`trans[((e + 1) * B + ba) * B + bl]`, one
-    row of `B` further per base). Indices in `USize` (`fgetU`). -/
-partial def transGo (b1 b2 : FloatArray) (b1i : Array Nat) (trans : FloatArray) (l : Nat)
-    (ba B ti : USize) (best : Float) : Float :=
+/-- The hoisted transition's maximum over the bases `ba … B - 1` into a leg:
+    each base's best free leg (`b1`) plus the transition at `ti`
+    (`trans[((e + 1) * B + ba) * B + bl]`, one row of `B` further per base).
+    The leg's own base adds nothing: no base follows itself, `trans`'s
+    diagonal is `−∞`. Indices in `USize` (`fgetU`). -/
+partial def transGo (b1 trans : FloatArray) (ba B ti : USize) (best : Float) : Float :=
   if ba ≥ B then best else
-  let va := if b1i[ba.toNat]! == l then fgetU b2 ba else fgetU b1 ba
-  if va == negInf then transGo b1 b2 b1i trans l (ba + 1) B (ti + B) best else
+  let va := fgetU b1 ba
+  if va == negInf then transGo b1 trans (ba + 1) B (ti + B) best else
   let cand := va + fgetU trans ti
-  transGo b1 b2 b1i trans l (ba + 1) B (ti + B) (if cand > best then cand else best)
+  transGo b1 trans (ba + 1) B (ti + B) (if cand > best then cand else best)
 
 /-- What the hoisted transition needs from `pairOk`: `restricted` legs (a wait,
     followed only by a ride from its station), `into[l]` the restricted legs
@@ -329,27 +330,18 @@ def sweep (tb : Tables) (own : Own) (pre : Pre) (s0 w : Nat) : FloatArray := Id.
     for l in live do
       v := v.set! (i * L + l) (legBest tb own m firstAt s0 w i l)
     -- The hoisted transition into each leg that may begin at `e + 1`. The price
-    -- depends on bases alone, so each base's best and second-best free leg
-    -- stand for all (`x ↦ x + t` is monotone); restricted legs only where
-    -- they may precede.
+    -- depends on bases alone, so each base's best free leg stands for all
+    -- (`x ↦ x + t` is monotone); restricted legs only where they may precede.
     if i + 1 < w then
       let mut b1 := Verified.FloatConst.floats B negInf
-      let mut b1i : Array Nat := Array.replicate B L
-      let mut b2 := Verified.FloatConst.floats B negInf
       for a in live do
         if pre.restricted[a]! then continue
         let va := v.get! (i * L + a)
-        if va == negInf then continue
         let ba := tb.baseOf[a]!
-        if va > b1.get! ba then
-          b2 := b2.set! ba (b1.get! ba)
-          b1 := b1.set! ba va
-          b1i := b1i.set! ba a
-        else if va > b2.get! ba then
-          b2 := b2.set! ba va
+        if va > b1.get! ba then b1 := b1.set! ba va
       for l in pre.startersAt[e + 1]! do
         let bl := tb.baseOf[l]!
-        let mut best := transGo b1 b2 b1i tb.trans l 0 B.toUSize ((e + 1) * B * B + bl).toUSize negInf
+        let mut best := transGo b1 tb.trans 0 B.toUSize ((e + 1) * B * B + bl).toUSize negInf
         for a in pre.into[l]! do
           let va := v.get! (i * L + a)
           if va == negInf then continue
