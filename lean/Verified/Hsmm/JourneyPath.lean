@@ -678,3 +678,6 @@ private def paired : Tables :=
 
 
 end Verified.Hsmm.Journey
+
+/-- info: 'Verified.Hsmm.Journey.decodeRev_sound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Verified.Hsmm.Journey.decodeRev_sound
