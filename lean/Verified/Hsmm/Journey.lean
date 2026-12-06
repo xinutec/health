@@ -13,7 +13,7 @@ table, and `legsOf` re-runs one window with back-pointers. Its specification is
 Proved, from the enumeration alone and whatever the scores compare as: a
 back-pointer is a legal leg — no longer than `maxJ`, a station leg beginning at
 one of its `reachStarts` (`legArg_legal`) — and every reconstructed journey
-obeys the pair rule, each leg following only a leg `pairOk` admits,
+obeys the pair rules, each leg following only a leg `mayFollow` admits,
 and is `legOk` where it lies; its last leg is one a journey may end in, never
 a wait (`legsPathRev_legal`). The walk back tests each back-pointer with
 `legOk` rather than trust the sweep's table, which an imperative loop fills.
@@ -87,6 +87,10 @@ structure Tables where
   /-- Per leg, whether a journey may end in it: a wait may not. A leg the
       table does not reach (an empty table) may. -/
   mayEnd : Array Bool := #[]
+  /-- `baseOk[a * B + b]`: base `b` may follow base `a`. A ride is not followed
+      by a ride in another kind of vehicle: between a train and a car there is
+      a moment on foot. A pair the table does not reach (an empty table) may. -/
+  baseOk : Array Bool := #[]
   /-- Per leg `l`, `stopPre[l * (T + 1) + t]`: its line's calling evidence at
       the passes before minute `t`, its board station's left out
       (`StationStops`); empty without the record's `stops`. -/
@@ -542,10 +546,18 @@ theorem firstBest_mem {xs : List Nat} {cand : Nat → Float} {a : Nat}
   · exact absurd h' (by simp)
   · exact h'
 
-/-- The legs that may come straight before `l`: any other leg the pair rule
-    (`pairOk`) admits. -/
+/-- Whether leg `l` may come straight after leg `a`: the pair rule between the
+    legs (`pairOk`: a wait continues only into a ride from its station) and the
+    rule between their bases (`baseOk`: no ride straight into a ride in another
+    kind of vehicle). -/
+def mayFollow (tb : Tables) (a l : Nat) : Bool :=
+  tb.pairOk[a * tb.legs.size + l]! &&
+    tb.baseOk.getD (tb.baseOf[a]! * tb.nBase + tb.baseOf[l]!) true
+
+/-- The legs that may come straight before `l`: any other leg that `mayFollow`
+    admits. -/
 def preds (tb : Tables) (l : Nat) : List Nat :=
-  (List.range tb.legs.size).filter fun a => a != l && tb.pairOk[a * tb.legs.size + l]!
+  (List.range tb.legs.size).filter fun a => a != l && mayFollow tb a l
 
 /-- The leg before `l` in the best path ending at `s0 + k` that continues into
     `l` at `s0 + k + 1`: `m`'s argmax, recomputed from `v` over `preds`; `none`
@@ -560,9 +572,9 @@ def argFrom (tb : Tables) (v : FloatArray) (s0 k l : Nat) : Option Nat :=
     else va + tb.trans.get! (((s0 + k + 1) * B + tb.baseOf[a]!) * B + bl)
 
 /-- The leg a path is traced back to may precede the one it leads into. -/
-theorem argFrom_pairOk {tb : Tables} {v : FloatArray} {s0 k l a : Nat}
+theorem argFrom_mayFollow {tb : Tables} {v : FloatArray} {s0 k l a : Nat}
     (h : argFrom tb v s0 k l = some a) :
-    a < tb.legs.size ∧ a ≠ l ∧ tb.pairOk[a * tb.legs.size + l]! = true := by
+    a < tb.legs.size ∧ a ≠ l ∧ mayFollow tb a l = true := by
   have hm := firstBest_mem h
   simp only [preds, List.mem_filter, List.mem_range, Bool.and_eq_true, bne_iff_ne, ne_eq] at hm
   exact ⟨hm.1, hm.2.1, hm.2.2⟩
@@ -617,7 +629,7 @@ def backLegs (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 : Nat) :
 /-- A path, last leg first, in which every leg may follow the one before it
     in time: the pair rule along the whole journey. -/
 def pairsOk (tb : Tables) : List (Nat × Nat) → Bool
-  | (l, _) :: (a, d) :: rest => tb.pairOk[a * tb.legs.size + l]! && pairsOk tb ((a, d) :: rest)
+  | (l, _) :: (a, d) :: rest => mayFollow tb a l && pairsOk tb ((a, d) :: rest)
   | _ => true
 
 /-- A path, last leg first and ending at offset `i`, whose every leg is
@@ -645,9 +657,10 @@ theorem backLegs_head (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 fuel 
             by simp only [hok, Bool.not_true, Bool.false_eq_true, if_false, hd, ha]⟩
     · left; simp only [hok, Bool.not_false, if_true]
 
-/-- **The pair rule holds along every reconstructed journey.** No leg follows
-    one it may not: a wait is followed only by a ride boarding at its station.
-    From the enumeration alone; no score is compared. -/
+/-- **The pair rules hold along every reconstructed journey.** No leg follows
+    one it may not: a wait is followed only by a ride boarding at its station,
+    and no ride runs straight into a ride in another kind of vehicle. From the
+    enumeration alone; no score is compared. -/
 theorem backLegs_pairsOk (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 : Nat) :
     ∀ fuel i l, pairsOk tb (backLegs tb v bpD s0 fuel i l) = true := by
   intro fuel
@@ -668,7 +681,7 @@ theorem backLegs_pairsOk (tb : Tables) (v : FloatArray) (bpD : Array Nat) (s0 : 
           · rw [hnil]; simp [pairsOk]
           · rw [hrest] at hih ⊢
             simp only [pairsOk, Bool.and_eq_true]
-            exact ⟨(argFrom_pairOk ha).2.2, hih⟩
+            exact ⟨(argFrom_mayFollow ha).2.2, hih⟩
     · simp only [hok, Bool.not_false, if_true, pairsOk]
 
 /-- **Every leg of a reconstructed journey is one the tables admit**, where it
@@ -781,8 +794,9 @@ def legsPath (tb : Tables) (s0 e : Nat) : Array (Nat × Nat) :=
 
 /-- **Every decoded journey is legal**, whatever the scores were:
 
-* each leg follows only a leg the pair rule admits (a wait is followed only by
-  a ride boarding at its station);
+* each leg follows only a leg that `mayFollow` admits (a wait is followed only
+  by a ride boarding at its station; no ride runs straight into a ride in
+  another kind of vehicle);
 * each leg is at least a minute, no longer than `maxJ` and inside the window, a
   station leg beginning where the fixes reach its station;
 * its last leg is one a journey may end in — never a wait. -/

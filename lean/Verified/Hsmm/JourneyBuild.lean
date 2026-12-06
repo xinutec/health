@@ -222,6 +222,36 @@ def pairOk (c : Assemble.ModelContext) (legList : Array Leg) : Array Bool := Id.
       if !ok then out := out.set! (ai * L + bi) false
   return out
 
+/-- A mode ridden: a change between two of them passes through a moment on
+    foot (a platform is not a road). -/
+def isVehicle : Emissions.Mode → Bool
+  | .train | .driving | .cycling | .plane => true
+  | _ => false
+
+/-- The rule between base legs, `baseOk[a * B + b]`: `b` may follow `a` unless
+    both are rides in different kinds of vehicle. A change of line is a ride
+    into a ride of the same kind and stays. It binds inside a journey; two
+    journeys back to back (`continueLog`) still meet at any pair of legs. -/
+def baseOk (c : Assemble.ModelContext) (legs : Array Nat) : Array Bool := Id.run do
+  let B := legs.size
+  let mut out := Array.replicate (B * B) true
+  for (la, a) in legs.zipIdx do
+    for (lb, b) in legs.zipIdx do
+      let ma := (c.states[la]!).mode
+      let mb := (c.states[lb]!).mode
+      if isVehicle ma && isVehicle mb && ma != mb then out := out.set! (a * B + b) false
+  return out
+
+/-- `trans` with the pairs `ok` forbids at `−∞`, so the sweep prices what the
+    walk back may follow. -/
+def transUnder (T : Nat) (ok : Array Bool) (B : Nat) (trans : FloatArray) : FloatArray := Id.run do
+  let mut out := trans
+  for a in [0:B] do
+    for b in [0:B] do
+      if !ok[a * B + b]! then
+        for t in [0:T] do out := out.set! ((t * B + a) * B + b) negInf
+  return out
+
 /-! ## Where a leg may start -/
 
 /-- Per leg, the minutes it may start; empty for a leg with no station. A ride
@@ -519,6 +549,7 @@ def buildTables (c : Assemble.ModelContext) (T maxJ jI : Nat)
   let legOuter := legList.map (·.1)
   let baseOf := legList.map (·.2.1)
   let starts := reachStarts c T fixes legList
+  let okBase := baseOk c legs
   let (expectedMin, alightName, pairPathM, pairCalls) := alightTables c T g? sv legList
   let (stopPre, stopAlight, stopAlightPre, stopActive, stopActiveFirst, stopAlightKey) :=
     stopTables c T jp.stops g? sv legList alightName
@@ -527,12 +558,13 @@ def buildTables (c : Assemble.ModelContext) (T maxJ jI : Nat)
     legStation := legList.map fun (_, _, st?) => st?.bind (·.stationName)
     legNode := legList.map fun (_, _, st?) => st?.map fun n => (n.lat, n.lon)
     legSlot := legOuter.map (fun l => (slotOfCls durClass[l]!).getD 0)
-    nSlots := legSlots.size, emitPre := emitPrefix c T legs, entry := entryTable c T legs, legDur, trans
+    nSlots := legSlots.size, emitPre := emitPrefix c T legs, entry := entryTable c T legs, legDur
+    trans := transUnder T okBase legs.size trans
     first := legOuter.map (legPrior c legs true jp.firstLeg)
     last := legOuter.map fun l => if isWaitLeg c l then negInf else legPrior c legs false jp.lastLeg l
     firstCtx := firstCtxOf T baseOf firstCtx, reachStarts := starts, reachMask := reachMask T starts
     expectedMin, alightName, pairPathM, pairCalls
     boardAt := boardAt c T g? fixes all keptIdx, durBaseF := durBase c maxJ legSlots reps
-    pairOk := pairOk c legList, mayEnd := legOuter.map fun l => !isWaitLeg c l }
+    pairOk := pairOk c legList, mayEnd := legOuter.map fun l => !isWaitLeg c l, baseOk := okBase }
 
 end Verified.Hsmm.JourneyBuild
