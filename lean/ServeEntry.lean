@@ -1263,18 +1263,9 @@ private def buildDurations (c : Verified.Hsmm.Assemble.ModelContext) (T S maxD h
     if tablesOnly then
       -- The same base the full build returns (`journeyDurBase`).
       return (durClass, journeyDurBase c jAll maxJ maxD durBase, durDelta, some tb)
-    let tb := Verified.Hsmm.Journey.withOwn tb (f + 1 - maxJ)
     let inner := Verified.Hsmm.Journey.bestFrom tb (f + 1 - maxJ)
       ((inc.map (·.inner)).getD FloatArray.empty)
-    -- The own-score tables served `best`; what reads the tables after it (a
-    -- decoded journey's legs, the debuggers) is a few windows, and `candidate`
-    -- sums the same terms in the same order, so they go before the decode.
-    let noSlot : Array (Option Nat) := tb.ownSlot.map fun _ => none
-    let tb := { tb with
-      cell := inner
-      own := FloatArray.empty
-      pairOwn := #[]
-      ownSlot := noSlot }
+    let tb := { tb with cell := inner }
     let (durDelta, durBaseJ, bad) : Array Nat × Array Nat × Option Int := Id.run do
       let tri := Verified.Hsmm.triOff maxD T
       let mut durDelta := durDelta
@@ -1864,6 +1855,17 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
     (match journey with
      | some tb => journeyDebugJson c tb r.path dj
      | none => Json.mkObj [("error", Json.str "journeyDebug needs the journey state (segEmission.journey)")]) else
+  -- `"journeyAudit": {}`: every cell of the journey table against the proved
+  -- pass (`Journey.tableFaults`); minutes of CPU on a full day.
+  if let .ok _ := j.getObjVal? "journeyAudit" then
+    (match journey with
+     | some tb =>
+       let faults := Verified.Hsmm.Journey.tableFaults tb
+       Json.mkObj [("cells", Lean.toJson (tb.T * tb.maxJ)), ("faults", Lean.toJson faults.size),
+         ("first", Json.arr ((faults.extract 0 20).map fun (i, j, table, legs) =>
+           Json.mkObj [("from", Lean.toJson i), ("to", Lean.toJson j),
+             ("table", Lean.toJson table), ("legs", Lean.toJson legs)]))]
+     | none => Json.mkObj [("error", Json.str "journeyAudit needs the journey state (segEmission.journey)")]) else
   -- Under the journey state, each journey segment becomes its legs.
   let isJ := fun (i : Nat) => (c.states[i]?.map (·.mode == .unknown)).getD false
   -- The longest decoded journey, in minutes: the decode corpus holds it
@@ -1875,23 +1877,26 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
       run := if isJ i then run + 1 else 0
       if run > best then best := run
     return best
-  let path := match journey with
+  -- A journey's legs tile its window and score what the journey was chosen
+  -- on (`Journey.decodeRev_sound`). A journey without a leg path, or one
+  -- whose table score is not its legs', is an error, never a default state.
+  let expanded : Verified.Hsmm.Journey.Expanded := match journey with
     | some tb => Verified.Hsmm.Journey.expand tb r.path isJ
-    | none => r.path
+    | none => { path := r.path, legAt := #[] }
+  let path := expanded.path
   -- The leg each minute inside a journey came from: a wait's station rides on it.
-  let legAt : Array (Option Nat) := match journey with
-    | some tb => Verified.Hsmm.Journey.expandLegs tb r.path isJ
-    | none => #[]
-  -- A journey's legs tile its window: they never run past it
-  -- (`Journey.backLegs_len`), so one minute of a journey without a leg is a
-  -- walk back that stopped short. An error, never a default state.
-  let untiled := journey.isSome && (List.range r.path.size).any fun i =>
-    isJ r.path[i]! && (legAt[i]?.bind id).isNone
+  let legAt := expanded.legAt
+  let journeyFault : Option String :=
+    match expanded.pathless[0]?, expanded.disagree[0]? with
+    | some (i, j), _ => some s!"a decoded journey has no leg path (minutes {i}–{j})"
+    | none, some (i, j, table, legs) =>
+      some s!"a decoded journey's table score {table} is not its legs' score {legs} (minutes {i}–{j})"
+    | none, none => none
   -- Index → the state the model actually holds. An out-of-range index is
   -- an error, not a skipped minute: it would shorten the path and shift
   -- every later segment boundary.
   let states : Except String (Array Verified.HsmmSegments.State) :=
-    if untiled then .error "a decoded journey's legs do not cover its window" else
+    if let some fault := journeyFault then .error fault else
     path.foldlM (fun acc i => do
       match c.states[i]? with
       | none => throw s!"decoded state index {i} is outside the {c.states.size}-state space"
@@ -2226,8 +2231,10 @@ private def assembleSegmentsInc (j : Json) (st? : Option TodayState) : Json × O
       | none => (Json.mkObj [("degenerate", Json.bool true)], none)
       | some r =>
         let out := segmentsOf j c g? rels? pd journey r
+        -- A failed answer keeps no state: the next run decodes in full.
         (out.setObjVal! "incremental" incJ,
-          if key.isEmpty then none else some { key, obs := c.obs, covered, pd, journey, rows })
+          if key.isEmpty || (out.getObjVal? "error").isOk then none
+          else some { key, obs := c.obs, covered, pd, journey, rows })
     match buildPre c maxD g? rels? with
     | .error e => (Json.mkObj [("error", Json.str e)], none)
     | .ok pre =>
