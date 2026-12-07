@@ -29,11 +29,12 @@ network policy admits the `coach` and `travel` namespaces on the app's port.
   travel reads it once a minute: nothing is pushed to anyone.
 - **`now`**: what the owner is doing (`stationary` at a place, `walking`,
   `train` with its line, `driving`), since when, from today's decoded day.
-  The stored day runs past what was observed (it fills the rest of the day,
-  "at home until midnight" while still on the way), so the answer is cut at
-  the newest fix the decode saw (`until`: the decode's time or the newest
-  fix, the earlier): `Verified.Journeys.nowAt`. A caller compares `until`
-  with its own newest fix to know how far behind it is.
+  A day in progress is decoded through its last observation and no further
+  (`Observation.observedMinutes`); a day decoded whole runs to midnight. Either
+  way the answer is cut at the newest fix the decode saw (`until`: the
+  decode's time or the newest fix, the earlier): `Verified.Journeys.nowAt`. A
+  caller compares `until` with its own newest fix to know how far behind it
+  is: today is decoded again when the watch syncs, about every 15 minutes.
 - **`place/current`**: the mined place that fix is in (`pickCurrentPlace`,
   nearest within 100 m), or `null`.
 - **`places`**: the owner's mined places, named as a picker shows them.

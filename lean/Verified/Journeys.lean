@@ -105,10 +105,10 @@ def tripsOfDay (segs : Array Seg) (fromId toId : Int) : Array Trip := Id.run do
   return out
 
 /-- What the owner is doing at `asOf`: the segment that holds it, its end
-cut at `asOf`. A decoded day runs past what was observed (it fills the rest
-of the day: "at home until midnight" while still on the way), so nothing
-after `asOf`, the newest fix the decode saw, is said. `none` when no
-segment has started by then. -/
+cut at `asOf`, the newest fix the decode saw. A day in progress is decoded to
+the end of its last observation's minute, and one decoded whole runs to
+midnight however early the phone fell silent, so nothing after `asOf` is
+said. `none` when no segment has started by then. -/
 def nowAt (segs : Array Seg) (asOf : Int) : Option Seg :=
   let started := (segs.qsort (·.start < ·.start)).filter (·.start ≤ asOf)
   started.back?.map fun s => { s with stop := min s.stop asOf }
@@ -183,7 +183,7 @@ private def plain : Array Seg :=
 -- On the train at 1000: the ride, cut at what was seen.
 #guard (nowAt plain 1000).map (·.mode) == some "train"
 #guard (nowAt plain 1000).map (·.stop) == some 1000
--- Past the last fix the decode filled the day: not said.
+-- Past the last fix a day decoded whole runs on: not said.
 #guard (nowAt plain 2700).map (·.mode) == some "stationary"
 #guard (nowAt plain 2700).map (·.stop) == some 2700
 #guard (nowAt plain (-700)).isNone

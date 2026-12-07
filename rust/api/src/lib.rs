@@ -107,7 +107,7 @@ pub mod v1 {
     }
 
     /// What the owner is doing, observed: health says nothing past `until`,
-    /// the newest fix its decode saw, though its stored day runs further.
+    /// the newest fix its decode saw.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct Now {
