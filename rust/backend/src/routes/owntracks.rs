@@ -118,35 +118,6 @@ fn token_permitted(st: &AppState, given: &str) -> bool {
         .any(|t| t.len() == given.len() && bool::from(t.as_bytes().ct_eq(given.as_bytes())))
 }
 
-/// Hands travel the newest full position, in the background: travel being down
-/// must never cost a fix or delay the phone's answer.
-fn tell_travel(st: &AppState, messages: &[Location]) {
-    let Some(to) = st.cfg.travel_position.clone() else {
-        return;
-    };
-    let newest = messages
-        .iter()
-        .filter_map(|m| Some((m.tst?, m.lat?, m.lon?, m.acc)))
-        .max_by_key(|f| f.0);
-    let Some((at, lat, lon, accuracy)) = newest else {
-        return;
-    };
-    let http = st.http.clone();
-    tokio::spawn(async move {
-        let sent = http
-            .post(&to.url)
-            .bearer_auth(&to.token)
-            .json(&json!({ "at": at, "lat": lat, "lon": lon, "accuracy": accuracy }))
-            .timeout(std::time::Duration::from_secs(5))
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status);
-        if let Err(e) = sent {
-            tracing::warn!(error = %e, "owntracks: telling travel the position failed");
-        }
-    });
-}
-
 fn err(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
 }
@@ -253,8 +224,6 @@ pub async fn proxy(
             _ => None,
         })
         .collect();
-
-    tell_travel(&st, &messages);
 
     // Best-effort, and deliberately after the forward: a database hiccup must
     // not cost the fix or the mode decision. Duplicates are ignored because

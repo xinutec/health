@@ -1,6 +1,6 @@
 # One API for the services that read health
 
-Status: step 1 built (health-api, `/internal/v1/position`, `/internal/v1/journeys`). Task #2186.
+Status: steps 1 and 2 live (health-api, `/internal/v1/position` and `/journeys`; travel pulls, the push is gone). Step 3, coach, next. Task #2186.
 
 ## Why
 

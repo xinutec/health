@@ -31,9 +31,6 @@ pub struct Config {
     /// `INTERNAL_USER`'s data. The token names the caller: a caller cannot ask
     /// for another user. None set, none admitted.
     pub callers: Vec<Caller>,
-    /// travel, which is told each newest fix so it can say when to leave for a
-    /// train. `TRAVEL_POSITION_URL` and `TRAVEL_POSITION_TOKEN`, both or none.
-    pub travel_position: Option<TravelPosition>,
     /// Where the dashboard is served from, for share URLs. Defaulted, since the
     /// serving pod does not set `PUBLIC_BASE_URL` and every share link uses it.
     pub public_base_url: String,
@@ -80,13 +77,6 @@ pub fn callers(user: Option<String>, tokens: &[(Service, Option<String>)]) -> Re
             })
             .collect()),
     }
-}
-
-/// Where travel takes positions, and the token it checks.
-#[derive(Clone, Debug)]
-pub struct TravelPosition {
-    pub url: String,
-    pub token: String,
 }
 
 #[derive(Clone, Debug)]
@@ -214,7 +204,6 @@ impl Config {
             service_tokens: Vec::new(),
             owntracks_tokens: Vec::new(),
             callers: Vec::new(),
-            travel_position: None,
             public_base_url: "https://health.xinutec.org".to_string(),
             session_secret: None,
         }
@@ -236,14 +225,6 @@ impl Config {
                     (Service::Coach, optional("INTERNAL_TOKEN_COACH")),
                 ],
             )?,
-            travel_position: match (
-                optional("TRAVEL_POSITION_URL"),
-                optional("TRAVEL_POSITION_TOKEN"),
-            ) {
-                (Some(url), Some(token)) => Some(TravelPosition { url, token }),
-                (None, None) => None,
-                _ => anyhow::bail!("TRAVEL_POSITION_URL and TRAVEL_POSITION_TOKEN go together"),
-            },
             public_base_url: with_default("PUBLIC_BASE_URL", "https://health.xinutec.org"),
             session_secret: optional("SESSION_SECRET"),
         })
