@@ -204,6 +204,28 @@ def buildObservationTensor
 def firstDiff (a b : Array ObsRow) : Option Nat :=
   (List.range (max a.size b.size)).find? fun m => a[m]? != b[m]?
 
+/-- The newest instant inside `[startUtc, endUtc)` any stream reports: a fix, a
+    heart-rate sample or a step count. -/
+def lastObservation (startUtc endUtc : Int) (points : List GpsPoint) (hr : List HrPoint)
+    (steps : List StepPoint) : Option Int :=
+  (points.map (·.ts) ++ hr.map (·.ts) ++ steps.map (·.ts)).foldl
+    (fun (acc : Option Int) t =>
+      if t < startUtc || t ≥ endUtc then acc
+      else match acc with
+        | some m => some (max m t)
+        | none => some t) none
+
+/-- How many of the day's `minutes` a decode may read at `nowTs`: all of them
+    once the day is over (`none`), else through the minute of the `last`
+    observation. Past it nothing has been observed, and a decode there is the
+    model's guess at the future, served as if it had happened. -/
+def observedMinutes (startUtc : Int) (minutes : Nat) (nowTs : Int) (last : Option Int) :
+    Option Nat :=
+  if nowTs ≥ startUtc + Int.ofNat minutes * SECONDS_PER_MINUTE then none
+  else some (match last with
+    | none => 0
+    | some t => ((t - startUtc) / SECONDS_PER_MINUTE).toNat + 1)
+
 -- `buildObservationTensor`'s reference values.
 private def gp (relTs : Int) (lat lon spd : Float) : GpsPoint := ⟨1784156400 + relTs, lat, lon, spd, none⟩
 private def hp (relTs : Int) (bpm : Float) : HrPoint := ⟨1784156400 + relTs, bpm⟩
@@ -263,5 +285,15 @@ private def tensorEarly : Array ObsRow :=
           (fun _ => (0, 0)) (fun _ => none)).size == 1500
 #guard ((buildObservationTensor 1784156400 1500 [gp 89940 51.5 (-0.1) 4] [] [] []
           (fun _ => (0, 0)) (fun _ => none))[1499]!.gps).isSome
+
+-- A day in progress ends with the minute of its last observation, whichever
+-- stream holds it; one that is over is read whole.
+#guard lastObservation 1784156400 (1784156400 + 86400) pts hrs stps == some (1784156400 + 490)
+#guard lastObservation 1784156400 (1784156400 + 86400) [gp 86400 51.5 (-0.1) 4] [hp (-1) 60] [] == none
+#guard observedMinutes 1784156400 1440 (1784156400 + 600) (some (1784156400 + 490)) == some 9
+#guard observedMinutes 1784156400 1440 (1784156400 + 600) (some 1784156400) == some 1
+#guard observedMinutes 1784156400 1440 (1784156400 + 600) none == some 0
+#guard observedMinutes 1784156400 1440 (1784156400 + 86399) (some (1784156400 + 86399)) == some 1440
+#guard observedMinutes 1784156400 1440 (1784156400 + 86400) (some (1784156400 + 490)) == none
 
 end Verified.Hsmm.Observation

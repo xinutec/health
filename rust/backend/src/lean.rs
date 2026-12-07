@@ -413,23 +413,15 @@ pub fn unsnapped_train_routes(
 }
 
 /// `Verified.Geo.DayState.clipFuture`: never assert the future. Truncates a
-/// state straddling `now_ts`, drops one beyond it, and marks one starting at or
-/// after `observed_through` inferred. Apply per request after the cache, or the
-/// horizon freezes. `states` are the `day` mode's own objects, so unknown
-/// fields survive.
-pub fn clip_future(
-    states: &[serde_json::Value],
-    now_ts: i64,
-    observed_through: Option<i64>,
-) -> Result<Vec<serde_json::Value>> {
+/// state straddling `now_ts` and drops one beyond it. Apply per request after
+/// the cache, or the horizon freezes. `states` are the `day` mode's own
+/// objects, so unknown fields survive.
+pub fn clip_future(states: &[serde_json::Value], now_ts: i64) -> Result<Vec<serde_json::Value>> {
     #[derive(Deserialize)]
     struct Wire {
         states: Vec<serde_json::Value>,
     }
-    let mut req = serde_json::json!({ "mode": "clipfuture", "states": states, "nowTs": now_ts });
-    if let Some(t) = observed_through {
-        req["observedThrough"] = serde_json::json!(t);
-    }
+    let req = serde_json::json!({ "mode": "clipfuture", "states": states, "nowTs": now_ts });
     let out = serve(&req.to_string()).context("lean serve clipfuture")?;
     let v: serde_json::Value =
         serde_json::from_str(&out).context("clipfuture answer is not JSON")?;

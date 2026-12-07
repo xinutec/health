@@ -10,6 +10,10 @@
 //! sync period past it; it is missing without a current `CLASSIFIER_VERSION`
 //! row. A served read queues such a day (`osm_fetch_queue`, kind `decode`);
 //! `watch-decode-queue` decodes requested days, then the newest stale one.
+//!
+//! A day in progress is decoded through its last observation and no further
+//! (`observed_through`; `Verified.Hsmm.Observation.observedMinutes`): such a
+//! decode is stale once the day is over, whatever the watch did.
 use anyhow::{Context, Result};
 use sqlx::MySqlPool;
 
@@ -43,6 +47,9 @@ pub struct Reach {
     /// The watch's steps: the earliest of the day's end, its last sync (none on
     /// record: nothing lags behind `now`) and `now`.
     pub steps: i64,
+    /// The day is over: a decode made while it was in progress covers only
+    /// part of it.
+    pub over: bool,
 }
 
 /// `last_report` is the phone's newest fix, whenever it was.
@@ -58,14 +65,26 @@ pub fn reach(
         Some(p) if p > steps + WATCH_SILENT_AFTER_S => p,
         _ => steps,
     };
-    Reach { inputs, steps }
+    Reach {
+        inputs,
+        steps,
+        over: now >= day_end_utc,
+    }
 }
 
 /// Whether a decode that saw `stored` still stands for `reach`. A row from
 /// before `steps_through` was recorded saw its steps to `inputs_through`. The
-/// phone moves the day on a sync period at a time, as the watch would.
-pub fn stands(stored_inputs: i64, stored_steps: Option<i64>, reach: Reach) -> bool {
-    stored_steps.unwrap_or(stored_inputs) >= reach.steps
+/// phone moves the day on a sync period at a time, as the watch would. One
+/// that ended at `observed_through`, the day then in progress, does not
+/// outlive the day.
+pub fn stands(
+    stored_inputs: i64,
+    stored_steps: Option<i64>,
+    observed_through: Option<i64>,
+    reach: Reach,
+) -> bool {
+    !(reach.over && observed_through.is_some())
+        && stored_steps.unwrap_or(stored_inputs) >= reach.steps
         && reach.inputs - stored_inputs < WATCH_SYNC_PERIOD_S
 }
 
@@ -87,8 +106,8 @@ pub async fn freshness(
     date: &str,
     reach: Reach,
 ) -> Result<Freshness> {
-    let row: Option<(Option<i64>, Option<i64>)> = sqlx::query_as(
-        "SELECT inputs_through, steps_through FROM decoded_days \
+    let row: Option<(Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT inputs_through, steps_through, observed_through FROM decoded_days \
          WHERE user_id = ? AND date = ? AND classifier_version = ?",
     )
     .bind(user_id)
@@ -99,24 +118,12 @@ pub async fn freshness(
     .with_context(|| format!("reading decoded_days.inputs_through for {user_id} {date}"))?;
     Ok(match row {
         None => Freshness::Missing,
-        Some((None, _)) => Freshness::Stale,
-        Some((Some(inputs), steps)) if stands(inputs, steps, reach) => Freshness::Current,
+        Some((None, ..)) => Freshness::Stale,
+        Some((Some(inputs), steps, through)) if stands(inputs, steps, through, reach) => {
+            Freshness::Current
+        }
         Some(_) => Freshness::Stale,
     })
-}
-
-/// The newest stored decode's `inputs_through`, any version: past it the decoder
-/// filled minutes it never saw. `None` without a decode or a recorded horizon.
-pub async fn decoded_through(pool: &MySqlPool, user_id: &str, date: &str) -> Result<Option<i64>> {
-    let row: Option<Option<i64>> = sqlx::query_scalar(
-        "SELECT inputs_through FROM decoded_days WHERE user_id = ? AND date = ?",
-    )
-    .bind(user_id)
-    .bind(date)
-    .fetch_optional(pool)
-    .await
-    .with_context(|| format!("reading decoded_days.inputs_through for {user_id} {date}"))?;
-    Ok(row.flatten())
 }
 
 /// Queue the day when its decode does not stand. Errors are logged, not

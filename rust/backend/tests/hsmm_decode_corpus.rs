@@ -201,27 +201,32 @@ fn segment_diffs(name: &str, got: &[Value], want: &[Value]) -> Vec<String> {
 /// request without readings from the cut on, then the whole request, through one
 /// worker. The second answer must equal the frozen decode, and some run must
 /// have reused a frontier.
+///
+/// The last part replays the day as it is served while in progress: the first
+/// request also carries its instant, so its decode ends at its last
+/// observation. The whole request then has more minutes, and must still decode
+/// to the frozen day.
 const INC_CUTS: [usize; 1] = [1320];
 const INC_EVERY: usize = 16;
 
 #[test]
 fn an_incremental_decode_is_the_frozen_decode_a() {
-    incremental_corpus(0);
+    incremental_corpus(0, false);
 }
 
 #[test]
 fn an_incremental_decode_is_the_frozen_decode_b() {
-    incremental_corpus(1);
+    incremental_corpus(1, false);
 }
 
 #[test]
 fn an_incremental_decode_is_the_frozen_decode_c() {
-    incremental_corpus(2);
+    incremental_corpus(2, false);
 }
 
 #[test]
-fn an_incremental_decode_is_the_frozen_decode_d() {
-    incremental_corpus(3);
+fn a_day_decoded_in_progress_then_whole_is_the_frozen_decode() {
+    incremental_corpus(3, true);
 }
 
 /// `req` as it stood before minute `cut`: no fix, heart rate, step or
@@ -241,7 +246,7 @@ fn cut_request(req: &Value, cut: usize) -> Value {
     r
 }
 
-fn incremental_corpus(part: usize) {
+fn incremental_corpus(part: usize, in_progress: bool) {
     use std::io::{BufRead, BufReader, Write};
     let Some(names) = backend::decode_fixture::fixture_names().expect("corpus dir readable") else {
         eprintln!("SKIPPED: no golden corpus");
@@ -282,7 +287,25 @@ fn incremental_corpus(part: usize) {
             let mut b = req.clone();
             b["mode"] = "assemblesegmentsinc".into();
             b["todayKey"] = key.into();
-            ask(&a);
+            if in_progress {
+                let cut_ts =
+                    a["observation"]["startUtc"].as_i64().expect("startUtc") + (cut as i64) * 60;
+                a["observation"]["nowTs"] = cut_ts.into();
+                let early = ask(&a);
+                // Nothing is said past the cut: no reading reaches it.
+                let through = early["observedThrough"].as_i64();
+                let last = early["segments"]
+                    .as_array()
+                    .and_then(|s| s.last())
+                    .and_then(|s| s["endTs"].as_i64());
+                if through.is_none_or(|t| t > cut_ts) || last != through {
+                    failures.push(format!(
+                        "{name} cut {cut}: in progress, the day ends at {last:?} (observedThrough {through:?}, cut {cut_ts})"
+                    ));
+                }
+            } else {
+                ask(&a);
+            }
             let answer = ask(&b);
             if let Some(e) = answer.get("error") {
                 failures.push(format!("{name} cut {cut}: {e}"));
@@ -302,8 +325,10 @@ fn incremental_corpus(part: usize) {
     drop(stdin);
     let _ = child.wait();
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+    // A day in progress has fewer minutes than the whole one, which today
+    // decodes in full: only the same-length replay must reuse.
     assert!(
-        names.is_empty() || reused > 0,
+        names.is_empty() || in_progress || reused > 0,
         "no run reused a frontier over {} day(s): the incremental path went untested",
         names.len()
     );

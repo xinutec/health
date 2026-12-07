@@ -10,7 +10,8 @@ fn the_reach_is_the_watch_while_it_syncs() {
         reach(100_000, Some(50_000), Some(51_000), 60_000),
         Reach {
             inputs: 50_000,
-            steps: 50_000
+            steps: 50_000,
+            over: false
         }
     );
     // A past day the watch has synced beyond: its end.
@@ -18,7 +19,8 @@ fn the_reach_is_the_watch_while_it_syncs() {
         reach(10_000, Some(20_000), Some(30_000), 30_000),
         Reach {
             inputs: 10_000,
-            steps: 10_000
+            steps: 10_000,
+            over: true
         }
     );
     // No sync on record: the fixes, complete to now.
@@ -26,7 +28,8 @@ fn the_reach_is_the_watch_while_it_syncs() {
         reach(10_000, None, None, 6_000),
         Reach {
             inputs: 6_000,
-            steps: 6_000
+            steps: 6_000,
+            over: false
         }
     );
 }
@@ -41,20 +44,22 @@ fn a_watch_left_at_home_does_not_stop_the_day() {
         out,
         Reach {
             inputs: 60_800,
-            steps: 50_000
+            steps: 50_000,
+            over: false
         }
     );
     // The decode from before he left is stale, and one from a sync period ago
     // is too; one within the period stands.
-    assert!(!stands(50_000, Some(50_000), out));
-    assert!(!stands(59_900, Some(50_000), out));
-    assert!(stands(60_000, Some(50_000), out));
+    assert!(!stands(50_000, Some(50_000), None, out));
+    assert!(!stands(59_900, Some(50_000), None, out));
+    assert!(stands(60_000, Some(50_000), None, out));
     // A phone that is silent too leaves the watch's reach.
     assert_eq!(
         reach(100_000, Some(50_000), Some(49_000), 61_000),
         Reach {
             inputs: 50_000,
-            steps: 50_000
+            steps: 50_000,
+            over: false
         }
     );
     // The day ends with the watch still away: it stands decoded to its end.
@@ -63,10 +68,11 @@ fn a_watch_left_at_home_does_not_stop_the_day() {
         ended,
         Reach {
             inputs: 100_000,
-            steps: 50_000
+            steps: 50_000,
+            over: true
         }
     );
-    assert!(stands(100_000, Some(50_000), ended));
+    assert!(stands(100_000, Some(50_000), None, ended));
 }
 
 #[test]
@@ -79,15 +85,31 @@ fn the_watch_coming_back_decodes_the_day_again() {
         back,
         Reach {
             inputs: 60_500,
-            steps: 60_500
+            steps: 60_500,
+            over: false
         }
     );
-    assert!(!stands(60_800, Some(50_000), back));
-    assert!(stands(60_500, Some(60_500), back));
+    assert!(!stands(60_800, Some(50_000), None, back));
+    assert!(stands(60_500, Some(60_500), None, back));
     // A row from before the steps were recorded apart saw them to its
     // `inputs_through`.
-    assert!(stands(60_500, None, back));
-    assert!(!stands(50_000, None, back));
+    assert!(stands(60_500, None, None, back));
+    assert!(!stands(50_000, None, None, back));
+}
+
+#[test]
+fn a_decode_of_a_day_in_progress_does_not_outlive_the_day() {
+    // Decoded at 60 000 through its last observation, the watch in step. While
+    // the day goes on it stands like any other.
+    let going = reach(100_000, Some(60_000), Some(60_000), 60_100);
+    assert!(stands(60_000, Some(60_000), Some(59_940), going));
+    // The day ends and the watch never syncs again: nothing else would call
+    // the decode stale, and it stops short of the day's end.
+    let ended = reach(100_000, Some(60_000), Some(60_000), 100_000);
+    assert!(ended.over);
+    assert!(!stands(60_000, Some(60_000), Some(59_940), ended));
+    // A whole-day decode with the same reach stands.
+    assert!(stands(60_000, Some(60_000), None, ended));
 }
 
 #[test]

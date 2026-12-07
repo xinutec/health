@@ -170,13 +170,13 @@ pub(crate) async fn velocity(
         backend::routes::velocity::compute_with(&st, user, date, display_tz, walk_match).await?;
     let compute_ms = started.elapsed().as_millis();
 
-    // The per-request clip, so this prints what a caller sees; the cached value
-    // for today asserts a future that has not happened.
+    // The per-request clip, so this prints what a caller sees: today's last
+    // state can end ahead of now.
     let now_s = chrono::Utc::now().timestamp();
     let states = body
         .get("states")
         .and_then(serde_json::Value::as_array)
-        .map(|s| lean::clip_future(s, now_s, None))
+        .map(|s| lean::clip_future(s, now_s))
         .transpose()?
         .unwrap_or_default();
     let clipped = states.len();

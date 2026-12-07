@@ -104,6 +104,19 @@ but that form also ends a double subtraction of the arrival pass which, it
 turned out, is what keeps a ride from splitting at a calling station (06-23);
 it waits on a fitted prior for changing to the same line, which is model work.
 
+## A day in progress has fewer minutes
+
+Since 2026-12-07 a day in progress is decoded through the minute of its last
+observation and no further (`Observation.observedMinutes`). Filled to
+midnight, its tail was the model's guess and was served as the present: "at
+home" while still walking there, a ride's alight moved to suit.
+
+Its length now grows from run to run, which `todayFrontier` reads as a
+day-wide difference (`T`), so every run of today decodes in full. That day as
+it stood, on the Mac: 2.3 s at 09:30, 4.9 s at 14:00, 9 s at 21:37; filled, it
+took 4.5 s reusing and 14 to 18 s not. Reuse returns once the tables indexed
+`k·T + t` are compared and copied by minute across two lengths.
+
 The incremental state is a stopgap (his word, 2026-11-03): the direction is a
 decoder fast enough to compute any day on read, past days included, so that no
 decode or state needs storing.

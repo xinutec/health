@@ -560,8 +560,22 @@ private def parseSleepRec (j : Json) : Except String Verified.Hsmm.Observation.S
   return { startTs := ← (← j.getObjVal? "startTs").getInt?
          , endTs := ← (← j.getObjVal? "endTs").getInt? }
 
+/-- The minutes a day in progress is decoded over
+    (`Observation.observedMinutes`), by the request's `nowTs`, the instant its
+    inputs were read; `none` without one, or once the day is over. -/
+private def observedMinutesOf (v : Json) (startUtc : Int) (minutes : Nat)
+    (points : Array Verified.Hsmm.Observation.GpsPoint)
+    (hr : Array Verified.Hsmm.Observation.HrPoint)
+    (steps : Array Verified.Hsmm.Observation.StepPoint) : Option Nat := do
+  let now ← (v.getObjValAs? Int "nowTs").toOption
+  Verified.Hsmm.Observation.observedMinutes startUtc minutes now
+    (Verified.Hsmm.Observation.lastObservation startUtc
+      (startUtc + Int.ofNat minutes * Verified.Hsmm.Observation.SECONDS_PER_MINUTE)
+      points.toList hr.toList steps.toList)
+
 /-- Build the tensor from raw materials. `localCtx` is one `[hourLocal,
-dayOfWeek]` per minute, and its length is the tensor's; `proximity` is a sparse
+dayOfWeek]` per minute, and its length is the day's; the tensor is the day's
+unless it is still in progress (`observedMinutesOf`). `proximity` is a sparse
 `[minuteTs, roadDistM|null, railDistM|null, roadMaxKmh|null]` list (the last
 optional), and a minute missing from it
 is no evidence, not "far from both". -/
@@ -595,7 +609,8 @@ private def parseObservationInput (v : Json)
     pure ((← tsJ.getInt?), road, rail, roadMax))
   let proxMap : Std.HashMap Int (Option Float × Option Float × Option Float) :=
     proxPairs.foldl (fun m (t, p) => m.insert t p) {}
-  return Verified.Hsmm.Observation.buildObservationTensor startUtc ctxArr.size
+  return Verified.Hsmm.Observation.buildObservationTensor startUtc
+    ((observedMinutesOf v startUtc ctxArr.size points hr steps).getD ctxArr.size)
     points.toList hr.toList steps.toList sleep.toList
     (fun m => ctxArr.getD m (0, 0))
     (fun ts => proxMap.get? ts)
@@ -1828,6 +1843,23 @@ private def journeyDebugJson (c : Verified.Hsmm.Assemble.ModelContext)
     ("startless", Json.arr (((Array.range tb.legs.size).filter fun l =>
       tb.stationLeg[l]! && tb.reachStarts[l]!.isEmpty).map fun l => Json.str (tb.legName.getD l "?")))]
 
+/-- Where the decode of a day in progress ends: the end of the last of its `T`
+    minutes. `none` for a whole day (`Observation.observedMinutes`). -/
+private def observedThroughOf (j : Json) (T : Nat) : Option Int := do
+  let v ← (j.getObjVal? "observation").toOption
+  let start ← (v.getObjValAs? Int "startUtc").toOption
+  let now ← (v.getObjValAs? Int "nowTs").toOption
+  let ctx ← (v.getObjVal? "localCtx" >>= (·.getArr?)).toOption
+  let _ ← Verified.Hsmm.Observation.observedMinutes start ctx.size now none
+  some (start + Int.ofNat T * Verified.Hsmm.Observation.SECONDS_PER_MINUTE)
+
+/-- A day in progress with nothing observed yet decodes to no segments: there is
+    no minute to decode, which is an answer and not a failed decode. -/
+private def nothingObserved (j : Json) (c : Verified.Hsmm.Assemble.ModelContext) : Option Json :=
+  if c.obs.isEmpty then (observedThroughOf j 0).map fun t =>
+    Json.mkObj [("segments", Json.arr #[]), ("observedThrough", Lean.toJson t)]
+  else none
+
 /-- The served answer for a decoded day: the segments, the journey's legs, the
     station chain and the debuggers a request asks for. -/
 private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
@@ -2074,15 +2106,19 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
       match chained with
       | .error e => Json.mkObj [("error", Json.str e)]
       | .ok rows =>
-        Json.mkObj [
+        Json.mkObj ([
           ("segments", Json.arr rows),
           ("longestJourneyMin", Lean.toJson longestJourneyMin),
           ("best", match r.best with | .val v => Lean.toJson v | .negInf => Json.null)]
+          ++ match observedThroughOf j c.obs.size with
+            | some t => [("observedThrough", Lean.toJson t)]
+            | none => [])
 
 private def assembleSegmentsResult (j : Json) : Json :=
   match parseAssemble j with
   | .error e => Json.mkObj [("error", Json.str e)]
   | .ok (c, maxD) =>
+    if let some out := nothingObserved j c then out else
     -- Under the journey state the leg tables need the station graph before
     -- the decode; the chain below builds its own from the same inputs.
     let (g?, rels?) := journeyInputs c j
@@ -2229,6 +2265,7 @@ private def assembleSegmentsInc (j : Json) (st? : Option TodayState) : Json × O
   match parseAssemble j with
   | .error e => (Json.mkObj [("error", Json.str e)], none)
   | .ok (c, maxD) =>
+    if let some out := nothingObserved j c then (out, none) else
     let (g?, rels?) := journeyInputs c j
     let T := c.obs.size
     let covered := (Array.range T).map (Verified.Hsmm.Assemble.coveredAtE c)
@@ -3161,8 +3198,7 @@ private def railFillResult (j : Json) : Json :=
 
 /-! ## `clipfuture` — never assert the future
 
-`Verified.Geo.DayState.clipFuture`. The pipeline fills a day to its end, which
-for today lies ahead of now.
+`Verified.Geo.DayState.clipFuture`: today's last state can end ahead of now.
 
   { "states": [ <the day mode's own state objects> ], "nowTs": int }
 → { "states": [ … ] }
@@ -3203,8 +3239,7 @@ private def clipFutureResult (j : Json) : Json :=
   let parsed : Except String Json := do
     let states ← (← optArr j "states").mapM parseDayState
     let nowTs ← (← j.getObjVal? "nowTs").getInt?
-    let observed := (j.getObjValAs? Int "observedThrough").toOption
-    let out := Verified.Geo.DayState.clipFuture states.toList nowTs observed
+    let out := Verified.Geo.DayState.clipFuture states.toList nowTs
     return Json.mkObj [("states", Json.arr ((out.map Day.stateJson).toArray))]
   match parsed with
   | .error e => Json.mkObj [("error", Json.str e)]

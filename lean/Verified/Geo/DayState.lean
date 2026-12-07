@@ -280,18 +280,14 @@ def segmentsToDayStates (segments : List Seg) (sleeps : List SleepWindow) : List
     state that has not yet had a minute to exist. -/
 def MIN_SHOWN_S : Int := 60
 
-/-- Never assert the future: the pipeline fills a day to its end, so today's
-    last state can run past now. Presentation only; goldens are unaffected.
+/-- Never assert the future: a day in progress is decoded through the minute
+    of its last observation, which may not be over, so its last state can run
+    past now. Presentation only; goldens are unaffected.
 
     A state straddling `now` is truncated to it, or dropped if less than
-    `MIN_SHOWN_S` of it has happened. A state beginning at or after
-    `observedThrough` had no data under it and is marked inferred. -/
-def clipFuture (states : List DayState) (nowTs : Int) (observedThrough : Option Int := none) :
-    List DayState :=
+    `MIN_SHOWN_S` of it has happened. -/
+def clipFuture (states : List DayState) (nowTs : Int) : List DayState :=
   states.filterMap (fun s =>
-    let s := match observedThrough with
-      | some t => if s.startTs ≥ t then { s with inferred := some true } else s
-      | none => s
     if s.endTs ≤ nowTs then some s
     else if s.startTs + MIN_SHOWN_S > nowTs then none  -- nothing yet: drop
     else some { s with endTs := nowTs })               -- straddles now: truncate
@@ -570,7 +566,7 @@ private def obs : DayState :=
 private def inf (a b : Int) : DayState :=
   { startTs := a, endTs := b, mode := "stationary", place := some "Home", inferred := some true }
 
--- Observed states are clipped too: the decoder fills today's last stay to midnight.
+-- Observed states are clipped too.
 #guard clipFuture [obs] NOW == [{ obs with endTs := NOW }]
 #guard clipFuture [inf T0 (T0+1800)] NOW == [inf T0 (T0+1800)]
 -- Ending exactly at now is not future.
@@ -583,11 +579,6 @@ private def inf (a b : Int) : DayState :=
 #guard clipFuture [inf (NOW-59) (T0+7200)] NOW == []
 -- A whole minute behind now is the first thing worth showing.
 #guard clipFuture [inf (NOW-60) (T0+7200)] NOW == [inf (NOW-60) NOW]
--- Past the decode's data: a stay that begins there is a guess, one under way
--- before it was observed beginning.
-#guard clipFuture [obs, { obs with startTs := T0+7200, endTs := T0+9000 }] (T0+9000) (some (T0+7200))
-  == [obs, { obs with startTs := T0+7200, endTs := T0+9000, inferred := some true }]
-#guard clipFuture [obs] (T0+9000) (some (T0+3600)) == [obs]
 
 /-! ### `derivePlaceForSleepAt` -/
 

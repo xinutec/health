@@ -14,16 +14,18 @@ pub(crate) async fn save_decode(
     date: &str,
     segments: &serde_json::Value,
     reach: backend::decode_freshness::Reach,
+    observed_through: Option<i64>,
 ) -> Result<()> {
     // `decoded_at` is the write's own moment, every write: it defaulted only on
     // the first insert, so a re-decode kept the first decode's time.
     sqlx::query(
-        "INSERT INTO decoded_days (user_id, date, classifier_version, segments_json, inputs_through, steps_through) \
-         VALUES (?, ?, ?, ?, ?, ?) \
+        "INSERT INTO decoded_days (user_id, date, classifier_version, segments_json, inputs_through, steps_through, observed_through) \
+         VALUES (?, ?, ?, ?, ?, ?, ?) \
          ON DUPLICATE KEY UPDATE classifier_version = VALUES(classifier_version), \
                                  segments_json = VALUES(segments_json), \
                                  inputs_through = VALUES(inputs_through), \
                                  steps_through = VALUES(steps_through), \
+                                 observed_through = VALUES(observed_through), \
                                  decoded_at = CURRENT_TIMESTAMP",
     )
     .bind(user_id)
@@ -32,6 +34,7 @@ pub(crate) async fn save_decode(
     .bind(serde_json::to_string(segments)?)
     .bind(reach.inputs)
     .bind(reach.steps)
+    .bind(observed_through)
     .execute(pool)
     .await
     .with_context(|| format!("writing decoded_days for {user_id} {date}"))?;
@@ -207,7 +210,7 @@ pub(crate) async fn decode_one(
                 backend::classification_inputs::last_report(pool, user_id).await?,
                 loaded_at,
             );
-            save_decode(pool, user_id, date, &segments, reach).await?;
+            save_decode(pool, user_id, date, &segments, reach, None).await?;
             return Ok(1);
         }
     }
@@ -267,6 +270,9 @@ pub(crate) async fn decode_one(
     let mut req = serde_json::json!({
         "observation": {
             "startUtc": bounds.start_utc,
+            // A day still in progress at this instant is decoded through its
+            // last observation and no further (`Observation.observedMinutes`).
+            "nowTs": loaded_at,
             "points": cleaned.iter().map(|p| serde_json::json!({
                 "ts": p.ts, "lat": p.lat, "lon": p.lon, "speedKmh": p.speed_kmh,
                 "accuracyM": p.accuracy_m
@@ -314,6 +320,7 @@ pub(crate) async fn decode_one(
     if let Ok(path) = std::env::var("DECODE_HANDOFF") {
         let handoff = serde_json::json!({
             "request": req, "inputsThrough": reach.inputs, "stepsThrough": reach.steps,
+            "dayOver": reach.over,
         });
         std::fs::write(&path, serde_json::to_vec(&handoff)?)
             .with_context(|| format!("writing {path}"))?;
@@ -343,11 +350,12 @@ pub(crate) async fn decode_one(
     }
     // Blocking Lean work, so `DECODE_JOBS` days decode side by side. `None` is
     // a real answer (no viable path) and must not be written as zero segments.
-    let Some(segments) = tokio::task::block_in_place(|| backend::lean::assemble_segments(&req))?
+    let Some(answer) = tokio::task::block_in_place(|| backend::lean::assemble_response(&req))?
     else {
         anyhow::bail!("the decode is degenerate — no viable path");
     };
-    let segments = backend::row_json::render_segments(&segments)?;
+    let observed_through = observed_through(&answer);
+    let segments = backend::row_json::render_segments(&answer["segments"])?;
     let n = segments.as_array().map_or(0, Vec::len);
     if dry_run {
         // One segment per line, exactly as `segments_json` holds it (field
@@ -358,8 +366,27 @@ pub(crate) async fn decode_one(
         eprintln!("[{user_id} {date}] DRY RUN — {n} segments, nothing written");
         return Ok(n);
     }
-    save_decode(pool, user_id, date, &segments, reach).await?;
+    if nothing_observed(n, observed_through) {
+        eprintln!("[{user_id} {date}] nothing observed yet: no decode to write");
+        return Ok(0);
+    }
+    save_decode(pool, user_id, date, &segments, reach, observed_through).await?;
     Ok(n)
+}
+
+/// Where the decode of a day in progress ends (the answer's `observedThrough`);
+/// `None` for a whole day.
+fn observed_through(answer: &serde_json::Value) -> Option<i64> {
+    answer
+        .get("observedThrough")
+        .and_then(serde_json::Value::as_i64)
+}
+
+/// A day in progress with no observation yet decodes to no segments. No row
+/// is written for it: a row is a decode, and readers take an empty one for a
+/// loader that failed.
+fn nothing_observed(segments: usize, observed_through: Option<i64>) -> bool {
+    segments == 0 && observed_through.is_some()
 }
 
 /// The prior day's end-of-day seed as `parseContinuity` reads it, or `null` (a
@@ -1056,6 +1083,9 @@ async fn decode_today(
         steps: handoff["stepsThrough"]
             .as_i64()
             .context("the hand-off has no stepsThrough")?,
+        over: handoff["dayOver"]
+            .as_bool()
+            .context("the hand-off has no dayOver")?,
     };
     let mut req = handoff["request"].clone();
     req["mode"] = "assemblesegmentsinc".into();
@@ -1085,8 +1115,12 @@ async fn decode_today(
     {
         anyhow::bail!("the decode is degenerate — no viable path");
     }
+    let observed_through = observed_through(&answer);
     let segments = backend::row_json::render_segments(&answer["segments"])?;
-    save_decode(pool, user_id, date, &segments, reach).await?;
+    if nothing_observed(segments.as_array().map_or(0, Vec::len), observed_through) {
+        return Ok(" (nothing observed yet: no decode written)".into());
+    }
+    save_decode(pool, user_id, date, &segments, reach, observed_through).await?;
     Ok(format!(" ({})", answer["incremental"]))
 }
 

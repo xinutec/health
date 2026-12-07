@@ -82,6 +82,58 @@ fn an_empty_proximity_table_still_decodes() {
     assert!(!segs.as_array().unwrap().is_empty());
 }
 
+/// A day in progress says nothing past its last observation: the fixes end in
+/// the second minute, so the decode ends with it instead of filling the day
+/// with where the model expects him next.
+#[test]
+fn a_day_in_progress_ends_at_its_last_observation() {
+    setup();
+    let mut obs = observation(serde_json::json!([]));
+    obs["nowTs"] = serde_json::json!(T0 + 600);
+    let answer = lean::assemble_response(&request(obs))
+        .expect("assemblesegments")
+        .expect("a viable path");
+    let segs = answer["segments"].as_array().expect("segments");
+    assert_eq!(segs.last().unwrap()["endTs"], serde_json::json!(T0 + 120));
+    assert_eq!(answer["observedThrough"], serde_json::json!(T0 + 120));
+}
+
+/// Before the day's first observation there is no minute to decode: no
+/// segments, which is an answer and not a degenerate decode.
+#[test]
+fn a_day_in_progress_with_nothing_observed_decodes_to_nothing() {
+    setup();
+    let mut obs = observation(serde_json::json!([]));
+    for stream in ["points", "hr", "steps"] {
+        obs[stream] = serde_json::json!([]);
+    }
+    obs["nowTs"] = serde_json::json!(T0 + 600);
+    let answer = lean::assemble_response(&request(obs))
+        .expect("assemblesegments")
+        .expect("an answer, not a degenerate decode");
+    assert_eq!(answer["segments"], serde_json::json!([]));
+    assert_eq!(answer["observedThrough"], serde_json::json!(T0));
+}
+
+/// Once the day is over it is decoded whole, as a request without an instant
+/// is: the same segments, and no `observedThrough`.
+#[test]
+fn a_day_that_is_over_is_decoded_whole() {
+    setup();
+    let whole = lean::assemble_response(&request(observation(serde_json::json!([]))))
+        .expect("assemblesegments")
+        .expect("a viable path");
+    let mut obs = observation(serde_json::json!([]));
+    obs["nowTs"] = serde_json::json!(T0 + 1440 * 60);
+    let over = lean::assemble_response(&request(obs))
+        .expect("assemblesegments")
+        .expect("a viable path");
+    assert_eq!(over["segments"], whole["segments"]);
+    assert!(over.get("observedThrough").is_none());
+    let last = whole["segments"].as_array().unwrap().last().unwrap()["endTs"].clone();
+    assert_eq!(last, serde_json::json!(T0 + 1440 * 60));
+}
+
 /// A 25-hour day decodes through its last hour: the tensor is as long as
 /// `localCtx`, not a fixed 1440 rows.
 #[test]
