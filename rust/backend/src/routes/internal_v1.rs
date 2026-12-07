@@ -10,17 +10,32 @@ use axum::extract::{FromRequestParts, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use health_api::v1::{Journeys, JourneysQuery, Position, TOKEN_HEADER};
+use health_api::v1::{
+    CurrentPlace, Journeys, JourneysQuery, Place, Position, Recovery, RecoveryRange, Stat,
+    TOKEN_HEADER,
+};
 use serde_json::json;
 
 use crate::config::{Caller, Service};
 use crate::lean;
-use crate::routes::internal::presence_places;
+use crate::routes::internal::{load_places, load_recovery, presence_places};
 use crate::state::AppState;
 
 /// An endpoint, by the name `Verified.InternalAccess` gives it.
 pub trait Endpoint {
     const NAME: &'static str;
+}
+
+/// The owner's newest fix in `motion_log`, which the OwnTracks proxy writes
+/// as each passes.
+async fn newest_fix(st: &AppState, user: &str) -> anyhow::Result<Option<FixRow>> {
+    // `ts` is INT UNSIGNED: decoded as u32, as sqlx refuses i64 for it.
+    Ok(sqlx::query_as(
+        "SELECT ts, lat, lon, acc FROM motion_log WHERE user_id = ? ORDER BY ts DESC LIMIT 1",
+    )
+    .bind(user)
+    .fetch_optional(&st.pool)
+    .await?)
 }
 
 /// `GET /internal/v1/position`.
@@ -33,6 +48,30 @@ impl Endpoint for PositionRead {
 pub struct JourneysRead;
 impl Endpoint for JourneysRead {
     const NAME: &'static str = "journeys";
+}
+
+/// `GET /internal/v1/places`.
+pub struct PlacesRead;
+impl Endpoint for PlacesRead {
+    const NAME: &'static str = "places";
+}
+
+/// `GET /internal/v1/place/current`.
+pub struct PlaceNowRead;
+impl Endpoint for PlaceNowRead {
+    const NAME: &'static str = "placeNow";
+}
+
+/// `GET /internal/v1/recovery`.
+pub struct RecoveryRead;
+impl Endpoint for RecoveryRead {
+    const NAME: &'static str = "recovery";
+}
+
+/// `GET /internal/v1/recovery/history`.
+pub struct RecoveryHistoryRead;
+impl Endpoint for RecoveryHistoryRead {
+    const NAME: &'static str = "recoveryHistory";
 }
 
 fn service_name(s: Service) -> &'static str {
@@ -92,13 +131,7 @@ pub async fn position(
     State(st): State<AppState>,
     Admitted(c, _): Admitted<PositionRead>,
 ) -> Response {
-    // `ts` is INT UNSIGNED: decoded as u32, as sqlx refuses i64 for it.
-    let row: Result<Option<FixRow>, _> = sqlx::query_as(
-        "SELECT ts, lat, lon, acc FROM motion_log WHERE user_id = ? ORDER BY ts DESC LIMIT 1",
-    )
-    .bind(&c.user)
-    .fetch_optional(&st.pool)
-    .await;
+    let row = newest_fix(&st, &c.user).await;
     match row {
         Ok(fix) => Json(fix.map(|(ts, lat, lon, acc)| Position {
             lat,
@@ -107,7 +140,7 @@ pub async fn position(
             taken_at: i64::from(ts),
         }))
         .into_response(),
-        Err(e) => oops(&e.into(), "internal v1: reading the newest fix failed"),
+        Err(e) => oops(&e, "internal v1: reading the newest fix failed"),
     }
 }
 
@@ -161,4 +194,135 @@ async fn journeys_run(st: &AppState, user: &str, q: &JourneysQuery) -> anyhow::R
         walking: s.walking,
         by_first_line: s.by_first_line,
     })
+}
+
+/// `GET /internal/v1/places` → the owner's mined places, for a picker.
+pub async fn places(State(st): State<AppState>, Admitted(c, _): Admitted<PlacesRead>) -> Response {
+    match places_run(&st, &c.user).await {
+        Ok(p) => Json(p).into_response(),
+        Err(e) => oops(&e, "internal v1: places failed"),
+    }
+}
+
+async fn places_run(st: &AppState, user: &str) -> anyhow::Result<Vec<Place>> {
+    let mut out = Vec::new();
+    for p in load_places(st, user).await? {
+        let proj = lean::place_projection(
+            p.display_name.as_deref(),
+            p.amenity_label.as_deref(),
+            p.amenity_kind.as_deref(),
+        )?;
+        out.push(Place {
+            id: p.id,
+            label: proj.label,
+            amenity_label: p.amenity_label,
+            named: proj.named,
+            category: proj.category,
+            last_seen_ts: p.last_seen_ts,
+        });
+    }
+    Ok(out)
+}
+
+/// `GET /internal/v1/place/current` → the place the owner's newest fix is in,
+/// or `null`. The fix is `motion_log`'s, as `/position` reads it.
+pub async fn place_now(
+    State(st): State<AppState>,
+    Admitted(c, _): Admitted<PlaceNowRead>,
+) -> Response {
+    match place_now_run(&st, &c.user).await {
+        Ok(p) => Json(p).into_response(),
+        Err(e) => oops(&e, "internal v1: current place failed"),
+    }
+}
+
+async fn place_now_run(st: &AppState, user: &str) -> anyhow::Result<Option<CurrentPlace>> {
+    let Some((_, lat, lon, _)) = newest_fix(st, user).await? else {
+        return Ok(None);
+    };
+    let places = presence_places(st, user).await?;
+    Ok(
+        lean::pick_current_place(lat, lon, &places)?.map(|cp| CurrentPlace {
+            id: cp.id,
+            label: cp.label,
+        }),
+    )
+}
+
+/// `GET /internal/v1/recovery` → this morning's recovery picture.
+pub async fn recovery(
+    State(st): State<AppState>,
+    Admitted(c, _): Admitted<RecoveryRead>,
+) -> Response {
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    match recovery_days(&st, &c.user, &today, &today).await {
+        Ok(mut days) => match days.pop() {
+            Some(r) => Json(r).into_response(),
+            None => oops(
+                &anyhow::anyhow!("no day"),
+                "internal v1: recovery answered no day",
+            ),
+        },
+        Err(e) => oops(&e, "internal v1: recovery failed"),
+    }
+}
+
+/// `GET /internal/v1/recovery/history?from=…&to=…` → one picture per day.
+/// A range Lean will not answer is refused, not cut short.
+pub async fn recovery_history(
+    State(st): State<AppState>,
+    Admitted(c, _): Admitted<RecoveryHistoryRead>,
+    Query(r): Query<RecoveryRange>,
+) -> Response {
+    match lean::recovery_span_ok(&r.from, &r.to) {
+        Ok(true) => {}
+        Ok(false) => {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "range is backwards, malformed, or wider than 400 days",
+            );
+        }
+        Err(e) => return oops(&e, "internal v1: judging the recovery span"),
+    }
+    match recovery_days(&st, &c.user, &r.from, &r.to).await {
+        Ok(days) => Json(days).into_response(),
+        Err(e) => oops(&e, "internal v1: recovery history failed"),
+    }
+}
+
+/// Each day from `from` to `to`, judged against the 28 days behind it, so the
+/// first day's baseline is as full as the last's.
+async fn recovery_days(
+    st: &AppState,
+    user: &str,
+    from: &str,
+    to: &str,
+) -> anyhow::Result<Vec<Recovery>> {
+    let floor = lean::earliest_visible(from, 28, None)?
+        .ok_or_else(|| anyhow::anyhow!("could not compute the baseline floor"))?;
+    let (hrv, rhr, sleep) = load_recovery(st, user, &floor).await?;
+    let stat = |s: Option<&lean::Stat>| {
+        s.map(|s| Stat {
+            latest: s.latest,
+            mean: s.mean,
+            sd: s.sd,
+            n: s.n,
+        })
+    };
+    let mut out = Vec::new();
+    let mut day = from.to_string();
+    loop {
+        let r = lean::recovery_as_of(&day, &hrv, &rhr, &sleep)?;
+        out.push(Recovery {
+            as_of: r.as_of.clone(),
+            sleep_hours: r.sleep_hours,
+            hrv: stat(r.hrv.as_ref()),
+            resting_hr: stat(r.resting_hr.as_ref()),
+        });
+        if day == to {
+            break;
+        }
+        day = lean::next_day(&day)?;
+    }
+    Ok(out)
 }

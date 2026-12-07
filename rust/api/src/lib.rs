@@ -20,6 +20,74 @@ pub mod v1 {
     /// `GET` with [`JourneysQuery`]: [`Journeys`].
     pub const JOURNEYS: &str = "/internal/v1/journeys";
 
+    /// `GET`: the owner's places, for a picker: [`Place`]s.
+    pub const PLACES: &str = "/internal/v1/places";
+
+    /// `GET`: the place the owner's newest fix is in, or `null`:
+    /// [`CurrentPlace`].
+    pub const PLACE_NOW: &str = "/internal/v1/place/current";
+
+    /// `GET`: the recovery picture this morning: [`Recovery`].
+    pub const RECOVERY: &str = "/internal/v1/recovery";
+
+    /// `GET` with [`RecoveryRange`]: one [`Recovery`] per day.
+    pub const RECOVERY_HISTORY: &str = "/internal/v1/recovery/history";
+
+    /// A place health has mined from the owner's days.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Place {
+        pub id: i64,
+        /// What to call it: "Home", a venue's name, or "Stay".
+        pub label: String,
+        pub amenity_label: Option<String>,
+        /// Recognisable in a picker: a bare "Stay" has a label but is not
+        /// named, as several are indistinguishable.
+        pub named: bool,
+        /// Health's coarse venue class ("food", "leisure", …), when mined.
+        pub category: Option<String>,
+        /// Unix seconds.
+        pub last_seen_ts: Option<i64>,
+    }
+
+    /// The place the owner is in: nearest within its radius.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct CurrentPlace {
+        pub id: i64,
+        pub label: String,
+    }
+
+    /// A metric's latest reading and the baseline behind it. With one reading
+    /// `n` is 0 and the mean is that reading.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Stat {
+        pub latest: f64,
+        pub mean: f64,
+        pub sd: f64,
+        pub n: i64,
+    }
+
+    /// The raw recovery picture as of one morning: numbers, never a score.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Recovery {
+        /// `YYYY-MM-DD`.
+        pub as_of: String,
+        pub sleep_hours: Option<f64>,
+        pub hrv: Option<Stat>,
+        pub resting_hr: Option<Stat>,
+    }
+
+    /// Days, `YYYY-MM-DD`, both ends included; health refuses a range wider
+    /// than it answers rather than cutting it short.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct RecoveryRange {
+        pub from: String,
+        pub to: String,
+    }
+
     /// The newest fix the owner's phone reported.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]

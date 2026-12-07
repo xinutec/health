@@ -77,22 +77,22 @@ fn user_of(raw: Option<&str>) -> Option<String> {
 }
 
 /// One mined place, as both endpoints read it.
-struct Place {
-    id: i64,
-    display_name: Option<String>,
-    amenity_label: Option<String>,
-    amenity_kind: Option<String>,
-    lat: f64,
-    lon: f64,
-    avg_dwell_sec: f64,
-    unique_days: i64,
-    last_seen_ts: Option<i64>,
+pub(crate) struct Place {
+    pub(crate) id: i64,
+    pub(crate) display_name: Option<String>,
+    pub(crate) amenity_label: Option<String>,
+    pub(crate) amenity_kind: Option<String>,
+    pub(crate) lat: f64,
+    pub(crate) lon: f64,
+    pub(crate) avg_dwell_sec: f64,
+    pub(crate) unique_days: i64,
+    pub(crate) last_seen_ts: Option<i64>,
 }
 
 /// DECIMAL centroids and BIGINT dwell columns are coerced here, at the
 /// boundary, exactly once. `avgDwellSec` divides a BIGINT by a count, and doing
 /// that in SQL would round it to an integer before anyone saw the remainder.
-async fn load_places(st: &AppState, user_id: &str) -> anyhow::Result<Vec<Place>> {
+pub(crate) async fn load_places(st: &AppState, user_id: &str) -> anyhow::Result<Vec<Place>> {
     let rows = sqlx::query(
         "SELECT id, CAST(centroid_lat AS CHAR) AS lat_s, CAST(centroid_lon AS CHAR) AS lon_s, \
          display_name, amenity_label, amenity_kind, total_dwell_sec, visit_count, \
@@ -272,7 +272,7 @@ async fn place_current_run(st: &AppState, user: &str) -> anyhow::Result<Value> {
 }
 
 /// The three recovery streams, from `since` forward.
-async fn load_recovery(
+pub(crate) async fn load_recovery(
     st: &AppState,
     user: &str,
     since: &str,

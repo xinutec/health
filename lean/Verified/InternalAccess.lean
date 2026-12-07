@@ -14,12 +14,18 @@ namespace Verified.InternalAccess
 def mayRead (service endpoint : String) : Bool :=
   match service with
   | "travel" => endpoint == "position" || endpoint == "journeys"
+  | "coach" =>
+    endpoint == "places" || endpoint == "placeNow"
+      || endpoint == "recovery" || endpoint == "recoveryHistory"
   | _ => false
 
 #guard mayRead "travel" "position"
 #guard mayRead "travel" "journeys"
 #guard !mayRead "travel" "recovery"
 #guard !mayRead "coach" "position"
+#guard !mayRead "coach" "journeys"
+#guard mayRead "coach" "recovery"
+#guard !mayRead "travel" "places"
 #guard !mayRead "nobody" "journeys"
 
 end Verified.InternalAccess

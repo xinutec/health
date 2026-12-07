@@ -69,7 +69,23 @@ async fn a_caller_reads_only_what_it_is_given() {
         get(JOURNEYS, Some("coach-token")).await,
         StatusCode::FORBIDDEN
     );
-    // travel is admitted to both: it gets as far as the database.
+    // travel has neither of coach's.
+    for coach_only in [
+        health_api::v1::PLACES,
+        health_api::v1::PLACE_NOW,
+        health_api::v1::RECOVERY,
+    ] {
+        assert_eq!(
+            get(coach_only, Some("travel-token")).await,
+            StatusCode::FORBIDDEN
+        );
+        // coach gets as far as the database.
+        assert_eq!(
+            get(coach_only, Some("coach-token")).await,
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+    }
+    // travel is admitted to both of its own: it gets as far as the database.
     assert_eq!(
         get(health_api::v1::POSITION, Some("travel-token")).await,
         StatusCode::INTERNAL_SERVER_ERROR
@@ -96,4 +112,13 @@ fn a_token_without_a_user_is_refused_and_none_admits_nobody() {
     assert_eq!(set.len(), 1);
     assert_eq!(set[0].service, Service::Travel);
     assert_eq!(set[0].user, "owner");
+}
+
+#[tokio::test]
+async fn a_recovery_range_lean_will_not_answer_is_refused() {
+    let backwards = "/internal/v1/recovery/history?from=2026-12-07&to=2026-12-01";
+    assert_eq!(
+        get(backwards, Some("coach-token")).await,
+        StatusCode::BAD_REQUEST
+    );
 }

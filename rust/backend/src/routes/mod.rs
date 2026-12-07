@@ -113,6 +113,10 @@ pub fn router(state: AppState) -> Router {
                 // below are coach's until it moves here.
                 .route("/v1/position", get(internal_v1::position))
                 .route("/v1/journeys", get(internal_v1::journeys))
+                .route("/v1/places", get(internal_v1::places))
+                .route("/v1/place/current", get(internal_v1::place_now))
+                .route("/v1/recovery", get(internal_v1::recovery))
+                .route("/v1/recovery/history", get(internal_v1::recovery_history))
                 .route("/places", get(internal::places))
                 .route("/place/current", get(internal::place_current))
                 .route("/recovery", get(internal::recovery))
