@@ -104,6 +104,15 @@ def tripsOfDay (segs : Array Seg) (fromId toId : Int) : Array Trip := Id.run do
       if let some t := tripAt sorted i toId then out := out.push t
   return out
 
+/-- What the owner is doing at `asOf`: the segment that holds it, its end
+cut at `asOf`. A decoded day runs past what was observed (it fills the rest
+of the day: "at home until midnight" while still on the way), so nothing
+after `asOf`, the newest fix the decode saw, is said. `none` when no
+segment has started by then. -/
+def nowAt (segs : Array Seg) (asOf : Int) : Option Seg :=
+  let started := (segs.qsort (·.start < ·.start)).filter (·.start ≤ asOf)
+  started.back?.map fun s => { s with stop := min s.stop asOf }
+
 /-- How spread a set of minutes is. -/
 structure Spread where
   n : Nat
@@ -170,6 +179,15 @@ private def plain : Array Seg :=
 #guard (tripsOfDay #[stay home 0 10, { mode := "driving", start := 10, stop := 900 }, ride "Met" 900 2000, stay work 2000 9000] home work).isEmpty
 -- Stopping at another named place first ends it there.
 #guard (tripsOfDay #[stay home 0 10, walk 10 600, ride "Met" 600 1800, stay 3 1800 3000, walk 3000 3300, stay work 3300 9000] home work).isEmpty
+
+-- On the train at 1000: the ride, cut at what was seen.
+#guard (nowAt plain 1000).map (·.mode) == some "train"
+#guard (nowAt plain 1000).map (·.stop) == some 1000
+-- Past the last fix the decode filled the day: not said.
+#guard (nowAt plain 2700).map (·.mode) == some "stationary"
+#guard (nowAt plain 2700).map (·.stop) == some 2700
+#guard (nowAt plain (-700)).isNone
+#guard (nowAt plain.reverse 1000) == nowAt plain 1000
 
 #guard (summarise #[]).n == 0 && (summarise #[]).access.isNone
 #guard (summarise (tripsOfDay plain home work)).byFirstLine.map (·.line) == #["Met"]

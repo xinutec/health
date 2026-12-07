@@ -1132,6 +1132,42 @@ pub fn journeys_window(asked: Option<u32>) -> Result<u32> {
     Ok(w.value)
 }
 
+/// One decoded segment, as `Verified.Journeys.nowAt` answers it.
+pub struct NowSegment {
+    pub mode: String,
+    pub line: Option<String>,
+    pub place_id: Option<i64>,
+    pub start: i64,
+    pub stop: i64,
+}
+
+/// `Verified.Journeys.nowAt` — the segment holding `as_of`, cut there.
+pub fn journeys_now(segments: &serde_json::Value, as_of: i64) -> Result<Option<NowSegment>> {
+    #[derive(Deserialize)]
+    struct Seg {
+        mode: String,
+        line: Option<String>,
+        #[serde(rename = "placeId")]
+        place_id: Option<i64>,
+        start: i64,
+        stop: i64,
+    }
+    #[derive(Deserialize)]
+    struct Wire {
+        value: Option<Seg>,
+    }
+    let w: Wire = call_json(&serde_json::json!({
+        "op": "journeysNow", "asOf": as_of, "segments": segments,
+    }))?;
+    Ok(w.value.map(|s| NowSegment {
+        mode: s.mode,
+        line: s.line,
+        place_id: s.place_id,
+        start: s.start,
+        stop: s.stop,
+    }))
+}
+
 /// `Verified.InternalAccess.mayRead` — may `service` read `endpoint`?
 pub fn internal_may(service: &str, endpoint: &str) -> Result<bool> {
     #[derive(Deserialize)]

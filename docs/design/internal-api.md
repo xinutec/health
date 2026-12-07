@@ -16,7 +16,7 @@ cannot ask for another user. A token is checked before the handler runs
 
 | caller | reads |
 |---|---|
-| travel | `position`, `journeys` |
+| travel | `position`, `journeys`, `now` |
 | coach | `places`, `place/current`, `recovery`, `recovery/history` |
 
 No token set admits nobody. One token can be rotated without the other. The
@@ -27,6 +27,13 @@ network policy admits the `coach` and `travel` namespaces on the app's port.
 - **`position`**: the owner's newest fix, from `motion_log`, which the
   OwnTracks proxy writes as each fix passes; `null` when there is none.
   travel reads it once a minute: nothing is pushed to anyone.
+- **`now`**: what the owner is doing (`stationary` at a place, `walking`,
+  `train` with its line, `driving`), since when, from today's decoded day.
+  The stored day runs past what was observed (it fills the rest of the day,
+  "at home until midnight" while still on the way), so the answer is cut at
+  the newest fix the decode saw (`until`: the decode's time or the newest
+  fix, the earlier): `Verified.Journeys.nowAt`. A caller compares `until`
+  with its own newest fix to know how far behind it is.
 - **`place/current`**: the mined place that fix is in (`pickCurrentPlace`,
   nearest within 100 m), or `null`.
 - **`places`**: the owner's mined places, named as a picker shows them.

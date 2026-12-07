@@ -16,3 +16,12 @@ fn the_wire_is_camel_case() {
     let back: Position = serde_json::from_value(j).unwrap();
     assert_eq!(back, p);
 }
+
+#[test]
+fn a_mode_this_version_does_not_name_reads_as_other() {
+    use health_api::v1::Doing;
+    let d: Doing = serde_json::from_value(serde_json::json!("cycling")).unwrap();
+    assert_eq!(d, Doing::Other);
+    let t: Doing = serde_json::from_value(serde_json::json!("train")).unwrap();
+    assert_eq!(t, Doing::Train);
+}

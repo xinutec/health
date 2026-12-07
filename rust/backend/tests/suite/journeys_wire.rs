@@ -53,3 +53,19 @@ fn the_window_is_lean_s() {
     assert_eq!(backend::lean::journeys_window(None).unwrap(), 180);
     assert_eq!(backend::lean::journeys_window(Some(10_000)).unwrap(), 400);
 }
+
+#[test]
+fn now_is_the_segment_holding_the_newest_fix_and_nothing_after() {
+    // On the train at +1000; the stored day goes on to "at work" after it.
+    let d = day(0, "Metropolitan Line");
+    let s = backend::lean::journeys_now(&d, 1000)
+        .unwrap()
+        .expect("a segment");
+    assert_eq!(
+        (s.mode.as_str(), s.line.as_deref()),
+        ("train", Some("Metropolitan Line"))
+    );
+    assert_eq!((s.start, s.stop), (840, 1000));
+    // Before the day's first segment: nothing to say.
+    assert!(backend::lean::journeys_now(&d, -1000).unwrap().is_none());
+}

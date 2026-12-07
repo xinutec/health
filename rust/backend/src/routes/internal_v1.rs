@@ -11,8 +11,8 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use health_api::v1::{
-    CurrentPlace, Journeys, JourneysQuery, Place, Position, Recovery, RecoveryRange, Stat,
-    TOKEN_HEADER,
+    CurrentPlace, Doing, Journeys, JourneysQuery, Now, Place, Position, Recovery, RecoveryRange,
+    Stat, TOKEN_HEADER,
 };
 use serde_json::json;
 use sqlx::Row;
@@ -48,6 +48,12 @@ impl Endpoint for PositionRead {
 pub struct JourneysRead;
 impl Endpoint for JourneysRead {
     const NAME: &'static str = "journeys";
+}
+
+/// `GET /internal/v1/now`.
+pub struct NowRead;
+impl Endpoint for NowRead {
+    const NAME: &'static str = "now";
 }
 
 /// `GET /internal/v1/places`.
@@ -194,6 +200,68 @@ async fn journeys_run(st: &AppState, user: &str, q: &JourneysQuery) -> anyhow::R
         walking: s.walking,
         by_first_line: s.by_first_line,
     })
+}
+
+/// `GET /internal/v1/now` → what the owner is doing, as today's decoded day
+/// says, observed up to the newest fix the decode saw; `null` without one.
+pub async fn now(State(st): State<AppState>, Admitted(c, _): Admitted<NowRead>) -> Response {
+    match now_run(&st, &c.user).await {
+        Ok(n) => Json(n).into_response(),
+        Err(e) => oops(&e, "internal v1: now failed"),
+    }
+}
+
+async fn now_run(st: &AppState, user: &str) -> anyhow::Result<Option<Now>> {
+    let Some((newest, ..)) = newest_fix(st, user).await? else {
+        return Ok(None);
+    };
+    let newest = i64::from(newest);
+    let tz = crate::sync_state::home_tz(&st.pool, user).await?;
+    let today = crate::timezone::local_date_at(newest, Some(&tz))?;
+    let row: Option<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
+        "SELECT segments_json, decoded_at FROM decoded_days WHERE user_id = ? AND date = ?",
+    )
+    .bind(user)
+    .bind(&today)
+    .fetch_optional(&st.pool)
+    .await?;
+    let Some((segments, decoded_at)) = row else {
+        return Ok(None);
+    };
+    // The decode saw fixes up to when it ran, at most the newest there is.
+    let as_of = newest.min(decoded_at.timestamp());
+    let segments: serde_json::Value = serde_json::from_str(&segments)?;
+    let Some(seg) = lean::journeys_now(&segments, as_of)? else {
+        return Ok(None);
+    };
+    let place = match seg.place_id {
+        Some(id) => load_places(st, user)
+            .await?
+            .into_iter()
+            .find(|p| p.id == id)
+            .map(|p| {
+                lean::place_projection(
+                    p.display_name.as_deref(),
+                    p.amenity_label.as_deref(),
+                    p.amenity_kind.as_deref(),
+                )
+                .map(|proj| CurrentPlace {
+                    id,
+                    label: proj.label,
+                })
+            })
+            .transpose()?,
+        None => None,
+    };
+    // A mode this version does not name reads as `Other`, not an error.
+    let doing: Doing = serde_json::from_value(serde_json::Value::String(seg.mode))?;
+    Ok(Some(Now {
+        doing,
+        line: seg.line,
+        place,
+        since: seg.start,
+        until: seg.stop,
+    }))
 }
 
 /// `GET /internal/v1/places` → the owner's mined places, for a picker.

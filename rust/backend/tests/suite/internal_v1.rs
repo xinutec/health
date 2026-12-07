@@ -85,6 +85,15 @@ async fn a_caller_reads_only_what_it_is_given() {
             StatusCode::INTERNAL_SERVER_ERROR
         );
     }
+    // "now" is travel's, not coach's.
+    assert_eq!(
+        get(health_api::v1::NOW, Some("coach-token")).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        get(health_api::v1::NOW, Some("travel-token")).await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
     // travel is admitted to both of its own: it gets as far as the database.
     assert_eq!(
         get(health_api::v1::POSITION, Some("travel-token")).await,

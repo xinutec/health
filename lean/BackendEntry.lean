@@ -818,6 +818,31 @@ private def opJourneys (j : Json) : Json :=
           Json.mkObj [("line", Json.str b.line), ("door", spreadJson (some b.door))])) ]
   | _, _ => err "journeys: from, to required"
 
+-- What the owner is doing as of the newest fix (`Verified.Journeys.nowAt`):
+-- `segments` as `decoded_days` stores one day's.
+private def opJourneysNow (j : Json) : Json :=
+  match int? j "asOf" with
+  | some asOf =>
+    let segs : Array Verified.Journeys.Seg :=
+      match j.getObjVal? "segments" with
+      | .error _ => #[]
+      | .ok v => match v.getArr? with
+        | .error _ => #[]
+        | .ok arr => arr.filterMap fun e =>
+          match str? e "mode", int? e "startTs", int? e "endTs" with
+          | some m, some a, some b =>
+            some { mode := m, line := str? e "lineName", place := int? e "placeId", start := a, stop := b }
+          | _, _, _ => none
+    match Verified.Journeys.nowAt segs asOf with
+    | none => Json.mkObj [("value", Json.null)]
+    | some s => Json.mkObj [("value", Json.mkObj
+        [ ("mode", Json.str s.mode)
+        , ("line", match s.line with | none => Json.null | some l => Json.str l)
+        , ("placeId", match s.place with | none => Json.null | some p => Json.num p)
+        , ("start", Json.num s.start)
+        , ("stop", Json.num s.stop) ])]
+  | none => err "journeysNow: asOf required"
+
 -- How many days `/internal/v1/journeys` reads (`Verified.Journeys.windowDays`).
 private def opJourneysWindow (j : Json) : Json :=
   let asked := (int? j "days").bind fun d => if d < 0 then none else some d.toNat
@@ -1154,6 +1179,7 @@ private def ops : Std.HashMap String (Json → Json) := Std.HashMap.ofList [
   ("recoverySpan", opRecoverySpan),
   ("journeys", opJourneys),
   ("journeysWindow", opJourneysWindow),
+  ("journeysNow", opJourneysNow),
   ("internalMay", opInternalMay),
   ("validateReturnTo", opValidateReturnTo),
   ("encodePending", opEncodePending),

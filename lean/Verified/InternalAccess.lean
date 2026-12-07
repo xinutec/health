@@ -13,7 +13,7 @@ namespace Verified.InternalAccess
 /-- Whether `service` may read `endpoint`. Names as the backend sends them. -/
 def mayRead (service endpoint : String) : Bool :=
   match service with
-  | "travel" => endpoint == "position" || endpoint == "journeys"
+  | "travel" => endpoint == "position" || endpoint == "journeys" || endpoint == "now"
   | "coach" =>
     endpoint == "places" || endpoint == "placeNow"
       || endpoint == "recovery" || endpoint == "recoveryHistory"
@@ -21,6 +21,8 @@ def mayRead (service endpoint : String) : Bool :=
 
 #guard mayRead "travel" "position"
 #guard mayRead "travel" "journeys"
+#guard mayRead "travel" "now"
+#guard !mayRead "coach" "now"
 #guard !mayRead "travel" "recovery"
 #guard !mayRead "coach" "position"
 #guard !mayRead "coach" "journeys"

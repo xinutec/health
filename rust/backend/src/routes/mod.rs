@@ -126,6 +126,7 @@ pub fn router(state: AppState) -> Router {
             Router::new()
                 .route("/v1/position", get(internal_v1::position))
                 .route("/v1/journeys", get(internal_v1::journeys))
+                .route("/v1/now", get(internal_v1::now))
                 .route("/v1/places", get(internal_v1::places))
                 .route("/v1/place/current", get(internal_v1::place_now))
                 .route("/v1/recovery", get(internal_v1::recovery))

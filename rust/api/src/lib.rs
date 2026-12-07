@@ -88,6 +88,40 @@ pub mod v1 {
         pub to: String,
     }
 
+    /// `GET`: what the owner is doing now, as health's decoded day says it,
+    /// or `null`: [`Now`].
+    pub const NOW: &str = "/internal/v1/now";
+
+    /// How the owner is moving, as health's decoder names it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    pub enum Doing {
+        /// Staying, at a place or not.
+        Stationary,
+        Walking,
+        Train,
+        Driving,
+        /// A mode this version does not name.
+        #[serde(other)]
+        Other,
+    }
+
+    /// What the owner is doing, observed: health says nothing past `until`,
+    /// the newest fix its decode saw, though its stored day runs further.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub struct Now {
+        pub doing: Doing,
+        /// "Metropolitan Line", on a train whose line is known.
+        pub line: Option<String>,
+        /// The place, when staying at one health has mined.
+        pub place: Option<CurrentPlace>,
+        /// Unix seconds: since when.
+        pub since: i64,
+        /// Unix seconds: observed up to.
+        pub until: i64,
+    }
+
     /// The newest fix the owner's phone reported.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
