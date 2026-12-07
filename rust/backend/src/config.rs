@@ -26,6 +26,11 @@ pub struct Config {
     /// nothing. Rejecting before upstream protects Nextcloud's brute-force
     /// counters and this process's state maps.
     pub owntracks_tokens: Vec<String>,
+    /// The services that read `/internal/v1/*`, each with its own token
+    /// (`INTERNAL_TOKEN_TRAVEL`, `INTERNAL_TOKEN_COACH`) and each reading
+    /// `INTERNAL_USER`'s data. The token names the caller: a caller cannot ask
+    /// for another user. None set, none admitted.
+    pub callers: Vec<Caller>,
     /// travel, which is told each newest fix so it can say when to leave for a
     /// train. `TRAVEL_POSITION_URL` and `TRAVEL_POSITION_TOKEN`, both or none.
     pub travel_position: Option<TravelPosition>,
@@ -39,6 +44,42 @@ pub struct Config {
     /// the failure is silent: cookies verify, sessions work, and anyone can mint
     /// one.
     pub session_secret: Option<String>,
+}
+
+/// A service that may read `/internal/v1/*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Travel,
+    Coach,
+}
+
+/// One caller: who it is, the token it proves that with, whose data it reads.
+#[derive(Clone, Debug)]
+pub struct Caller {
+    pub service: Service,
+    pub token: String,
+    pub user: String,
+}
+
+/// The callers whose token is set. A token without `INTERNAL_USER` is refused:
+/// it would admit a caller with nobody's data to read, or, worse, a default's.
+pub fn callers(user: Option<String>, tokens: &[(Service, Option<String>)]) -> Result<Vec<Caller>> {
+    let set: Vec<(Service, String)> = tokens
+        .iter()
+        .filter_map(|(s, t)| t.clone().map(|t| (*s, t)))
+        .collect();
+    match (user, set.is_empty()) {
+        (_, true) => Ok(Vec::new()),
+        (None, false) => anyhow::bail!("INTERNAL_TOKEN_* is set but INTERNAL_USER is not"),
+        (Some(user), false) => Ok(set
+            .into_iter()
+            .map(|(service, token)| Caller {
+                service,
+                token,
+                user: user.clone(),
+            })
+            .collect()),
+    }
 }
 
 /// Where travel takes positions, and the token it checks.
@@ -172,6 +213,7 @@ impl Config {
             nextcloud_base_url: None,
             service_tokens: Vec::new(),
             owntracks_tokens: Vec::new(),
+            callers: Vec::new(),
             travel_position: None,
             public_base_url: "https://health.xinutec.org".to_string(),
             session_secret: None,
@@ -187,6 +229,13 @@ impl Config {
             nextcloud_base_url: optional("NC_BASE_URL"),
             service_tokens: token_list("SERVICE_TOKEN"),
             owntracks_tokens: token_list("OWNTRACKS_ALLOWED_TOKENS"),
+            callers: callers(
+                optional("INTERNAL_USER"),
+                &[
+                    (Service::Travel, optional("INTERNAL_TOKEN_TRAVEL")),
+                    (Service::Coach, optional("INTERNAL_TOKEN_COACH")),
+                ],
+            )?,
             travel_position: match (
                 optional("TRAVEL_POSITION_URL"),
                 optional("TRAVEL_POSITION_TOKEN"),

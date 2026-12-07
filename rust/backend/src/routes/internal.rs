@@ -133,6 +133,24 @@ async fn load_places(st: &AppState, user_id: &str) -> anyhow::Result<Vec<Place>>
     Ok(out)
 }
 
+/// The user's mined places as `pickCurrentPlace` reads them.
+pub(crate) async fn presence_places(
+    st: &AppState,
+    user: &str,
+) -> anyhow::Result<Vec<lean::PresencePlace>> {
+    Ok(load_places(st, user)
+        .await?
+        .into_iter()
+        .map(|p| lean::PresencePlace {
+            id: p.id,
+            display_name: p.display_name,
+            amenity_label: p.amenity_label,
+            lat: p.lat,
+            lon: p.lon,
+        })
+        .collect())
+}
+
 /// `GET /internal/places?user=` — the picker's list.
 pub async fn places(
     State(st): State<AppState>,
@@ -235,17 +253,7 @@ async fn place_current_run(st: &AppState, user: &str) -> anyhow::Result<Value> {
         return Ok(Value::Null);
     };
 
-    let places: Vec<lean::PresencePlace> = load_places(st, user)
-        .await?
-        .into_iter()
-        .map(|p| lean::PresencePlace {
-            id: p.id,
-            display_name: p.display_name,
-            amenity_label: p.amenity_label,
-            lat: p.lat,
-            lon: p.lon,
-        })
-        .collect();
+    let places = presence_places(st, user).await?;
 
     Ok(
         match lean::pick_current_place(last.lat, last.lon, &places)? {

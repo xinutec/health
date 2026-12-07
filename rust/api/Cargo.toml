@@ -1,0 +1,15 @@
+[package]
+name = "health-api"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+description = "The types health's internal API speaks, shared with the services that call it"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

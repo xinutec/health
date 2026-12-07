@@ -1,8 +1,9 @@
-# One crate: the backend. The Lean side is a process it spawns (`lean_worker`),
-# not a library it links — the solvers stay in Lean and Rust takes only what
-# proof would not help: the process, the lookups, the IO.
+# The backend, and `health-api`: the types its internal API speaks, which the
+# services that call it pin. The Lean side is a process the backend spawns
+# (`lean_worker`), not a library it links — the solvers stay in Lean and Rust
+# takes only what proof would not help: the process, the lookups, the IO.
 [workspace]
-members = ["backend"]
+members = ["api", "backend"]
 resolver = "2"
 
 # ⚠ THE EDITION LIVES HERE, not in the members: a copied manifest then carries

@@ -8,6 +8,8 @@ import Verified.Connection
 import Verified.LogLine
 import Verified.PhoneTrackPrefs
 import Verified.Login
+import Verified.Journeys
+import Verified.InternalAccess
 import Verified.Recovery
 import Verified.Owntracks
 import Verified.Geo.Landmarks
@@ -781,6 +783,52 @@ private def opRecoveryAsOf (j : Json) : Json :=
       , ("restingHr", statJson (statOf "rhr")) ]
   | none => err "recoveryAsOf: day required"
 
+-- Journeys from one place to another, summarised (`Verified.Journeys`):
+-- `days` is each decoded day's segments as `decoded_days` stores them. Spreads
+-- cross as bit patterns, as every float here does.
+private def opJourneys (j : Json) : Json :=
+  match int? j "from", int? j "to" with
+  | some f, some t =>
+    let segOf (e : Json) : Option Verified.Journeys.Seg :=
+      match str? e "mode", int? e "startTs", int? e "endTs" with
+      | some m, some a, some b =>
+        some { mode := m, line := str? e "lineName", place := int? e "placeId", start := a, stop := b }
+      | _, _, _ => none
+    let days : Array (Array Verified.Journeys.Seg) :=
+      match j.getObjVal? "days" with
+      | .error _ => #[]
+      | .ok v => match v.getArr? with
+        | .error _ => #[]
+        | .ok arr => arr.map fun d => match d.getArr? with
+          | .error _ => #[]
+          | .ok segs => segs.filterMap segOf
+    let trips := days.foldl (fun acc d => acc ++ Verified.Journeys.tripsOfDay d f t) #[]
+    let s := Verified.Journeys.summarise trips
+    let bits (x : Float) : Json := Json.str (toString x.toBits)
+    let spreadJson : Option Verified.Journeys.Spread → Json
+      | none => Json.null
+      | some sp => Json.mkObj
+          [ ("n", Json.num sp.n), ("medianBits", bits sp.median)
+          , ("p80Bits", bits sp.p80), ("p90Bits", bits sp.p90) ]
+    Json.mkObj
+      [ ("n", Json.num s.n)
+      , ("access", spreadJson s.access)
+      , ("walking", spreadJson s.walking)
+      , ("byFirstLine", Json.arr (s.byFirstLine.map fun b =>
+          Json.mkObj [("line", Json.str b.line), ("door", spreadJson (some b.door))])) ]
+  | _, _ => err "journeys: from, to required"
+
+-- How many days `/internal/v1/journeys` reads (`Verified.Journeys.windowDays`).
+private def opJourneysWindow (j : Json) : Json :=
+  let asked := (int? j "days").bind fun d => if d < 0 then none else some d.toNat
+  Json.mkObj [("value", Json.num (Verified.Journeys.windowDays asked))]
+
+-- Whether a caller may read an internal endpoint (`Verified.InternalAccess`).
+private def opInternalMay (j : Json) : Json :=
+  match str? j "service", str? j "endpoint" with
+  | some s, some e => Json.mkObj [("value", Json.bool (Verified.InternalAccess.mayRead s e))]
+  | _, _ => err "internalMay: service, endpoint required"
+
 -- A refusal, not a truncation: a decade-wide request answered with 400 days
 -- would look complete.
 private def opRecoverySpan (j : Json) : Json :=
@@ -1104,6 +1152,9 @@ private def ops : Std.HashMap String (Json → Json) := Std.HashMap.ofList [
   ("pickCurrentPlace", opPickCurrentPlace),
   ("recoveryAsOf", opRecoveryAsOf),
   ("recoverySpan", opRecoverySpan),
+  ("journeys", opJourneys),
+  ("journeysWindow", opJourneysWindow),
+  ("internalMay", opInternalMay),
   ("validateReturnTo", opValidateReturnTo),
   ("encodePending", opEncodePending),
   ("decodePending", opDecodePending),

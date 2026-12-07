@@ -14,6 +14,7 @@ use crate::error::AppResult;
 use crate::state::AppState;
 
 pub mod internal;
+pub mod internal_v1;
 pub mod locations;
 pub mod logging;
 pub mod me;
@@ -108,6 +109,10 @@ pub fn router(state: AppState) -> Router {
         .nest(
             "/internal",
             Router::new()
+                // Versioned, a token per caller (`internal_v1`); the routes
+                // below are coach's until it moves here.
+                .route("/v1/position", get(internal_v1::position))
+                .route("/v1/journeys", get(internal_v1::journeys))
                 .route("/places", get(internal::places))
                 .route("/place/current", get(internal::place_current))
                 .route("/recovery", get(internal::recovery))

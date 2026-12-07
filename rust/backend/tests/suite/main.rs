@@ -53,6 +53,8 @@ mod google_rollup;
 mod google_source;
 mod google_weight;
 mod ground_truth_corpus;
+mod internal_v1;
+mod journeys_wire;
 mod js_number_wire;
 mod landmark_shaping;
 mod lean_ffi;

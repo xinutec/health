@@ -1122,6 +1122,86 @@ pub fn pick_current_place(
     })
 }
 
+/// `Verified.Journeys.windowDays` — how many days `/internal/v1/journeys` reads.
+pub fn journeys_window(asked: Option<u32>) -> Result<u32> {
+    #[derive(Deserialize)]
+    struct Wire {
+        value: u32,
+    }
+    let w: Wire = call_json(&serde_json::json!({ "op": "journeysWindow", "days": asked }))?;
+    Ok(w.value)
+}
+
+/// `Verified.InternalAccess.mayRead` — may `service` read `endpoint`?
+pub fn internal_may(service: &str, endpoint: &str) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Wire {
+        value: bool,
+    }
+    let w: Wire = call_json(&serde_json::json!({
+        "op": "internalMay", "service": service, "endpoint": endpoint,
+    }))?;
+    Ok(w.value)
+}
+
+/// What `Verified.Journeys.summarise` found.
+pub struct JourneysSummary {
+    pub n: u32,
+    pub access: Option<health_api::v1::Spread>,
+    pub walking: Option<health_api::v1::Spread>,
+    pub by_first_line: Vec<health_api::v1::ByLine>,
+}
+
+/// `Verified.Journeys.summarise` over every journey from place `from` to place
+/// `to` in `days`, each a day's `decoded_days.segments_json` as stored.
+pub fn journeys(from: i64, to: i64, days: &[serde_json::Value]) -> Result<JourneysSummary> {
+    #[derive(Deserialize)]
+    struct WireSpread {
+        n: u32,
+        #[serde(rename = "medianBits")]
+        median: Bits,
+        #[serde(rename = "p80Bits")]
+        p80: Bits,
+        #[serde(rename = "p90Bits")]
+        p90: Bits,
+    }
+    #[derive(Deserialize)]
+    struct WireLine {
+        line: String,
+        door: WireSpread,
+    }
+    #[derive(Deserialize)]
+    struct Wire {
+        n: u32,
+        access: Option<WireSpread>,
+        walking: Option<WireSpread>,
+        #[serde(rename = "byFirstLine")]
+        by_first_line: Vec<WireLine>,
+    }
+    let w: Wire = call_json(&serde_json::json!({
+        "op": "journeys", "from": from, "to": to, "days": days,
+    }))?;
+    let spread = |s: WireSpread| health_api::v1::Spread {
+        n: s.n,
+        median_min: s.median.0,
+        p80_min: s.p80.0,
+        p90_min: s.p90.0,
+    };
+    Ok(JourneysSummary {
+        n: w.n,
+        access: w.access.map(spread),
+        walking: w.walking.map(spread),
+        by_first_line: w
+            .by_first_line
+            .into_iter()
+            .map(|l| health_api::v1::ByLine {
+                line: l.line,
+                door_to_door: spread(l.door),
+            })
+            .collect(),
+    })
+}
+
 /// One retained GPS fix, as the owntracks decision reads it.
 pub struct OwntracksFix {
     pub ts: i64,
