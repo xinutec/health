@@ -65,6 +65,7 @@ pub fn router(state: AppState) -> Router {
         .route("/client-log", axum::routing::post(logging::client_log))
         // The owner's open app asks Overpass for the mirror (`map_relay`). The
         // answer route alone takes a body past axum's default 2 MB.
+        .route("/map-relay/progress", get(map_relay::progress))
         .route("/map-relay/lease", axum::routing::post(map_relay::lease))
         .route(
             "/map-relay/{id}/answer",

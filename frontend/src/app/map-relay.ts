@@ -1,4 +1,4 @@
-import { DOCUMENT, Injectable, inject } from "@angular/core";
+import { DOCUMENT, Injectable, inject, signal } from "@angular/core";
 
 /**
  * The owner's open app fills the map mirror: it leases one queued map question
@@ -23,6 +23,47 @@ export interface RelayLease {
 	query: string;
 	urls: string[];
 	expiresInS: number;
+}
+
+/** What is left of the map queue (`osm_relay::Progress`). */
+export interface RelayProgress {
+	due: number;
+	resting: number;
+}
+
+/** What this device's relay is doing, for the line under the map. */
+export type RelayState =
+	| { kind: "off" }
+	| { kind: "fetching" }
+	| { kind: "notWifi" }
+	| { kind: "idle" }
+	| { kind: "retrying"; at: number };
+
+/** The line under the map: what is left, what this device did, what it does now. */
+export function relayLine(
+	progress: RelayProgress | null,
+	fetched: number,
+	state: RelayState,
+	clock: (ms: number) => string,
+): string | null {
+	if (progress === null || state.kind === "off") return null;
+	const left = progress.due + progress.resting;
+	const parts = [`Map data: ${left.toLocaleString("en-GB")} area${left === 1 ? "" : "s"} left`, `${fetched} fetched here`];
+	switch (state.kind) {
+		case "fetching":
+			parts.push("fetching");
+			break;
+		case "notWifi":
+			parts.push("paused off Wi-Fi");
+			break;
+		case "idle":
+			parts.push(left === 0 ? "done" : "nothing due yet");
+			break;
+		case "retrying":
+			parts.push(`Overpass busy, next try ${clock(state.at)}`);
+			break;
+	}
+	return parts.join(" · ");
 }
 
 /** The wait after the first failure, ms; each later one doubles, to the cap. */
@@ -58,6 +99,11 @@ export class MapRelay {
 	private readonly doc = inject(DOCUMENT);
 	private running = false;
 	private failures = 0;
+	/** What is left of the queue, refreshed each round; null until first read. */
+	readonly progress = signal<RelayProgress | null>(null);
+	/** Answers this page has handed back since it opened. */
+	readonly fetched = signal(0);
+	readonly state = signal<RelayState>({ kind: "off" });
 
 	/** Start the loop; idempotent. Call only for the owner's own session. */
 	start(): void {
@@ -77,20 +123,31 @@ export class MapRelay {
 		return new Promise((resolve) => setTimeout(resolve, ms));
 	}
 
+	private async readProgress(): Promise<void> {
+		const res = await fetch("/api/map-relay/progress");
+		// eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- the server's `Progress`, declared above
+		if (res.ok) this.progress.set((await res.json()) as RelayProgress);
+	}
+
 	private async loop(): Promise<void> {
 		for (;;) {
 			let wait: number;
 			try {
+				await this.readProgress();
 				if (!this.eligible()) {
+					this.state.set({ kind: "notWifi" });
 					await this.sleep(60_000);
 					continue;
 				}
+				this.state.set({ kind: "fetching" });
 				wait = await this.once();
 			} catch {
 				// A request to our own server failed: the next look is later.
 				this.failures += 1;
 				wait = backoffMs(this.failures);
 			}
+			if (wait === IDLE_MS) this.state.set({ kind: "idle" });
+			else if (wait > BETWEEN_MS) this.state.set({ kind: "retrying", at: Date.now() + wait });
 			await this.sleep(wait);
 		}
 	}
@@ -128,6 +185,7 @@ export class MapRelay {
 				body: packed,
 			});
 			if (!sent.ok && sent.status !== 410) throw new Error(`answer: HTTP ${sent.status}`);
+			if (sent.ok) this.fetched.update((n) => n + 1);
 			this.failures = 0;
 			return BETWEEN_MS;
 		}

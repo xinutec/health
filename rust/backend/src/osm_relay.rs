@@ -46,6 +46,28 @@ pub struct Lease {
     pub expires_in_s: i64,
 }
 
+/// What is left of the map queue, for the page that fetches it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    /// Map questions due now.
+    pub due: i64,
+    /// Map questions resting after a failed attempt, due again later.
+    pub resting: i64,
+}
+
+/// The map queue's size: the `osm_` kinds, not the geocodes.
+pub async fn progress(pool: &MySqlPool) -> Result<Progress> {
+    let mut p = Progress { due: 0, resting: 0 };
+    for c in fetch_queue::census(pool).await? {
+        if osm_mirror::bucket_of(&c.kind).is_some() {
+            p.due += c.due;
+            p.resting += c.resting;
+        }
+    }
+    Ok(p)
+}
+
 /// Lease the next due map question, or `None` when nothing is due. A key the
 /// mirror already covers is cleared on the way, as the drain clears it.
 pub async fn lease(

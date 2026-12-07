@@ -28,4 +28,7 @@
 			Show GPS fixes
 		</mat-checkbox>
 	</div>
+	@if (relayLine(); as line) {
+		<p class="relay">{{ line }}</p>
+	}
 </mat-card>

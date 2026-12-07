@@ -19,6 +19,7 @@ import { modeStyle } from "../../modes";
 import { displayTzAt, type EpisodeGeometry, type LatestFix, type VelocityData } from "../../services/health.service";
 import { INFERRED_NOTE, sourceLabel } from "./map.labels";
 import { lineRuns } from "./map.lines";
+import { MapRelay, relayLine } from "../../map-relay";
 
 /** Longest gap (m) between two episodes' drawn ends that still joins the next
  *  episode's own polyline. Sized to cosmetic stitching: a station platform →
@@ -99,6 +100,15 @@ export class MapComponent implements OnDestroy {
 	 *  polling, else the last fix of the displayed day. Rendered in the
 	 *  covering segment's displayTz ("as experienced", like the timeline),
 	 *  not the browser tz — the two must not disagree on travel days. */
+	private readonly relay = inject(MapRelay);
+	/** How much map data is left to fetch and what this device is doing about
+	 *  it (`MapRelay`); null where this page does not fetch. */
+	readonly relayLine = computed(() =>
+		relayLine(this.relay.progress(), this.relay.fetched(), this.relay.state(), (ms) =>
+			new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }),
+		),
+	);
+
 	readonly lastSeen = computed(() => {
 		const ts = this.liveFix()?.ts ?? this.data()?.points?.at(-1)?.ts;
 		if (ts === undefined) return "";

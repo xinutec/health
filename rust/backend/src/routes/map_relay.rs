@@ -1,7 +1,8 @@
 //! `/api/map-relay`: the owner's open app asks Overpass for one queued map
 //! question and hands the answer back (`crate::osm_relay`).
 //!
-//! Three POSTs: `lease` hands out a question (204 when none is due);
+//! `GET progress` says how much of the map queue is left. Three POSTs: `lease`
+//! hands out a question (204 when none is due);
 //! `{id}/answer` takes the gzipped answer and `{id}/failed` a `{"why": …}`, each
 //! refused with 410 once the lease is gone, answered or expired.
 //!
@@ -33,6 +34,14 @@ fn taken(t: osm_relay::Taken) -> Response {
         osm_relay::Taken::Stored => StatusCode::NO_CONTENT.into_response(),
         osm_relay::Taken::NoLease => StatusCode::GONE.into_response(),
     }
+}
+
+pub async fn progress(
+    State(st): State<AppState>,
+    Extension(session): Extension<UserSession>,
+) -> AppResult<Json<osm_relay::Progress>> {
+    owner_only(&session)?;
+    Ok(Json(osm_relay::progress(&st.pool).await?))
 }
 
 pub async fn lease(
