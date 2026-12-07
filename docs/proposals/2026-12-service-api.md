@@ -43,7 +43,11 @@ beside `v1` until both callers have moved.
 ### 3. travel pulls the position; health pushes nothing
 
 `GET /internal/v1/position` → the newest fix (lat, lon, accuracy, taken at),
-or null. travel's loop already runs once a minute and reads the position at
+or null. Health does not keep fixes today: the proxy forwards each to
+PhoneTrack and stores only its decision (`owntracks_decisions`, no position).
+So the proxy also writes the newest fix per device to a one-row-per-device
+table, newest wins, the way travel's `last_position` does now; the read
+answers with the owner's phone. travel's loop already runs once a minute and reads the position at
 the tick, so a pull is as fresh as the push was, and:
 
 - `tell_travel`, `TRAVEL_POSITION_URL/TOKEN` and travel's
@@ -73,6 +77,11 @@ The caller sends coordinates, not health's place ids: travel keeps its own
 home and work (the owner sets them there; an office move counts the day it is
 set), and health matches each to its own place within that place's radius.
 No match → `n = 0`, not an error.
+
+A journey that stops somewhere health did not name (a detour, up to five
+hours in the owner's history) is not a commute: only journeys whose
+segments between the two places are rides, walks and station waits count,
+and the door-to-door figures come from those alone.
 
 The decisions are Lean's (`docs/design/lean-and-rust.md`): matching a point to
 a place, picking a day's journeys out of its segments, and the quantiles (one
