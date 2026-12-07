@@ -383,7 +383,15 @@ pub async fn precover(
 /// fixes, then the Overpass half, then Nominatim. A failed tick is logged and
 /// the next runs (the queue holds the work). Quiet when idle, so a failure line
 /// is not skimmed past.
-pub async fn watch(pool: &MySqlPool, client: &reqwest::Client, interval: Duration) -> Result<()> {
+/// `overpass`: whether this process fetches from Overpass. Off, the queue still
+/// fills (`precover`, a fold's declines) and another host drains it
+/// (`backend fetch-osm`): an address Overpass refuses must stop asking.
+pub async fn watch(
+    pool: &MySqlPool,
+    client: &reqwest::Client,
+    interval: Duration,
+    overpass: bool,
+) -> Result<()> {
     let venue_tags = lean::venue_tags()?;
     let mut since_s = chrono::Utc::now().timestamp() - PRECOVER_LOOKBACK_S;
     let mut ticker = tokio::time::interval(interval);
@@ -391,9 +399,14 @@ pub async fn watch(pool: &MySqlPool, client: &reqwest::Client, interval: Duratio
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("installing the SIGTERM handler")?;
     tracing::info!(
-        "fetch-queue watch: every {}s, {}m around new fixes",
+        "fetch-queue watch: every {}s, {}m around new fixes{}",
         interval.as_secs(),
-        PRECOVER_RADIUS_M
+        PRECOVER_RADIUS_M,
+        if overpass {
+            ""
+        } else {
+            "; Overpass fetched elsewhere"
+        }
     );
     loop {
         tokio::select! {
@@ -412,7 +425,12 @@ pub async fn watch(pool: &MySqlPool, client: &reqwest::Client, interval: Duratio
             }
             Err(e) => tracing::error!(error = %format!("{e:#}"), "precover failed"),
         }
-        match drain_osm(pool, client, &venue_tags, OSM_KEYS_PER_TICK, None, false).await {
+        let osm = if overpass {
+            drain_osm(pool, client, &venue_tags, OSM_KEYS_PER_TICK, None, false).await
+        } else {
+            Ok(OsmDrain::default())
+        };
+        match osm {
             Ok(d) if d.is_quiet() => {}
             Ok(d) => tracing::info!(
                 "osm: fetched {} box(es), {} row(s) · {} already covered · {} failed · {} refused",

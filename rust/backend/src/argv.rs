@@ -191,6 +191,10 @@ pub enum Command {
         /// seconds between looks at the queue
         #[arg(long, default_value_t = 15)]
         interval_s: u64,
+        /// queue map questions and fetch geocodes, but fetch nothing from
+        /// Overpass: the queue is drained elsewhere (`fetch-osm`)
+        #[arg(long)]
+        no_overpass: bool,
     },
     /// decode stale days continuously: what the reads queued, then the newest stale day held
     WatchDecodeQueue {

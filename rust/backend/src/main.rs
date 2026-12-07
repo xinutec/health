@@ -138,7 +138,10 @@ async fn main() -> Result<()> {
         } => fetch_osm(dry_run, limit, kind.as_deref()).await,
         // Both halves, continuously, beside the serving pod: what a fold
         // declined, and the ground around fixes as they arrive.
-        C::WatchFetchQueue { interval_s } => watch_fetch_queue(interval_s).await,
+        C::WatchFetchQueue {
+            interval_s,
+            no_overpass,
+        } => watch_fetch_queue(interval_s, no_overpass).await,
         // The decodes, continuously, beside the serving pod: what a read
         // found stale, then the newest stale day held; one process per day.
         C::WatchDecodeQueue {

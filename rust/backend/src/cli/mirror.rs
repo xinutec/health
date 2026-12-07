@@ -424,7 +424,7 @@ pub(crate) async fn fetch_osm(dry_run: bool, limit: i64, only: Option<&str>) -> 
 ///
 /// ⚠ No `migrate()` here: `backend serve` migrates, starting in the same pod at
 /// the same moment.
-pub(crate) async fn watch_fetch_queue(interval_s: u64) -> Result<()> {
+pub(crate) async fn watch_fetch_queue(interval_s: u64, no_overpass: bool) -> Result<()> {
     init_tracing();
     let cfg = backend::config::Config::from_env().context("reading configuration")?;
     let pool = db::connect(&cfg.db.url())
@@ -437,9 +437,13 @@ pub(crate) async fn watch_fetch_queue(interval_s: u64) -> Result<()> {
         ))
         .build()
         .context("building the HTTP client")?;
-    let out =
-        backend::fetch_drain::watch(&pool, &client, std::time::Duration::from_secs(interval_s))
-            .await;
+    let out = backend::fetch_drain::watch(
+        &pool,
+        &client,
+        std::time::Duration::from_secs(interval_s),
+        !no_overpass,
+    )
+    .await;
     pool.close().await;
     out
 }
