@@ -65,6 +65,10 @@ fn every_production_argv_parses_as_it_did() {
         })
     ));
     assert!(matches!(
+        parse(&["refresh-superseded", "--bucket", "highway", "--dry-run"]),
+        Ok(Command::RefreshSuperseded { dry_run: true, .. })
+    ));
+    assert!(matches!(
         parse(&["relay-fetch"]),
         Ok(Command::RelayFetch { limit: 20 })
     ));

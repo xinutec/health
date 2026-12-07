@@ -324,11 +324,39 @@ mod venue_vocab {
         assert_ne!(venue_vocab(&tags(&[])), base);
     }
 
-    /// Only the landmark bucket's boxes carry a vocabulary.
+    /// Landmark boxes carry the venue vocabulary and road boxes the road
+    /// filter's version; no other bucket's do.
     #[test]
-    fn only_landmark_boxes_are_keyed_by_it() {
+    fn landmark_and_road_boxes_are_keyed() {
+        use backend::osm_mirror::{ROAD_BUCKET, ROAD_VOCAB, superseded_box_is_held};
         assert_eq!(vocab_for(VOCAB_BUCKET, "abc"), Some("abc"));
-        assert_eq!(vocab_for("highway", "abc"), None);
+        assert_eq!(vocab_for(ROAD_BUCKET, "abc"), Some(ROAD_VOCAB));
         assert_eq!(vocab_for("building", "abc"), None);
+        // An older road box is read while it is refreshed; an older landmark
+        // box is not read at all.
+        assert!(superseded_box_is_held(ROAD_BUCKET));
+        assert!(!superseded_box_is_held(VOCAB_BUCKET));
+    }
+
+    /// The road filter and its version move together: a change to what a road
+    /// fetch asks for must bump `ROAD_VOCAB`, or the boxes filed under the old
+    /// filter keep counting as fresh and are never refreshed.
+    #[test]
+    fn the_road_filter_is_its_version() {
+        use backend::osm_mirror::{Bbox, ROAD_VOCAB, overpass_query};
+        let b = Bbox {
+            min_lat: 1.0,
+            max_lat: 2.0,
+            min_lon: 3.0,
+            max_lon: 4.0,
+        };
+        let q = overpass_query("highway", &b, &[]).expect("a road query");
+        assert_eq!(
+            (ROAD_VOCAB, q.as_str()),
+            (
+                "roads-2",
+                "[out:json][timeout:25];\n(\n  way[\"highway\"~\"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|residential|living_street|service|unclassified|footway|cycleway|path|pedestrian|steps|bridleway|track)$\"](1,3,2,4);\n);\nout tags geom;"
+            )
+        );
     }
 }

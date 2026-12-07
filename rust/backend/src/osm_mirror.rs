@@ -90,7 +90,7 @@ fn filters_for(feature_type: &str) -> Option<&'static [&'static str]> {
             r#"way["railway"~"^(rail|subway|light_rail|tram|narrow_gauge)$"]"#,
         ],
         "highway" => &[
-            r#"way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|service|unclassified|footway|cycleway|path|pedestrian|track)$"]"#,
+            r#"way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|residential|living_street|service|unclassified|footway|cycleway|path|pedestrian|steps|bridleway|track)$"]"#,
         ],
         "aeroway" => &[r#"node["aeroway"]"#, r#"way["aeroway"]"#],
         "waterway" => &[r#"way["waterway"]"#],
@@ -486,12 +486,73 @@ pub fn venue_vocab(venue_tags: &[(String, Vec<String>)]) -> String {
 /// vocabulary for [`VOCAB_BUCKET`], none for every other bucket.
 #[must_use]
 pub fn vocab_for<'a>(bucket: &str, venue_vocab: &'a str) -> Option<&'a str> {
-    (bucket == VOCAB_BUCKET).then_some(venue_vocab)
+    match bucket {
+        VOCAB_BUCKET => Some(venue_vocab),
+        ROAD_BUCKET => Some(ROAD_VOCAB),
+        _ => None,
+    }
 }
 
-/// Every fresh coverage box for one bucket, so a drain asks the serving path's
-/// gate; with `vocab`, only boxes under it count. DECIMAL(9,6) columns are cast
-/// to CHAR and parsed (sqlx will not decode them as `f64`).
+/// The road bucket, whose boxes carry the road filter's version ([`ROAD_VOCAB`]).
+pub const ROAD_BUCKET: &str = "highway";
+
+/// The road filter's version, bumped with [`filters_for`]`("highway")`. 2: the
+/// link roads, living streets, steps and bridleways (none were fetched before:
+/// a drive through an interchange had no ramp to follow).
+pub const ROAD_VOCAB: &str = "roads-2";
+
+/// Whether a box filed under an older vocabulary is read while its refresh is
+/// due, rather than declined. A road box holds every road its filter asked for,
+/// so reading it loses nothing a new one would not add; a landmark box under an
+/// older venue vocabulary lacks whole kinds of place, and "none here" read from
+/// it would be a claim.
+#[must_use]
+pub fn superseded_box_is_held(bucket: &str) -> bool {
+    bucket == ROAD_BUCKET
+}
+
+/// The boxes of `bucket` filed under another vocabulary than `vocab`, as the
+/// questions that refresh each one: its centre, and the radius that asks for a
+/// box of the same size again ([`half_width_for`]). Queued as refreshes, they
+/// wait behind every question a day needs (`fetch_queue::record_refresh`).
+pub async fn superseded_questions(
+    pool: &MySqlPool,
+    bucket: &str,
+    vocab: &str,
+) -> Result<Vec<(f64, f64, f64)>> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        "SELECT CAST(min_lat AS CHAR) AS min_lat, CAST(max_lat AS CHAR) AS max_lat, \
+            CAST(min_lon AS CHAR) AS min_lon, CAST(max_lon AS CHAR) AS max_lon \
+         FROM osm_coverage WHERE feature_type = ? AND (vocab IS NULL OR vocab <> ?)",
+    )
+    .bind(bucket)
+    .bind(vocab)
+    .fetch_all(pool)
+    .await
+    .with_context(|| format!("reading superseded osm_coverage for {bucket}"))?;
+    rows.iter()
+        .map(|r| {
+            let f = |name: &str| -> Result<f64> {
+                Ok(r.try_get::<String, _>(name)?.trim().parse::<f64>()?)
+            };
+            let (la0, la1, lo0, lo1) = (f("min_lat")?, f("max_lat")?, f("min_lon")?, f("max_lon")?);
+            let lat = f64::midpoint(la0, la1);
+            let lon = f64::midpoint(lo0, lo1);
+            // The box's half-width as fetched, less the margin `half_width_for`
+            // adds back; a metre under, so the refetch is never the larger.
+            let half_m = ((la1 - la0) / 2.0 * METERS_PER_DEG_LAT)
+                .min((lo1 - lo0) / 2.0 * meters_per_deg_lon(lat));
+            Ok((lat, lon, (half_m / 1.10 - 1.0).max(1.0)))
+        })
+        .collect()
+}
+
+/// Every coverage box for one bucket, so a drain asks the serving path's gate.
+/// With `vocab`, a box filed under another counts as expired where
+/// [`superseded_box_is_held`] (read, and its refresh due) and not at all
+/// elsewhere. DECIMAL(9,6) columns are cast to CHAR and parsed (sqlx will not
+/// decode them as `f64`).
 pub async fn coverage_rows(
     pool: &MySqlPool,
     feature_type: &str,
@@ -501,12 +562,13 @@ pub async fn coverage_rows(
     let rows = sqlx::query(
         "SELECT CAST(min_lat AS CHAR) AS min_lat, CAST(max_lat AS CHAR) AS max_lat, \
             CAST(min_lon AS CHAR) AS min_lon, CAST(max_lon AS CHAR) AS max_lon, \
-            CAST(UNIX_TIMESTAMP(fetched_at) AS SIGNED) AS fetched_s \
-         FROM osm_coverage WHERE feature_type = ? AND (? IS NULL OR vocab = ?)",
+            CAST(UNIX_TIMESTAMP(fetched_at) AS SIGNED) AS fetched_s, vocab \
+         FROM osm_coverage WHERE feature_type = ? AND (? IS NULL OR vocab = ? OR ?)",
     )
     .bind(feature_type)
     .bind(vocab)
     .bind(vocab)
+    .bind(superseded_box_is_held(feature_type))
     .fetch_all(pool)
     .await
     .with_context(|| format!("reading osm_coverage for {feature_type}"))?;
@@ -526,7 +588,19 @@ pub async fn coverage_rows(
                 max_lon: f("max_lon")?,
                 // A row with no fetch time is fresh, not stale — see
                 // `decideCoverage`. Mapping it to 0 re-fetches the whole mirror.
-                fetched_at: r.try_get::<Option<i64>, _>("fetched_s")?.map(|s| s * 1000),
+                // A superseded box (kept only where it is held) is as old as
+                // can be: read, and refreshed.
+                fetched_at: if vocab.is_some_and(|v| {
+                    r.try_get::<Option<String>, _>("vocab")
+                        .ok()
+                        .flatten()
+                        .as_deref()
+                        != Some(v)
+                }) {
+                    Some(0)
+                } else {
+                    r.try_get::<Option<i64>, _>("fetched_s")?.map(|s| s * 1000)
+                },
             })
         })
         .collect()

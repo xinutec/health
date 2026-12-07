@@ -139,6 +139,7 @@ async fn main() -> Result<()> {
         // Both halves, continuously, beside the serving pod: what a fold
         // declined, and the ground around fixes as they arrive.
         C::RelayFetch { limit } => relay_fetch(limit).await,
+        C::RefreshSuperseded { bucket, dry_run } => refresh_superseded(&bucket, dry_run).await,
         C::WatchFetchQueue {
             interval_s,
             no_overpass,

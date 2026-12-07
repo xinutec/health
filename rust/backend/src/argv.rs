@@ -186,6 +186,15 @@ pub enum Command {
         #[arg(long)]
         kind: Option<String>,
     },
+    /// queue a refresh of every box of a bucket filed under an older vocabulary
+    /// (a changed road filter), behind every question a day needs
+    RefreshSuperseded {
+        /// the bucket (`highway`)
+        #[arg(long)]
+        bucket: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// answer queued map questions from this host by the device relay's path
     /// (lease, ask Overpass, post the answer, read it in), as the app does
     RelayFetch {

@@ -58,6 +58,11 @@ const DRIVABLE_ROAD_SUBTYPES: &[&str] = &[
     "primary",
     "secondary",
     "tertiary",
+    "motorway_link",
+    "trunk_link",
+    "primary_link",
+    "secondary_link",
+    "tertiary_link",
     "residential",
     "service",
     "unclassified",
@@ -454,12 +459,14 @@ impl MirrorSource {
         if !self.coverage.contains_key(bucket) {
             // The landmark bucket's boxes are read under the current venue
             // vocabulary (`osm_mirror::venue_vocab`): a box fetched before a tag
-            // joined `VENUE_TAGS` is not coverage for it.
-            let vocab = if bucket == crate::osm_mirror::VOCAB_BUCKET {
-                Some(crate::osm_mirror::venue_vocab(&crate::lean::venue_tags()?))
+            // joined `VENUE_TAGS` is not coverage for it. A road box under an
+            // older road filter is read as expired (`superseded_box_is_held`).
+            let venue = if bucket == crate::osm_mirror::VOCAB_BUCKET {
+                crate::osm_mirror::venue_vocab(&crate::lean::venue_tags()?)
             } else {
-                None
+                String::new()
             };
+            let vocab = crate::osm_mirror::vocab_for(bucket, &venue).map(str::to_string);
             let pool = self.pool.clone();
             let b = bucket.to_string();
             let out = self

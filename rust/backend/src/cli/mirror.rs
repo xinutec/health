@@ -419,6 +419,34 @@ pub(crate) async fn fetch_osm(dry_run: bool, limit: i64, only: Option<&str>) -> 
     Ok(())
 }
 
+/// `backend refresh-superseded --bucket B`: queue a refresh of every box of `B`
+/// filed under an older vocabulary than the current one.
+pub(crate) async fn refresh_superseded(bucket: &str, dry_run: bool) -> Result<()> {
+    let cfg = backend::config::Config::from_env().context("reading configuration")?;
+    let pool = db::connect(&cfg.db.url())
+        .await
+        .context("connecting to the database")?;
+    let venue = backend::osm_mirror::venue_vocab(&backend::lean::venue_tags()?);
+    let Some(vocab) = backend::osm_mirror::vocab_for(bucket, &venue) else {
+        anyhow::bail!("the {bucket} bucket's boxes carry no vocabulary");
+    };
+    let questions = backend::osm_mirror::superseded_questions(&pool, bucket, vocab).await?;
+    println!(
+        "{} {bucket} box(es) filed under another vocabulary than {vocab}",
+        questions.len()
+    );
+    if !dry_run {
+        let kind = backend::osm_mirror::queue_kind(bucket);
+        for (lat, lon, radius_m) in &questions {
+            let key = backend::osm_mirror::queue_key(*lat, *lon, *radius_m);
+            backend::fetch_queue::record_refresh(&pool, &kind, &key).await;
+        }
+        println!("queued as refreshes");
+    }
+    pool.close().await;
+    Ok(())
+}
+
 /// `backend relay-fetch`: the device relay (`backend::osm_relay`) driven from
 /// this host: lease a question, ask Overpass as a device would, post the
 /// gzipped answer, read it in. Stops at `limit` questions, when none is due, or
