@@ -138,6 +138,7 @@ async fn main() -> Result<()> {
         } => fetch_osm(dry_run, limit, kind.as_deref()).await,
         // Both halves, continuously, beside the serving pod: what a fold
         // declined, and the ground around fixes as they arrive.
+        C::RelayFetch { limit } => relay_fetch(limit).await,
         C::WatchFetchQueue {
             interval_s,
             no_overpass,

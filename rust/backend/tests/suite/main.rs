@@ -68,6 +68,7 @@ mod mirror_source;
 mod nominatim;
 mod osm_coverage;
 mod osm_mirror;
+mod osm_relay;
 mod osm_trace;
 mod overpass;
 mod overpass_extract;

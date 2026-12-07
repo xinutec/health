@@ -189,6 +189,16 @@ pub async fn claim<'a>(pool: &'a MySqlPool, kind: &'a str, key: &'a str) -> Resu
     Ok(Attempt { pool, kind, key })
 }
 
+impl<'a> Attempt<'a> {
+    /// The attempt [`claim`] counted for a key handed to a device
+    /// (`osm_relay`), resumed when its answer, or its failure, comes back.
+    /// Counts nothing: the claim did.
+    #[must_use = "record the outcome with done, failed or retire"]
+    pub fn resumed(pool: &'a MySqlPool, kind: &'a str, key: &'a str) -> Self {
+        Attempt { pool, kind, key }
+    }
+}
+
 impl Attempt<'_> {
     /// The key is answered: drop it.
     pub async fn done(self) -> Result<()> {

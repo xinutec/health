@@ -13,6 +13,7 @@ import { ReauthBannerComponent } from "./components/reauth-banner/reauth-banner.
 import { HealthService } from "./services/health.service";
 import { installErrorReporting } from "./client-diagnostics";
 import { Telemetry } from "./telemetry";
+import { MapRelay } from "./map-relay";
 
 /** What kind of view the current URL maps to. Drives toolbar
  *  controls visibility (the share button, gear and overflow menu disappear
@@ -44,6 +45,7 @@ export class AppComponent {
 	// Instrumented from the shell alone: a trace each screen had to remember to
 	// join would have holes in exactly the screens nobody thought about.
 	private readonly telemetry = inject(Telemetry);
+	private readonly mapRelay = inject(MapRelay);
 	private readonly swUpdates = inject(SwUpdates);
 
 	/** Mirror of `router.url` as a signal, recomputed on every
@@ -112,6 +114,15 @@ export class AppComponent {
 			})
 			// dev-lint: allow-ignored-error a failure just leaves the version footer empty
 			.catch(() => {});
+
+		// The owner's open app fills the map mirror, which Overpass will not
+		// answer the server for. Never in share mode: a recipient fetches nothing
+		// into the owner's mirror.
+		effect(() => {
+			if (this.health.user() && this.mode() !== "share" && this.health.shareToken() === null) {
+				this.mapRelay.start();
+			}
+		});
 
 		// Load the owner's share status once the user is known, so the
 		// toolbar can offer a quick-copy button. Skipped in share mode:

@@ -65,6 +65,10 @@ fn every_production_argv_parses_as_it_did() {
         })
     ));
     assert!(matches!(
+        parse(&["relay-fetch"]),
+        Ok(Command::RelayFetch { limit: 20 })
+    ));
+    assert!(matches!(
         parse(&["watch-fetch-queue", "--no-overpass"]),
         Ok(Command::WatchFetchQueue {
             interval_s: 15,

@@ -32,6 +32,7 @@ pub mod mirror_source;
 pub mod nextcloud;
 pub mod nominatim;
 pub mod osm_mirror;
+pub mod osm_relay;
 pub mod osm_trace;
 pub mod overpass;
 pub mod rail_route;

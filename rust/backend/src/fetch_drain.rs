@@ -46,6 +46,10 @@ pub const FIX_CELL_DEG: f64 = 0.01;
 /// endpoint has two slots; the same bound `backend fetch-osm` defaults to.
 pub const OSM_KEYS_PER_TICK: i64 = 40;
 
+/// Relayed answers read per tick: each can be tens of megabytes unpacked, and
+/// the sidecar's limit is a gigabyte.
+pub const RELAY_ANSWERS_PER_TICK: i64 = 2;
+
 /// Geocodes per zoom per tick: at one request per second this is the longest a
 /// tick spends on names before it looks at the queue again.
 pub const GEOCODE_KEYS_PER_TICK: i64 = 200;
@@ -424,6 +428,19 @@ pub async fn watch(
                 }
             }
             Err(e) => tracing::error!(error = %format!("{e:#}"), "precover failed"),
+        }
+        // Answers the owner's devices fetched (`osm_relay`), read whatever
+        // this process may ask Overpass.
+        match crate::osm_relay::ingest(pool, &venue_tags, RELAY_ANSWERS_PER_TICK).await {
+            Ok(d) if d.is_quiet() => {}
+            Ok(d) => tracing::info!(
+                "relay: {} answer(s), {} row(s) · {} failed · {} lease(s) expired",
+                d.fetched,
+                d.rows_written,
+                d.failed,
+                d.expired
+            ),
+            Err(e) => tracing::error!(error = %format!("{e:#}"), "relay ingest failed"),
         }
         let osm = if overpass {
             drain_osm(pool, client, &venue_tags, OSM_KEYS_PER_TICK, None, false).await

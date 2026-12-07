@@ -186,6 +186,13 @@ pub enum Command {
         #[arg(long)]
         kind: Option<String>,
     },
+    /// answer queued map questions from this host by the device relay's path
+    /// (lease, ask Overpass, post the answer, read it in), as the app does
+    RelayFetch {
+        /// questions to answer before stopping
+        #[arg(long, default_value_t = 20)]
+        limit: u32,
+    },
     /// drain the fetch queue continuously: declined asks, and the ground around new fixes
     WatchFetchQueue {
         /// seconds between looks at the queue

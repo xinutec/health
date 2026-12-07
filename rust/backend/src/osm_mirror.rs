@@ -308,6 +308,31 @@ pub fn features_from_body(
         .collect())
 }
 
+/// How many of an answer's elements lie wholly outside `bbox` (with a metre's
+/// slack): none in an answer to the question asked of that box, since a way is
+/// returned only where it enters it. A relayed answer (`osm_relay`) is checked
+/// so, as one to a different question is not taken for this box's.
+pub fn elements_off_box(body: &str, bbox: &Bbox) -> Result<usize> {
+    let slack = 1.0 / METERS_PER_DEG_LAT;
+    let inside = |lat: f64, lon: f64| {
+        lat >= bbox.min_lat - slack
+            && lat <= bbox.max_lat + slack
+            && lon >= bbox.min_lon - slack * 2.0
+            && lon <= bbox.max_lon + slack * 2.0
+    };
+    Ok(crate::overpass::elements_as::<Element>(body)?
+        .iter()
+        .filter(|el| {
+            let point = el.lat.zip(el.lon).is_some_and(|(la, lo)| inside(la, lo));
+            let line = el
+                .geometry
+                .as_ref()
+                .is_some_and(|g| g.iter().flatten().any(|p| inside(p.lat, p.lon)));
+            !point && !line
+        })
+        .count())
+}
+
 /// How many rows go into one INSERT.
 const UPSERT_BATCH: usize = 500;
 

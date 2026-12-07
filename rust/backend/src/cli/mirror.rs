@@ -419,6 +419,79 @@ pub(crate) async fn fetch_osm(dry_run: bool, limit: i64, only: Option<&str>) -> 
     Ok(())
 }
 
+/// `backend relay-fetch`: the device relay (`backend::osm_relay`) driven from
+/// this host: lease a question, ask Overpass as a device would, post the
+/// gzipped answer, read it in. Stops at `limit` questions, when none is due, or
+/// at the first question Overpass does not answer.
+pub(crate) async fn relay_fetch(limit: u32) -> Result<()> {
+    use std::io::Write;
+    init_tracing();
+    let cfg = backend::config::Config::from_env().context("reading configuration")?;
+    let pool = db::connect(&cfg.db.url())
+        .await
+        .context("connecting to the database")?;
+    backend::schema::migrate(&pool).await?;
+    let venue_tags = backend::lean::venue_tags()?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(
+            backend::overpass::MIRROR_TIMEOUT_MS,
+        ))
+        .build()
+        .context("building the HTTP client")?;
+    let (mut answered, mut failed) = (0u32, 0u32);
+    for _ in 0..limit {
+        let Some(lease) = backend::osm_relay::lease(&pool, &venue_tags).await? else {
+            println!("nothing due");
+            break;
+        };
+        let url = lease.urls.first().context("a lease with no Overpass URL")?;
+        let sent = client
+            .post(url)
+            .header("User-Agent", backend::overpass::USER_AGENT)
+            .form(&[("data", lease.query.as_str())])
+            .send()
+            .await;
+        let got = match sent {
+            Ok(r) if r.status().is_success() => r.text().await.map_err(anyhow::Error::from),
+            Ok(r) => Err(anyhow::anyhow!("HTTP {}", r.status())),
+            Err(e) => Err(e.into()),
+        };
+        match got {
+            Ok(body) => {
+                let mut gz =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+                gz.write_all(body.as_bytes())?;
+                let packed = gz.finish()?;
+                backend::osm_relay::answer(&pool, lease.id, &packed).await?;
+                answered += 1;
+            }
+            Err(e) => {
+                backend::osm_relay::failed(&pool, lease.id, &format!("{e:#}")).await?;
+                failed += 1;
+                break;
+            }
+        }
+    }
+    let mut tally = backend::osm_relay::Ingested::default();
+    loop {
+        let d = backend::osm_relay::ingest(&pool, &venue_tags, 2).await?;
+        if d.fetched == 0 && d.failed == 0 {
+            tally.expired += d.expired;
+            break;
+        }
+        tally.fetched += d.fetched;
+        tally.rows_written += d.rows_written;
+        tally.failed += d.failed;
+        tally.expired += d.expired;
+    }
+    println!(
+        "asked {answered} answered · {failed} not; read in {} box(es), {} row(s) · {} refused · {} expired",
+        tally.fetched, tally.rows_written, tally.failed, tally.expired
+    );
+    pool.close().await;
+    Ok(())
+}
+
 /// `backend watch-fetch-queue`: the drain (`backend::fetch_drain`) as a process
 /// beside the serving pod.
 ///

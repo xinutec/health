@@ -59,6 +59,8 @@ tower-http = { version = "0.7", features = [
     "compression-br",
 ] }
 serde = { version = "1", features = ["derive"] }
+# A relayed Overpass answer arrives gzipped from the device (`osm_relay`).
+flate2 = "1"
 # ⚠ BOTH FEATURES ARE LOAD-BEARING for the day fold's wire format, which exists to
 # carry the exact double (src/fold_payload.rs).
 #
