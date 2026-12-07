@@ -19,7 +19,9 @@
 }
 
 .relay {
-	margin: 4px 0 0;
+	// In line with the checkboxes' boxes above, clear of the card's edge.
+	margin: 4px 0 12px;
+	padding: 0 11px;
 	font: var(--mat-sys-body-small);
 	color: var(--text-secondary);
 }
