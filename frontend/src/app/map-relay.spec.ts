@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BACKOFF_BASE_MS, BACKOFF_CAP_MS, backoffMs, mayRelay, relayLine } from "./map-relay";
+import { BACKOFF_BASE_MS, BACKOFF_CAP_MS, askUnmetered, backoffMs, mayRelay, relayLine } from "./map-relay";
 
 // An answer is megabytes: the relay runs on Wi-Fi or a wire, never on what may
 // be mobile data, and never in a page nobody is looking at.
@@ -53,5 +53,25 @@ describe("the line under the map", () => {
 		);
 		expect(relayLine({ due: 5, resting: 0 }, 0, { kind: "notWifi" }, clock)).toContain("paused off Wi-Fi");
 		expect(relayLine({ due: 0, resting: 0 }, 9, { kind: "idle" }, clock)).toContain("done");
+	});
+});
+
+// Behind a VPN the page's own link type is "unknown" on Wi-Fi and on mobile
+// data alike; the Android app knows which (`NetworkBridge`).
+describe("the Android app's answer", () => {
+	it("decides where there is one", () => {
+		expect(mayRelay({ type: "unknown" }, true, true, false, true)).toBe(true);
+		expect(mayRelay({ type: "wifi" }, true, true, true, false)).toBe(false);
+	});
+	it("does not override a hidden page or data saver", () => {
+		expect(mayRelay({ type: "unknown" }, false, true, false, true)).toBe(false);
+		expect(mayRelay({ type: "unknown", saveData: true }, true, true, false, true)).toBe(false);
+	});
+	it("without it, an unknown link counts only with a fine pointer", () => {
+		expect(mayRelay({ type: "unknown" }, true, true, false)).toBe(false);
+		expect(mayRelay({ type: "unknown" }, true, true, true)).toBe(true);
+	});
+	it("is null in a browser", async () => {
+		expect(await askUnmetered(null)).toBeNull();
 	});
 });

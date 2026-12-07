@@ -56,7 +56,9 @@ dependencies {
     // The shared WebView shell (ui-harness/android), substituted to a project by
     // settings.gradle.kts. No version, ever: it resolves by path.
     implementation("org.xinutec:shell")
-    // WebView is part of the framework — the only dependency is core-ktx. No
-    // Compose, no AppCompat: this app is a single WebView.
+    // WebView is part of the framework. No Compose, no AppCompat: this app is a
+    // single WebView, and webkit is only for the page's origin-bound message
+    // listener (`NetworkBridge`).
     implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.webkit)
 }

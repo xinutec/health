@@ -77,15 +77,52 @@ export const IDLE_MS = 10 * 60_000;
 export const FETCH_TIMEOUT_MS = 120_000;
 
 /**
- * Whether this device may fetch now. A link that says what it is must be Wi-Fi
- * or wired; one that does not say (a desktop browser) only on a device with a
- * fine pointer, as a phone that hides its link is on mobile data as often as not.
+ * Whether this device may fetch now. The Android app's answer (`unmetered`,
+ * null in a browser) decides where there is one: behind a VPN the page's own
+ * link type is "unknown" whatever carries it. Otherwise a link that says what it
+ * is must be Wi-Fi or wired, and one that does not (a desktop browser, or
+ * "unknown") counts only on a device with a fine pointer, as a phone that hides
+ * its link is on mobile data as often as not.
  */
-export function mayRelay(net: NetInfo | undefined, visible: boolean, online: boolean, finePointer: boolean): boolean {
+export function mayRelay(
+	net: NetInfo | undefined,
+	visible: boolean,
+	online: boolean,
+	finePointer: boolean,
+	unmetered: boolean | null = null,
+): boolean {
 	if (!visible || !online) return false;
 	if (net?.saveData === true) return false;
-	if (net?.type !== undefined) return net.type === "wifi" || net.type === "ethernet";
+	if (unmetered !== null) return unmetered;
+	if (net?.type === "wifi" || net?.type === "ethernet") return true;
+	if (net?.type !== undefined && net.type !== "unknown") return false;
 	return finePointer;
+}
+
+/** The Android app's `NetworkBridge` (an origin-bound web message listener). */
+interface NetworkBridge {
+	postMessage(message: string): void;
+	onmessage: ((ev: { data: string }) => void) | null;
+}
+
+function isBridge(x: unknown): x is NetworkBridge {
+	return typeof x === "object" && x !== null && "postMessage" in x && typeof x.postMessage === "function";
+}
+
+/** Ask the Android app whether the connection is unmetered; null in a browser,
+ *  or when it does not answer within a second. */
+export function askUnmetered(win: Window | null): Promise<boolean | null> {
+	const found: unknown = win === null ? undefined : Reflect.get(win, "NetworkBridge");
+	if (!isBridge(found)) return Promise.resolve(null);
+	const bridge = found;
+	return new Promise((resolve) => {
+		const timer = setTimeout(() => resolve(null), 1000);
+		bridge.onmessage = (ev) => {
+			clearTimeout(timer);
+			resolve(ev.data === "true" ? true : ev.data === "false" ? false : null);
+		};
+		bridge.postMessage(JSON.stringify({ op: "unmetered" }));
+	});
 }
 
 /** The wait after `failures` failures in a row: none at none. */
@@ -112,11 +149,12 @@ export class MapRelay {
 		void this.loop();
 	}
 
-	private eligible(): boolean {
+	private async eligible(): Promise<boolean> {
 		const nav = navigator as Navigator & { connection?: NetInfo };
 		const view = this.doc.defaultView;
 		const fine = typeof view?.matchMedia === "function" && view.matchMedia("(pointer: fine)").matches;
-		return mayRelay(nav.connection, this.doc.visibilityState === "visible", navigator.onLine, fine);
+		const unmetered = await askUnmetered(view);
+		return mayRelay(nav.connection, this.doc.visibilityState === "visible", navigator.onLine, fine, unmetered);
 	}
 
 	private sleep(ms: number): Promise<void> {
@@ -134,7 +172,7 @@ export class MapRelay {
 			let wait: number;
 			try {
 				await this.readProgress();
-				if (!this.eligible()) {
+				if (!(await this.eligible())) {
 					this.state.set({ kind: "notWifi" });
 					await this.sleep(60_000);
 					continue;
