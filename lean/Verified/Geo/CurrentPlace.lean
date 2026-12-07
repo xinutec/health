@@ -4,7 +4,8 @@ import Verified.JsNum
 # "Which focus place is the user in right now"
 
 A pure selector over mined `focus_places` and the latest fix, behind
-`/internal/place/current`, which coach uses to pick a training location. No
+`/internal/v1/place/current` (for the newest fix in `motion_log`), which coach
+uses to pick a training location. No
 dwell requirement (a gym is a ~1 h visit); focus places are already dwell
 clusters. Nearest within 100 m, as the long-stay gate uses: wide enough for
 jitter, narrow enough to miss next door. `placeLabel` names the winner and

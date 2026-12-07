@@ -1,5 +1,5 @@
-//! `/internal/v1/*`: what other services read from health, in the types
-//! `health-api` shares with them. A caller's token names it (the config's
+//! `/internal/v1/*`: what other services (travel, coach) read from health, in
+//! the types `health-api` shares with them. A caller's token names it (the config's
 //! caller table); `Verified.InternalAccess` says which endpoints it may read,
 //! and it reads only its configured user's data.
 
@@ -15,10 +15,10 @@ use health_api::v1::{
     TOKEN_HEADER,
 };
 use serde_json::json;
+use sqlx::Row;
 
 use crate::config::{Caller, Service};
 use crate::lean;
-use crate::routes::internal::{load_places, load_recovery, presence_places};
 use crate::state::AppState;
 
 /// An endpoint, by the name `Verified.InternalAccess` gives it.
@@ -325,4 +325,126 @@ async fn recovery_days(
         day = lean::next_day(&day)?;
     }
     Ok(out)
+}
+
+// ---- Reads ----
+
+/// One mined place, as `/places` and the place matcher read it.
+struct MinedPlace {
+    id: i64,
+    display_name: Option<String>,
+    amenity_label: Option<String>,
+    amenity_kind: Option<String>,
+    lat: f64,
+    lon: f64,
+    last_seen_ts: Option<i64>,
+}
+
+/// DECIMAL centroids are coerced here, at the boundary, exactly once.
+async fn load_places(st: &AppState, user_id: &str) -> anyhow::Result<Vec<MinedPlace>> {
+    let rows = sqlx::query(
+        "SELECT id, CAST(centroid_lat AS CHAR) AS lat_s, CAST(centroid_lon AS CHAR) AS lon_s, \
+         display_name, amenity_label, amenity_kind, last_seen_ts \
+         FROM focus_places WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_all(&st.pool)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let lat_s: String = r.try_get("lat_s")?;
+        let lon_s: String = r.try_get("lon_s")?;
+        out.push(MinedPlace {
+            // UNSIGNED is its own sqlx type: decoding as i64 is rejected at
+            // runtime, so decode `u64` directly.
+            id: r.try_get::<u64, _>("id")? as i64,
+            display_name: r.try_get("display_name")?,
+            amenity_label: r.try_get("amenity_label")?,
+            amenity_kind: r.try_get("amenity_kind")?,
+            lat: lat_s.parse()?,
+            lon: lon_s.parse()?,
+            // Also UNSIGNED, and nullable — both halves matter.
+            last_seen_ts: r
+                .try_get::<Option<u64>, _>("last_seen_ts")?
+                .map(|v| v as i64),
+        });
+    }
+    Ok(out)
+}
+
+/// The user's mined places as `pickCurrentPlace` reads them.
+async fn presence_places(st: &AppState, user: &str) -> anyhow::Result<Vec<lean::PresencePlace>> {
+    Ok(load_places(st, user)
+        .await?
+        .into_iter()
+        .map(|p| lean::PresencePlace {
+            id: p.id,
+            display_name: p.display_name,
+            amenity_label: p.amenity_label,
+            lat: p.lat,
+            lon: p.lon,
+        })
+        .collect())
+}
+
+/// The three recovery streams, from `since` forward.
+async fn load_recovery(
+    st: &AppState,
+    user: &str,
+    since: &str,
+) -> anyhow::Result<(
+    Vec<(String, Option<f64>)>,
+    Vec<(String, Option<f64>)>,
+    Vec<(String, Option<f64>)>,
+)> {
+    let hrv_rows = sqlx::query(
+        "SELECT date, CAST(daily_rmssd AS CHAR) AS v FROM hrv_daily \
+         WHERE user_id = ? AND date >= ?",
+    )
+    .bind(user)
+    .bind(since)
+    .fetch_all(&st.pool)
+    .await?;
+    let rhr_rows = sqlx::query(
+        "SELECT date, resting_heart_rate AS v FROM daily_activity \
+         WHERE user_id = ? AND date >= ?",
+    )
+    .bind(user)
+    .bind(since)
+    .fetch_all(&st.pool)
+    .await?;
+    // Main sleep only. A nap counted as the night would drag the baseline
+    // down and read as a bad night's sleep.
+    let sleep_rows = sqlx::query(
+        "SELECT date, minutes_asleep AS v FROM sleep \
+         WHERE user_id = ? AND date >= ? AND is_main_sleep = 1",
+    )
+    .bind(user)
+    .bind(since)
+    .fetch_all(&st.pool)
+    .await?;
+
+    let date_of = |r: &sqlx::mysql::MySqlRow| -> anyhow::Result<String> {
+        let d: chrono::NaiveDate = r.try_get("date")?;
+        Ok(d.format("%Y-%m-%d").to_string())
+    };
+
+    let mut hrv = Vec::with_capacity(hrv_rows.len());
+    for r in &hrv_rows {
+        let v: Option<String> = r.try_get("v")?;
+        hrv.push((date_of(r)?, v.map(|s| s.parse()).transpose()?));
+    }
+    let mut rhr = Vec::with_capacity(rhr_rows.len());
+    for r in &rhr_rows {
+        let v: Option<i64> = r.try_get("v")?;
+        rhr.push((date_of(r)?, v.map(|x| x as f64)));
+    }
+    let mut sleep = Vec::with_capacity(sleep_rows.len());
+    for r in &sleep_rows {
+        let v: Option<i64> = r.try_get("v")?;
+        // Hours, not minutes — the field coach reads is `sleepHours`.
+        sleep.push((date_of(r)?, v.map(|x| x as f64 / 60.0)));
+    }
+    Ok((hrv, rhr, sleep))
 }

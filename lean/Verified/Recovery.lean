@@ -2,7 +2,7 @@ import Verified.Civil
 /-!
 # The raw recovery picture
 
-`/internal/recovery` gives coach three daily streams, each with its freshest
+`/internal/v1/recovery` gives coach three daily streams, each with its freshest
 value and baseline. No readiness score: coach owns that judgment, and two
 scorers would disagree about what a bad day is.
 

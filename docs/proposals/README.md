@@ -21,7 +21,6 @@ will find it.
 
 | File | Status | Topic |
 |---|---|---|
-| `2026-12-service-api.md` | design, for review | One versioned API for the services that read health: a token per caller, shared types, travel pulls the position, journey summaries computed in Lean |
 | `2026-11-generative-day.md` | vision, for review | **The decoder's end state.** One generative model of the day — where (worldline), what (activity, apart from location), the body (heart rate answering the steps) — every observation a density under every state; the invariants as tests |
 | `2026-11-stay-position.md` | measured; design A refuted as an addition | A stay's position: stray fixes and moving spots; the measurements under the generative day's first step |
 | `decoder-roadmap.md` | active | **The single forward plan for the decoder line of work.** One joint probabilistic decoder owning a continuous map-matched worldline; Phases 0–5 |

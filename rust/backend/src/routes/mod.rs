@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 use crate::error::AppResult;
 use crate::state::AppState;
 
-pub mod internal;
 pub mod internal_v1;
 pub mod locations;
 pub mod logging;
@@ -113,10 +112,11 @@ pub fn router(state: AppState) -> Router {
         .route("/login", get(oauth::login))
         .route("/auth/callback", get(oauth::callback))
         .route("/logout", axum::routing::post(oauth::logout))
-        // Service-to-service, gated by a shared secret, not a session; an empty
-        // token list rejects everything. Composed here so `DL-WIRE-ROUTE-DRIFT`
-        // can resolve the route table. The phone authenticates with the URL
-        // token plus Basic auth in the handler.
+        // Service-to-service, not a session: `/internal/v1` admits a caller by
+        // its own token (`internal_v1::Admitted`), and none when none is set.
+        // Composed here so `DL-WIRE-ROUTE-DRIFT` can resolve the route table.
+        // The phone authenticates with the URL token plus Basic auth in the
+        // handler.
         .route(
             "/owntracks/{token}/{device}",
             axum::routing::post(owntracks::proxy),
@@ -124,18 +124,12 @@ pub fn router(state: AppState) -> Router {
         .nest(
             "/internal",
             Router::new()
-                // Versioned, a token per caller (`internal_v1`); the routes
-                // below are coach's until it moves here.
                 .route("/v1/position", get(internal_v1::position))
                 .route("/v1/journeys", get(internal_v1::journeys))
                 .route("/v1/places", get(internal_v1::places))
                 .route("/v1/place/current", get(internal_v1::place_now))
                 .route("/v1/recovery", get(internal_v1::recovery))
-                .route("/v1/recovery/history", get(internal_v1::recovery_history))
-                .route("/places", get(internal::places))
-                .route("/place/current", get(internal::place_current))
-                .route("/recovery", get(internal::recovery))
-                .route("/recovery/history", get(internal::recovery_history)),
+                .route("/v1/recovery/history", get(internal_v1::recovery_history)),
         )
         .nest("/api", api)
         // Unauthenticated: `/health` is curled when sign-in may be broken, and

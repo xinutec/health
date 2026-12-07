@@ -12,7 +12,8 @@ browser chrome. Build & install steps: [`android/README.md`](android/README.md).
 
 ```
 rust/                           the backend: `bin/backend` (axum + sqlx), its
-                                tests, and the corpus gates
+                                tests, and the corpus gates; `rust/api` is
+                                `health-api`, the internal API's types
 lean/                           the verified core: every rule the timeline
                                 depends on, served by `verified_cli`
 frontend/                       Angular SPA (Material)
@@ -25,6 +26,7 @@ docs/                           cross-cutting docs and proposals
 ├── design/                     System-as-shipped: current architecture
 │   ├── overview.md               Top-level architecture diagram + module map
 │   ├── lean-and-rust.md          What goes in Lean, what goes in Rust, the seam
+│   ├── internal-api.md           /internal/v1: what travel and coach read
 │   ├── probabilistic-principles.md   The rules behind every factor and constraint
 │   ├── episode-geometry.md, rail-snap.md, timezone.md, google-health.md, …
 │   └── privacy-in-tests-and-commits.md

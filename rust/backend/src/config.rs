@@ -16,12 +16,6 @@ pub struct Config {
     /// purpose: unset `NC_BASE_URL` is a sync run with no PhoneTrack source, and a
     /// default would make an unconfigured job reach for the real Nextcloud.
     pub nextcloud_base_url: Option<String>,
-    /// Shared secrets for `/internal/*`, consumed by the coach app.
-    ///
-    /// ⚠ empty disables the internal API entirely, and that is the default. A
-    /// list that fell back to "allow" when unset would expose another user's
-    /// mined places to anyone who could reach the port.
-    pub service_tokens: Vec<String>,
     /// PhoneTrack session tokens the owntracks proxy will forward; unset forwards
     /// nothing. Rejecting before upstream protects Nextcloud's brute-force
     /// counters and this process's state maps.
@@ -201,7 +195,6 @@ impl Config {
                 database: "nowhere".into(),
             },
             nextcloud_base_url: None,
-            service_tokens: Vec::new(),
             owntracks_tokens: Vec::new(),
             callers: Vec::new(),
             public_base_url: "https://health.xinutec.org".to_string(),
@@ -216,7 +209,6 @@ impl Config {
         Ok(Config {
             db: DbConfig::from_env()?,
             nextcloud_base_url: optional("NC_BASE_URL"),
-            service_tokens: token_list("SERVICE_TOKEN"),
             owntracks_tokens: token_list("OWNTRACKS_ALLOWED_TOKENS"),
             callers: callers(
                 optional("INTERNAL_USER"),
