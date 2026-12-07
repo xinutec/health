@@ -39,6 +39,12 @@ def matcher (fixes : Array MPt) (ways : Array Way) : Option (Array MPt × Array 
     fun r => (r.path.map fromQ, r.unbacked.map fun (a, b) =>
       (Verified.Geo.WalkMatchAdapt.intToFloat a, Verified.Geo.WalkMatchAdapt.intToFloat b))
 
+/-- `RoadMatchAnnotate.Env.matchable`: the matcher's corridor budget
+(`Match.corridorEntries`), which it declines a leg over. -/
+def matchable (fixes : Array MPt) : Bool :=
+  Verified.Geo.corridorEntries (fixes.map pathPtToQ) Verified.Geo.ROAD_QPROFILE.corridorFarUm
+    ≤ Verified.Geo.CORRIDOR_MAX_ENTRIES
+
 /-! ## Specs
 
 On literals, so these fail on a rule change rather than on a data change. -/

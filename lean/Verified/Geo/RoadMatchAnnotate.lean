@@ -35,7 +35,7 @@ namespace Verified.Geo.RoadMatchAnnotate
 open Verified.Geo (rejectSpikes)
 open Verified.Geo.WalkableRoute (Pt)
 open Verified.Geo.DisplayGate (MPt Ways matchImprovesDisplay)
-open Verified.Geo.OsmCorridor (Way corridorWays)
+open Verified.Geo.OsmCorridor (Way corridorWays samplesAt)
 open Verified.Geo.EpisodeGeometry (Fix LatLon spikeAt)
 
 /-! ## Shapes -/
@@ -55,6 +55,9 @@ structure Env where
   does not cover this disc — and is not the same answer as `some #[]`, which is
   "asked, and there is no road here". -/
   drivableRoads : Float → Float → Float → Option (Array Way)
+  /-- Whether the matcher would take these fixes at all (its corridor budget):
+  a leg it would decline is not read for. -/
+  matchable : Array MPt → Bool := fun _ => true
   /-- `matchRoadSegment(fixes, { ways })`: the path and the time spans it
   crosses by a chord for want of a route; `none` means "draw the raw fixes". -/
   matcher : Array MPt → Array Way → Option (Array MPt × Array (Float × Float))
@@ -75,11 +78,14 @@ matcher's reach, so the union is output-identical to a single centroid disc. -/
 def ROAD_SAMPLE_STEP_M : Float := 700
 def ROAD_SAMPLE_RADIUS_M : Float := 50
 
-/-- The raw drawn line must stray at least this far off the network before a
-match is worth having… -/
-def NEEDS_MATCH_M : Float := 25
-/-- …and the match must stay within this (p85) of the fixes, which is what
-rejects a snap onto a far parallel road. -/
+/-- How far off the network the raw drawn line must stray before a match
+replaces it: any distance. A road vehicle's true path is on the network, and
+chords between fixes half a minute apart cut its corners however close each
+fix lies to a road (05-25 and 09-06: raw lines within 25 m of a road, matches
+within 5 m and 7 m of the fixes, drawn raw). -/
+def NEEDS_MATCH_M : Float := 0
+/-- The match must stay within this (p85) of the fixes, which is what rejects
+a snap onto a far parallel road. -/
 def MATCH_MAX_STRAY_M : Float := 40
 
 /-! ## The pieces -/
@@ -144,20 +150,23 @@ def annotateRoadMatchesTraced (env : Env) (segments : Array Seg) (points : Array
         | none => windowFixes
         | some cap => windowFixes.filter fun p => p.speedKmh ≤ cap
       let clean := despike plausible
-      if clean.size < MIN_LEG_FIXES then
+      let mfixes := clean.map fun p => ({ lat := p.lat, lon := p.lon, ts := Float.ofInt p.ts } : MPt)
+      if clean.size < MIN_LEG_FIXES || !env.matchable mfixes then
         out := out.push seg
       else
-        let ways? ← corridorWays env.drivableRoads
-          (clean.map fun p => ({ lat := p.lat, lon := p.lon } : Pt))
-          ROAD_SAMPLE_STEP_M ROAD_SAMPLE_RADIUS_M
+        -- Every `ROAD_SAMPLE_STEP_M` along the whole leg: widened, the step on
+        -- a long drive left the road between the boxes unread (05-10: boxes
+        -- 4.2 km apart, 154 of 340 fixes with no road near).
+        let track := clean.map fun p => ({ lat := p.lat, lon := p.lon } : Pt)
+        let ways? ← corridorWays env.drivableRoads track
+          ROAD_SAMPLE_STEP_M ROAD_SAMPLE_RADIUS_M (samplesAt track ROAD_SAMPLE_STEP_M)
         -- A declined corridor and an empty one both leave the leg raw: there is
         -- nothing to match. The host records declined discs for fetching.
         let ways := ways?.getD #[]
         if ways.isEmpty then
           out := out.push seg
         else
-          let fixes := clean.map fun p =>
-            ({ lat := p.lat, lon := p.lon, ts := Float.ofInt p.ts } : MPt)
+          let fixes := mfixes
           match env.matcher fixes ways with
           | none => out := out.push seg
           | some (path, unbacked) =>

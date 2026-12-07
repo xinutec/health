@@ -64,6 +64,13 @@ def SINGLE_DISC_SLACK_M : Float := 150
 step rather than firing hundreds of queries. -/
 def MAX_SAMPLES : Nat := 48
 
+/-- How many samples a `stepM` resampling of `track` takes without widening
+its step: the corridor's boxes stay as close as `stepM` however long the leg. -/
+def samplesAt (track : Array Pt) (stepM : Float) : Nat :=
+  let total := (List.range track.size).foldl (fun acc i =>
+    if i == 0 then acc else acc + metersBetween track[i - 1]! track[i]!) 0
+  (total / stepM).ceil.toUInt64.toNat + 2
+
 /-! ## Local arithmetic -/
 
 open Verified.JsNum (jsRound)
@@ -138,7 +145,8 @@ radius to a metre; the corridor arm passes `radiusM` through.
 found: the host records each declined disc for fetching.
 -/
 def corridorWays (query : Float → Float → Float → Option (Array Way))
-    (track : Array Pt) (stepM radiusM : Float) : TraceM (Option (Array Way)) := do
+    (track : Array Pt) (stepM radiusM : Float) (maxSamples : Nat := MAX_SAMPLES) :
+    TraceM (Option (Array Way)) := do
   -- Nothing was asked, so nothing is unknown.
   if track.isEmpty then return some #[]
 
@@ -156,7 +164,7 @@ def corridorWays (query : Float → Float → Float → Option (Array Way))
     modify (·.push ⟨cLat, cLon, r⟩)
     return query cLat cLon r
 
-  let samples := resamplePolyline track stepM
+  let samples := resamplePolyline track stepM maxSamples
   let mut acc : Array Way := #[]
   let mut answered := false
   for s in samples do
@@ -188,6 +196,13 @@ private def approxRead (a b : Read) : Bool :=
 private def approxReads (a b : Array Read) : Bool :=
   a.size == b.size && (a.zip b).all fun (x, y) => approxRead x y
 private def r (la lo rad : Float) : Read := ⟨la, lo, rad⟩
+
+-- A 10 km leg at 700 m takes 17 samples (15 steps, the ends), however many
+-- the default cap would allow; a leg with one fix takes the two ends.
+#guard samplesAt #[p 51.5 (-0.1), p 51.5899 (-0.1)] 700 == 17
+#guard samplesAt #[p 51.5 (-0.1)] 700 == 2
+#guard (resamplePolyline #[p 51.5 (-0.1), p 53.3 (-0.1)] 700
+  (samplesAt #[p 51.5 (-0.1), p 53.3 (-0.1)] 700)).size > 280
 
 /-! ### `resamplePolyline` -/
 

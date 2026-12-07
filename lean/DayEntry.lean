@@ -606,6 +606,7 @@ private def parseEnv (j : Json) : Except String Env := do
     -- or empty corridor bails first.
     roadEnv := {
       drivableRoads := DayEntry.OsmHost.drivableRoads
+      matchable := Verified.Geo.RoadMatchAdapt.matchable
       matcher := Verified.Geo.RoadMatchAdapt.matcher }
     walkEnv := {
       walkableRoads := DayEntry.OsmHost.walkableRoads
