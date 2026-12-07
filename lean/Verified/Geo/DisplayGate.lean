@@ -290,11 +290,15 @@ def matchImprovesDisplay (fixes matchedPath : Array Pt) (ways : Ways)
     (needsMatchM maxStrayM : Float)
     (stallPath : Array Pt)
     (stepBudgetM : Option Float) (maxStallM overBudgetRatio : Float)
-    (rawBuildingM matchedBuildingM minBuildingGainM : Float := 0) :
+    (rawBuildingM matchedBuildingM minBuildingGainM : Float := 0)
+    (matchedRuns : Array (Array Pt) := #[]) :
     DisplayMatchDecision :=
   let index := if ways.size > 0 then NearGrid.ofWays ways wayDistGridCellM else none
   let rawOffRoadM := maxPolylineOffRoad fixes ways 15 index
-  let matchedOffRoadM := maxPolylineOffRoad matchedPath ways 15 index
+  -- A match that crosses a hole in the network by a chord is judged on the
+  -- runs the network backs (`matchedRuns`); the chord is drawn as unbacked.
+  let matchedOffRoadM := if matchedRuns.isEmpty then maxPolylineOffRoad matchedPath ways 15 index
+    else matchedRuns.foldl (fun m run => max m (maxPolylineOffRoad run ways 15 index)) 0
   let strayM := quantilePointDistToPolyline fixes matchedPath strayQuantile
   let stallM := Verified.Geo.CorridorStall.maxCorridorStall fixes stallPath
   -- Stall is measured on `stallPath`, the drawn line (a coarse route can stall

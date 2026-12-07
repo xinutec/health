@@ -710,6 +710,7 @@ private def segJson (s : Seg) : Json :=
     ("walkSmoothedPath", match s.walkSmoothedPath with | none => Json.null | some p => pathJson p),
     ("walkBuildingsMeasured", match s.walkBuildingsMeasured with | none => Json.null | some b => Json.bool b),
     ("walkUnbacked", Json.arr (s.walkUnbacked.map fun (a, b) => Json.arr #[fBits a, fBits b])),
+    ("roadUnbacked", Json.arr (s.roadUnbacked.map fun (a, b) => Json.arr #[fBits a, fBits b])),
     -- A debug surface: the ways the walk matcher's route ran along, longest
     -- first. Nothing reads it back, so a replay's input is unchanged.
     ("walkWayUm", Json.arr (s.walkWayUm.map fun (n, um) =>

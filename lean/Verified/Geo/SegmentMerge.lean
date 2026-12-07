@@ -99,6 +99,9 @@ structure Seg where
   displayTz : Option String := none
   /-- This train leg drawn on the OSM rail track (`annotateSnappedPaths`). -/
   snappedPath : Option (Array PathPt) := none
+  /-- The time spans over which `matchedPath` crosses a hole in the street
+  network by a chord: drawn, and marked as unbacked. -/
+  roadUnbacked : Array (Float × Float) := #[]
   /-- This road-vehicle leg drawn on the street network (`annotateRoadMatches`).
   `none` when the leg could not be confidently matched, which is the map's
   signal to fall back to the raw track — distinct from an empty path. -/

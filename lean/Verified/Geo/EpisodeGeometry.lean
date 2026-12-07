@@ -96,6 +96,9 @@ structure Seg where
   walkSmoothedPath : Array SPt := #[]
   /-- The time spans over which the walking leg's line is unbacked. -/
   walkUnbacked : Array (Float × Float) := #[]
+  /-- The time spans over which the road leg's matched line is a chord across
+  a hole in the network. -/
+  roadUnbacked : Array (Float × Float) := #[]
   deriving Inhabited, BEq
 
 /-- The `DayState` fields this module reads. -/
@@ -274,11 +277,9 @@ def clipPath (path : Array SPt) (st : State) : Array LatLon :=
   (path.filter (fun sp => inWindowF sp.ts st.startTs st.endTs)).map
     (fun sp => { lat := sp.lat, lon := sp.lon, ts := some sp.ts })
 
-/-- A walking line with its unbacked edges marked: an edge whose middle moment
-lies in one of the covering legs' unbacked spans. A vertex with no moment marks
-nothing. -/
-def markUnbacked (covering : Array Seg) (pts : Array LatLon) : Array LatLon :=
-  let spans := covering.flatMap (·.walkUnbacked)
+/-- A line with its unbacked edges marked: an edge whose middle moment lies in
+one of `spans`. A vertex with no moment marks nothing. -/
+def markSpans (spans : Array (Float × Float)) (pts : Array LatLon) : Array LatLon :=
   if spans.isEmpty then pts else
   pts.mapIdx fun i q =>
     match (pts[i - 1]?).bind (·.ts), q.ts with
@@ -286,6 +287,10 @@ def markUnbacked (covering : Array Seg) (pts : Array LatLon) : Array LatLon :=
       let mid := (t0 + t1) / 2
       if i > 0 && spans.any (fun (a, b) => a ≤ mid && mid ≤ b) then { q with inferred := true } else q
     | _, _ => q
+
+/-- A walking line with the covering legs' unbacked edges marked. -/
+def markUnbacked (covering : Array Seg) (pts : Array LatLon) : Array LatLon :=
+  markSpans (covering.flatMap (·.walkUnbacked)) pts
 
 /-- The per-mode speed ceiling, `none` where the mode has none. -/
 def capForMode (mode : Mode) : Option Float :=
@@ -333,7 +338,7 @@ def resolveEpisode (st : State) (index : Nat) (states : Array State) (segments :
     match covering.find? (fun s => s.matchedPath.size ≥ 2 && ROAD_MATCH_MODES.contains (effectiveMode s)) with
     | some roadSeg =>
       let matched := clipPath roadSeg.matchedPath st
-      if matched.size ≥ 2 then return base matched "matched" none
+      if matched.size ≥ 2 then return base (markSpans roadSeg.roadUnbacked matched) "matched" none
     | none => pure ()
 
     -- Robust reconstruction: a walking leg whose matched line was a phantom
@@ -550,6 +555,13 @@ private def mvPts : Array Fix := #[fx 1020 0 0, fx 1080 0 60, fx 1140 0 120]
 -- line the leg draws: the vertex each such edge arrives at.
 private def inferredOf (eps : Array Episode) : Array (Array Bool) :=
   eps.map fun e => e.points.map (·.inferred)
+-- A road leg's matched line with a chord across a hole in the network: that
+-- edge is unbacked, the rest of the line is the street's.
+#guard inferredOf (buildEpisodes #[stt 1000 1200 "driving"]
+    #[{ sg 1000 1200 "driving" with
+        matchedPath := #[spt 1020 1 0, spt 1060 1 40, spt 1100 1 80, spt 1140 1 120]
+        roadUnbacked := #[(1060, 1100)] }] mvPts)
+  == #[#[false, false, true, false]]
 #guard inferredOf (buildEpisodes mvSt
     #[{ sg 1000 1200 "walking" with
         walkMatchedPath := #[spt 1020 1 0, spt 1060 1 40, spt 1100 1 80, spt 1140 1 120]

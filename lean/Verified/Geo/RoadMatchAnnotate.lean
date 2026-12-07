@@ -55,8 +55,9 @@ structure Env where
   does not cover this disc — and is not the same answer as `some #[]`, which is
   "asked, and there is no road here". -/
   drivableRoads : Float → Float → Float → Option (Array Way)
-  /-- `matchRoadSegment(fixes, { ways })`: `none` means "draw the raw fixes". -/
-  matcher : Array MPt → Array Way → Option (Array MPt)
+  /-- `matchRoadSegment(fixes, { ways })`: the path and the time spans it
+  crosses by a chord for want of a route; `none` means "draw the raw fixes". -/
+  matcher : Array MPt → Array Way → Option (Array MPt × Array (Float × Float))
 
 /-! ## Constants -/
 
@@ -105,6 +106,22 @@ def despike (pts : Array Fix) : Array Fix :=
         { lat := n.lat, lon := n.lon })
     (fun i => pts.getD i default) pts.size).toArray
 
+/-- The matched line cut at its unbacked edges (an edge whose middle moment
+lies in a span, as `EpisodeGeometry.markSpans` reads it): the runs the network
+backs. -/
+def backedRuns (path : Array MPt) (unbacked : Array (Float × Float)) : Array (Array Pt) := Id.run do
+  let mut runs : Array (Array Pt) := #[]
+  let mut cur : Array Pt := #[]
+  for i in [0:path.size] do
+    let q := path[i]!
+    if i > 0 then
+      let mid := (path[i - 1]!.ts + q.ts) / 2
+      if unbacked.any (fun (a, b) => a ≤ mid && mid ≤ b) then
+        runs := runs.push cur
+        cur := #[]
+    cur := cur.push (PathPt.pt q)
+  return (runs.push cur).filter (·.size ≥ 2)
+
 /-! ## The pass -/
 
 /--
@@ -143,7 +160,7 @@ def annotateRoadMatchesTraced (env : Env) (segments : Array Seg) (points : Array
             ({ lat := p.lat, lon := p.lon, ts := Float.ofInt p.ts } : MPt)
           match env.matcher fixes ways with
           | none => out := out.push seg
-          | some path =>
+          | some (path, unbacked) =>
             -- Match first, then decide on the drawn line.
             let d := matchImprovesDisplay (fixes.map PathPt.pt) (path.map PathPt.pt)
               (ways.map (·.coords)) NEEDS_MATCH_M MATCH_MAX_STRAY_M
@@ -151,7 +168,9 @@ def annotateRoadMatchesTraced (env : Env) (segments : Array Seg) (points : Array
               -- not a witness for a vehicle, and this pass has no steps. `none`
               -- fails open, so the verdict is exactly what it was.
               (path.map PathPt.pt) none 200 1.5
-            out := out.push (if d.use then { seg with matchedPath := some path } else seg)
+              (matchedRuns := if unbacked.isEmpty then #[] else backedRuns path unbacked)
+            out := out.push (if d.use then
+              { seg with matchedPath := some path, roadUnbacked := unbacked } else seg)
   return out
 
 /-- `annotateRoadMatchesTraced` with the read trace discarded. -/
@@ -309,11 +328,13 @@ private def MATCHES : Array MatchEntry := #[
     path := some #[m 51.5 (-0.14) 9000.0, m 51.50269493352497 (-0.14) 9180.0] }
 ]
 
-private def stubMatcher (fixes : Array MPt) (_ways : Array Way) : Option (Array MPt) :=
+private def stubMatcherPath (fixes : Array MPt) (_ways : Array Way) : Option (Array MPt) :=
   match MATCHES.find? fun e => e.fixes == fixes with
   | some e => e.path
   | none => some MISS
 
+private def stubMatcher (fixes : Array MPt) (ways : Array Way) : Option (Array MPt × Array (Float × Float)) :=
+  (stubMatcherPath fixes ways).map (·, #[])
 private def ENV : Env := { drivableRoads := stubRoads, matcher := stubMatcher }
 
 private def LONG_ONROAD : Array Fix :=

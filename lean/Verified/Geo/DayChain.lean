@@ -106,7 +106,7 @@ def episodeSeg (s : Verified.Geo.SegmentMerge.Seg) : Verified.Geo.EpisodeGeometr
     pointCount := s.pointCount, centroidLat := s.centroidLat, centroidLon := s.centroidLon
     snappedPath := spts s.snappedPath, matchedPath := spts s.matchedPath
     walkMatchedPath := spts s.walkMatchedPath, walkSmoothedPath := spts s.walkSmoothedPath
-    walkUnbacked := s.walkUnbacked }
+    walkUnbacked := s.walkUnbacked, roadUnbacked := s.roadUnbacked }
 
 def episodeState (s : DayState) : Verified.Geo.EpisodeGeometry.State :=
   { startTs := s.startTs, endTs := s.endTs, mode := s.mode, place := s.place }

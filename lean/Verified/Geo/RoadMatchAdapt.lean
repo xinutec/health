@@ -32,10 +32,12 @@ open Verified.Geo.WalkMatchAdapt (toQ fromQ pathPtToQ)
 def waysToQ (ways : Array Way) : Array QWay :=
   ways.map fun w => { coords := w.coords.map fun p => toQ p.lat p.lon, name := w.name }
 
-/-- `RoadMatchAnnotate.Env.matcher`, backed by `qMatchRoadSegment`. -/
-def matcher (fixes : Array MPt) (ways : Array Way) : Option (Array MPt) :=
+/-- `RoadMatchAnnotate.Env.matcher`, backed by `qMatchRoadSegment`: the path,
+    and the time spans it crosses by a chord for want of a route. -/
+def matcher (fixes : Array MPt) (ways : Array Way) : Option (Array MPt × Array (Float × Float)) :=
   (Verified.Geo.qMatchRoadSegment (fixes.map pathPtToQ) (waysToQ ways) #[]).map
-    fun r => r.path.map fromQ
+    fun r => (r.path.map fromQ, r.unbacked.map fun (a, b) =>
+      (Verified.Geo.WalkMatchAdapt.intToFloat a, Verified.Geo.WalkMatchAdapt.intToFloat b))
 
 /-! ## Specs
 

@@ -1472,6 +1472,16 @@ structure QMatchProfile where
   distance; 0 disables. OSM maps a pavement as its own, usually unnamed, way,
   so without it the street a walk follows loses its metres. -/
   nameBorrowUm : Nat := 0
+  /-- A step no route crosses — the graph has a hole between two fixes — is
+  crossed by the straight chord and reported (`QMatchResult.unbacked`), where
+  without it the one hole costs the whole leg its match. -/
+  bridgeDeadSteps : Bool := false
+  /-- A route between two fixes may not be longer than the leg's fastest
+  step covers in the time between them, plus the two candidates' reach: the
+  traveller is nowhere faster than the fastest the fixes show. It rejects a
+  routed detour — out to the next junction and back, 1,963 m between two
+  fixes 17 s apart — which no fix reported. -/
+  boundBySpeed : Bool := false
 
 def WALK_QPROFILE : QMatchProfile :=
   { minFixes := 3, radiusUm := 20000000, maxCandidatesPerFix := 6
@@ -1499,7 +1509,8 @@ def ROAD_QPROFILE : QMatchProfile :=
     maxRoadlessNum := 2, maxRoadlessDen := 5
     corridorNearUm := 25000000, corridorFarUm := 80000000, corridorMaxPenalty := 40
     wayContinuityNats := 5, spurReturnUm := 25000000, spurMaxSpanVerts := 4
-    simplifyTolUm := 5000000, buildingCrossFactor := 1, buildingSupportUm := 0 }
+    simplifyTolUm := 5000000, buildingCrossFactor := 1, buildingSupportUm := 0
+    bridgeDeadSteps := true, boundBySpeed := true }
 
 /-- The corridor grid's entry budget: thirty-five times the corpus's largest
 (2,845, a 195-fix drive), and near 10 MB of grid. A mislabelled train stretch
@@ -1518,6 +1529,9 @@ structure QMatchResult where
   identity the matcher resolved, so naming need not guess by nearest neighbour.
   `none` collects unnamed ways; gap bridges are charged to nothing. -/
   wayUm : Array (Option String × Nat) := #[]
+  /-- The time spans of the steps crossed by a chord for want of a route
+  (`QMatchProfile.bridgeDeadSteps`): geometry the network does not back. -/
+  unbacked : Array (Int × Int) := #[]
   deriving Inhabited, BEq
 
 structure QWalkMatchResult where
@@ -1630,13 +1644,45 @@ def qMatchTrajectory (fixes : Array QPt) (ways : Array QWay)
   -- the `2σ²β`-scaled emission, edge weight is transition minus switch penalty
   -- (`-∞` when unrouteable). The verified `decodeFast` picks the chain
   -- (`decodeFast_argmax`); `none` means no chain scores finitely.
+  -- A step's route between two candidates, where one exists that the
+  -- traveller could have covered in the time between the fixes.
+  -- The leg's fastest step, µm a second, rounded up.
+  let fastest : Nat := (List.range nObs).foldl (fun m t =>
+    if t == 0 then m else
+    let dt := ((obs.getD t default).fix.ts - (obs.getD (t - 1) default).fix.ts).toNat
+    if dt == 0 then m
+    else max m ((qDist (obs.getD (t - 1) default).fix (obs.getD t default).fix + dt - 1) / dt)) 0
+  let routeAt := fun (t i j : Nat) =>
+    match ((routeOf.getD (t - 1) #[]).getD j #[]).getD i none with
+    | some (distUm, verts) =>
+      let dt := ((obs.getD t default).fix.ts - (obs.getD (t - 1) default).fix.ts).toNat
+      if P.boundBySpeed && distUm > ((fastest * dt + 2 * P.radiusUm : Nat) : Int) then none
+      else some (distUm, verts)
+    | none => none
+  -- A dead step: no route leads into it from any candidate a chain can have
+  -- reached (the forward frontier dies there). Bridged, every pair crosses it
+  -- at the same price and the chain starts afresh on its far side, so each
+  -- side is chosen as if the step were not there.
+  let dead : Array Bool := Id.run do
+    let mut dead := Array.replicate nObs false
+    if !P.bridgeDeadSteps then return dead
+    let mut reach : Array Bool := Array.replicate (obs.getD 0 default).cands.size true
+    for t in [1:nObs] do
+      let next := (Array.range (obs.getD t default).cands.size).map fun j =>
+        (Array.range reach.size).any fun i => reach.getD i false && (routeAt t i j).isSome
+      if next.any id then reach := next
+      else
+        dead := dead.set! t true
+        reach := next.map fun _ => true
+    return dead
   let Tr : MatchViterbi.Trellis := {
     T := nObs
     width := fun t => (obs.getD t default).cands.size
     emit := fun t j =>
       Verified.Hsmm.Score.val (emissionScaled ((obs.getD t default).cands.getD j default).dist)
     step := fun t i j =>
-      match ((routeOf.getD (t - 1) #[]).getD j #[]).getD i none with
+      if dead.getD t false then Verified.Hsmm.Score.val 0 else
+      match routeAt t i j with
       | none => Verified.Hsmm.Score.negInf
       | some (distUm, _) =>
         let prev := obs.getD (t - 1) default
@@ -1700,9 +1746,17 @@ def qMatchTrajectory (fixes : Array QPt) (ways : Array QWay)
   let mut wayUm : Array (Option String × Nat) := #[]
   let first := (obs.getD 0 default).cands.getD (chosen.getD 0 0) default
   let mut out : Array QPt := #[{ la := first.la, lo := first.lo, ts := (obs.getD 0 default).fix.ts }]
+  let mut unbacked : Array (Int × Int) := #[]
   for t in [1:nObs] do
-    match ((routeOf.getD (t - 1) #[]).getD (chosen.getD t 0) #[]).getD (chosen.getD (t - 1) 0) none with
-    | none => return none
+    match (if dead.getD t false then none else routeAt t (chosen.getD (t - 1) 0) (chosen.getD t 0)) with
+    | none =>
+      if !dead.getD t false then return none
+      -- The chord between the two chosen candidates, charged to no way.
+      let a := (obs.getD (t - 1) default).cands.getD (chosen.getD (t - 1) 0) default
+      let b := (obs.getD t default).cands.getD (chosen.getD t 0) default
+      let (t0, t1) := ((obs.getD (t - 1) default).fix.ts, (obs.getD t default).fix.ts)
+      out := qAppendInterpolated out #[{ la := a.la, lo := a.lo, ts := t0 }, { la := b.la, lo := b.lo, ts := t1 }] t0 t1
+      unbacked := unbacked.push (t0, t1)
     | some (_, verts) =>
       let segName := fun (cand : QCand) => (graph.segments.getD cand.si default).name
       let sa := segName ((obs.getD (t - 1) default).cands.getD (chosen.getD (t - 1) 0) default)
@@ -1732,7 +1786,7 @@ def qMatchTrajectory (fixes : Array QPt) (ways : Array QWay)
   let rawLen := qPathLength fixes
   if qPathLength cleanedArr * P.maxLenDen > rawLen * P.maxLenNum + P.maxLenSlackUm * P.maxLenDen then
     return none
-  return some { path := cleanedArr, routeDetail := out, wayUm }
+  return some { path := cleanedArr, routeDetail := out, wayUm, unbacked }
 
 /-- Match a walk leg: the walk profile, then trim, despike and splice. -/
 def qMatchWalkSegment (fixes : Array QPt) (ways : Array QWay)
@@ -2043,6 +2097,35 @@ private def rdDetail (r : Option QMatchResult) : Array QPt := (r.map (·.routeDe
 -- A run down the western half, where only `High Street` exists.
 #guard rdPath (qMatchRoadSegment rdStraight rdWays #[]) ==
   #[⟨515200000, -1300000, 1000⟩, ⟨515200000, -1274014, 1180⟩]
+
+-- A hole in the network: two stretches of one street 104 m apart, more than
+-- the profile bridges. The drive is matched on both and crosses the hole by a
+-- chord, reported as unbacked; without the bridge the hole costs the whole
+-- leg its match.
+private def holeWays : Array QWay :=
+  #[{ coords := #[⟨515200000, -1300000, 0⟩, ⟨515200000, -1285000, 0⟩], name := some "High Street" },
+    { coords := #[⟨515200000, -1270000, 0⟩, ⟨515200000, -1255000, 0⟩], name := some "High Street" }]
+private def holeFixes : Array QPt :=
+  #[⟨515200000, -1298000, 1000⟩, ⟨515200000, -1292000, 1030⟩, ⟨515200000, -1286000, 1060⟩,
+    ⟨515200000, -1269000, 1090⟩, ⟨515200000, -1263000, 1120⟩, ⟨515200000, -1257000, 1150⟩]
+#guard (qMatchRoadSegment holeFixes holeWays #[]).map (·.unbacked) == some #[(1060, 1090)]
+#guard ((rdPath (qMatchRoadSegment holeFixes holeWays #[]))[0]?.map (·.lo)) == some (-1298000)
+#guard ((rdPath (qMatchRoadSegment holeFixes holeWays #[])).back?.map (·.lo)) == some (-1257000)
+#guard (qMatchTrajectory holeFixes holeWays #[] { ROAD_QPROFILE with bridgeDeadSteps := false }).isNone
+
+-- A detour no fix reported: the only route between two fixes 120 m and 30 s
+-- apart runs 630 m round a loop. The leg's fastest step is that 120 m, so the
+-- route is none and the step a chord; unbounded, the routed line is so much
+-- longer than the fixes' that the leg is not matched at all.
+private def loopWays : Array QWay :=
+  #[{ coords := #[⟨515200000, -1300000, 0⟩, ⟨515226950, -1300000, 0⟩, ⟨515226950, -1282676, 0⟩,
+                  ⟨515200000, -1282676, 0⟩], name := some "Loop Road" }]
+private def loopFixes : Array QPt :=
+  #[⟨515200000, -1300000, 1000⟩, ⟨515200898, -1300000, 1030⟩, ⟨515200898, -1282676, 1060⟩,
+    ⟨515200000, -1282676, 1090⟩]
+#guard (qMatchRoadSegment loopFixes loopWays #[]).map (·.unbacked) == some #[(1030, 1060)]
+#guard (qMatchTrajectory loopFixes loopWays #[]
+  { ROAD_QPROFILE with boundBySpeed := false, bridgeDeadSteps := false }).isNone
 
 -- Buildings are inert at `buildingCrossFactor := 1`: a footprint over the
 -- eastern half changes nothing, so a road caller may pass its geometry layer.
