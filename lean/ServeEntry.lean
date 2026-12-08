@@ -2090,8 +2090,11 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
             , ("mode", Json.str (if unsure then "unknown" else s.mode))
             , ("placeId", match s.placeId with
                 | none => Json.null | some p => Lean.toJson p)
-            -- The chain's line when it re-lined the leg.
-            , ("lineName", match (byIdx.get? i).bind (·.line), s.lineName with
+            -- The chain's line when it re-lined the leg. Not the ride still
+            -- under way: the chain judges a line by its alight, which that
+            -- ride does not have yet, so the decoder's line stands.
+            , ("lineName", match (if i + 1 == segs.size && underWay then none
+                else (byIdx.get? i).bind (·.line)), s.lineName with
                 | some l, _ => Json.str l
                 | none, none => Json.null
                 | none, some l => Json.str l) ]
