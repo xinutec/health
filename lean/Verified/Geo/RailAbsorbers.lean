@@ -26,6 +26,8 @@ export Verified.Geo.SegmentMerge (effectiveMode)
 /-! ## `parseRailWayName` (rail-reconcile's) -/
 
 def RAIL_STATION_SEP : String := " → "
+/-- Where the alight stands in the label of a ride still under way. -/
+def RAIL_UNDER_WAY : String := "…"
 def RAIL_LINE_SEP : String := " · "
 
 /-- `board`, `alight`, and the line when a ` · ` suffix is present: `some ""`

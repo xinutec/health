@@ -96,6 +96,14 @@ fn a_day_in_progress_ends_at_its_last_observation() {
     let segs = answer["segments"].as_array().expect("segments");
     assert_eq!(segs.last().unwrap()["endTs"], serde_json::json!(T0 + 120));
     assert_eq!(answer["observedThrough"], serde_json::json!(T0 + 120));
+    // Its last segment has not ended, and says so: a ride there has no alight
+    // yet (`ServedJourneys.markUnderWay`). No earlier one is marked.
+    let marked: Vec<bool> = segs
+        .iter()
+        .map(|s| s["underWay"] == serde_json::json!(true))
+        .collect();
+    assert_eq!(marked.iter().filter(|m| **m).count(), 1, "{segs:?}");
+    assert!(marked[marked.len() - 1], "{segs:?}");
 }
 
 /// Before the day's first observation there is no minute to decode: no
@@ -130,6 +138,13 @@ fn a_day_that_is_over_is_decoded_whole() {
         .expect("a viable path");
     assert_eq!(over["segments"], whole["segments"]);
     assert!(over.get("observedThrough").is_none());
+    assert!(
+        over["segments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s.get("underWay").is_none())
+    );
     let last = whole["segments"].as_array().unwrap().last().unwrap()["endTs"].clone();
     assert_eq!(last, serde_json::json!(T0 + 1440 * 60));
 }

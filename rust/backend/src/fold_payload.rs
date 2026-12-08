@@ -1004,6 +1004,10 @@ pub fn build_day_request(cap: &Value, inputs: &Value) -> Result<Value> {
                 for k in ["boardTs", "alightTs"] {
                     o.insert(k.into(), h.get(k).cloned().unwrap_or(Value::Null));
                 }
+                // The last segment of a day in progress (`ServedJourneys.markUnderWay`).
+                if let Some(v) = h.get("underWay") {
+                    o.insert("underWay".into(), v.clone());
+                }
             }
         }
     }

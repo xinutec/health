@@ -45,7 +45,29 @@ def legOfState (s : DayState) : Leg :=
     mode := s.mode
     line := triple.bind (·.line)
     board := triple.map (·.board)
-    alight := triple.map (·.alight) }
+    alight := triple.bind fun t =>
+      if t.alight == Verified.Geo.RailAbsorbers.RAIL_UNDER_WAY then none else some t.alight }
+
+/-- The label of a ride still under way: its board station and its line. The
+alight the decoder names there is the last station passed. -/
+def underWayLabel (wayName : Option String) : Option String :=
+  (parseRailWayName wayName).map fun r =>
+    let pair := s!"{r.board}{Verified.Geo.RailAbsorbers.RAIL_STATION_SEP}{Verified.Geo.RailAbsorbers.RAIL_UNDER_WAY}"
+    match r.line with
+    | some l => s!"{pair}{Verified.Geo.RailAbsorbers.RAIL_LINE_SEP}{l}"
+    | none => pair
+
+/-- A day in progress whose last state is a ride: nobody has left it yet, so
+its label names no alight. The states before it are untouched. -/
+def markUnderWay (states : Array DayState) : Array DayState :=
+  match states.back? with
+  | some last =>
+    if last.mode == "train" || last.mode == "bus" then
+      match underWayLabel last.wayName with
+      | some l => states.pop.push { last with wayName := some l }
+      | none => states
+    else states
+  | none => states
 
 /-- A stay at a station beside a train or bus (waiting to board, changing,
 just alighted) is part of the trip, not a visit. A stay anywhere else ends the
@@ -92,6 +114,21 @@ private def st (a b : Int) (m : Mode) (way : Option String := none)
   { startTs := a, endTs := b, mode := m, wayName := way, city := city }
 
 private def TRAIN_LABEL : String := "Euston Square → King's Cross St Pancras · Circle Line"
+
+-- A ride still under way keeps its board station and line and names no alight;
+-- its journey leg has none either. A ride before it, and a day that ends on
+-- foot, are left as decoded.
+#guard (markUnderWay #[st 0 60 "walking", st 60 120 "train" (some TRAIN_LABEL)]).map (·.wayName)
+  == #[none, some "Euston Square → … · Circle Line"]
+#guard (markUnderWay #[st 0 60 "train" (some "Karlsruhe Hbf → Strasbourg")]).map (·.wayName)
+  == #[some "Karlsruhe Hbf → …"]
+#guard (markUnderWay #[st 0 60 "train" (some TRAIN_LABEL), st 60 120 "walking"]).map (·.wayName)
+  == #[some TRAIN_LABEL, none]
+#guard (markUnderWay #[st 0 60 "train" (some "Metropolitan Line")]).map (·.wayName)
+  == #[some "Metropolitan Line"]
+#guard (legOfState (st 0 60 "train" (some "Euston Square → … · Circle Line"))).alight == none
+#guard (legOfState (st 0 60 "train" (some "Euston Square → … · Circle Line"))).board == some "Euston Square"
+#guard (legOfState (st 0 60 "train" (some TRAIN_LABEL))).alight == some "King's Cross St Pancras"
 
 -- Two consecutive travelling states collapse into one journey spanning both.
 #guard (servedJourneys #[st 0 60 "walking", st 60 120 "train"]).size == 1

@@ -989,6 +989,11 @@ def dayResult (j : Json) : Json :=
     -- decode is not folded — the server answers that it is being decoded.
     if env.hmmDecode.isEmpty then
       throw "the day has no decode: a day folds from its decode"
+    -- The decode of a day in progress marks its last segment (`underWay`):
+    -- a ride there has not been left yet.
+    let rideUnderWay := ((← optArr envJson "hmmDecode").back?).any fun h =>
+      (h.getObjValAs? Bool "underWay").toOption == some true
+        && (h.getObjValAs? String "mode").toOption == some "train"
     let env := { env with hmmDecode :=
       refineDecoderBoundaries (joinRidesAcrossAboardWalks env.hmmDecode env.points) env.points }
     let segs := decoderSegs env.hmmDecode env.points env.hsmmPlaces
@@ -1070,6 +1075,7 @@ def dayResult (j : Json) : Json :=
     -- could compare different segment lists without saying so.
     let chain ← parseChain envJson out env.points env.displayFixes
     let (states, episodes) := DayEntry.Host.timed "dayChain" fun _ => Verified.Geo.DayChain.dayChain chain
+    let states := if rideUnderWay then Verified.Geo.ServedJourneys.markUnderWay states else states
     let base := [
       -- The decoder's segments as the fold received them, before the tail.
       ("segsSplit", Json.arr (segs.map segJson)),

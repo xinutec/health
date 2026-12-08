@@ -2079,6 +2079,7 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
             n := n + 1
             ts := ts + 60
           return if n == 0 then 0.0 else tot / Verified.FloatConst.natToFloat n
+        let underWay := (observedThroughOf j c.obs.size).isSome
         pure (segs.mapIdx (fun i s =>
           let conf := if wantPost then confidence s else 1.0
           let unsure : Bool := match unknownBelow with | some q => decide (conf < q) | none => false
@@ -2094,6 +2095,8 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
                 | some l, _ => Json.str l
                 | none, none => Json.null
                 | none, some l => Json.str l) ]
+            -- The last segment of a day in progress has not ended.
+            ++ (if i + 1 == segs.size && underWay then [("underWay", Json.bool true)] else [])
           -- A segment the resolver did not reach has no board/alight keys; a
           -- resolved one whose side could not be separated carries an explicit
           -- null. The stored `segments_json` keeps the difference.
