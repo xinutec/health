@@ -473,12 +473,13 @@ def firstCtxOf (T : Nat) (baseOf : Array Nat) (firstCtx : FloatArray) : FloatArr
       out := out.set! (li * T + t) (firstCtx.get! (bi * T + t))
   return out
 
-/-- Per duration slot and length, the duration prior's base. -/
-def durBase (c : Assemble.ModelContext) (maxJ : Nat) (legSlots reps : Array Nat) : FloatArray := Id.run do
+/-- Per duration slot and length, the duration prior's base by `prior`
+    (`Assemble.durPriorBase`, or `durPriorOpen` for a leg still under way). -/
+def durBase (prior : Nat → Nat → Float) (maxJ : Nat) (legSlots reps : Array Nat) : FloatArray := Id.run do
   let mut out := floats (legSlots.size * maxJ) journeyZero
   for (cls, slot) in legSlots.zipIdx do
     for d0 in [0:maxJ] do
-      out := out.set! (slot * maxJ + d0) (Assemble.durPriorBase c reps[cls]! (d0 + 1))
+      out := out.set! (slot * maxJ + d0) (prior reps[cls]! (d0 + 1))
   return out
 
 /-- The train legs' calling evidence (`StationStops`) under the record's
@@ -565,7 +566,10 @@ def buildTables (c : Assemble.ModelContext) (T maxJ jI : Nat)
     last := legOuter.map fun l => if isWaitLeg c l then negInf else legPrior c legs false jp.lastLeg l
     firstCtx := firstCtxOf T baseOf firstCtx, stationLeg := station, reachStarts := starts, reachMask := reachMask T station starts
     expectedMin, alightName, pairPathM, pairCalls
-    boardAt := boardAt c T g? fixes all keptIdx, durBaseF := durBase c maxJ legSlots reps
+    boardAt := boardAt c T g? fixes all keptIdx
+    durBaseF := durBase (Assemble.durPriorBase c) maxJ legSlots reps
+    openEnd := c.openEnd
+    durOpenF := if c.openEnd then durBase (Assemble.durPriorOpen c) maxJ legSlots reps else FloatArray.empty
     pairOk := pairOk c legList, mayEnd := legOuter.map fun l => !isWaitLeg c l, baseOk := okBase }
 
 end Verified.Hsmm.JourneyBuild

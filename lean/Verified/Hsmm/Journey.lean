@@ -123,6 +123,12 @@ structure Tables where
   /-- `best`'s table once computed (`cell[(d - 1) * T + e]`), for the path
       debugger; empty until then. -/
   cell : FloatArray := FloatArray.empty
+  /-- The day is in progress and ends at its last observation: a leg ending
+      there is still under way, and `legDur` there holds the duration prior of
+      one that is (`Assemble.durPriorOpen`). -/
+  openEnd : Bool := false
+  /-- `durOpenF[slot * maxJ + (d - 1)]`: that prior, for the debugger's parts. -/
+  durOpenF : FloatArray := FloatArray.empty
 
 /-- Whether leg `l` may begin at any minute: it boards at no station. -/
 @[inline] def Tables.free (tb : Tables) (l : Nat) : Bool := !tb.stationLeg[l]!
@@ -160,16 +166,30 @@ def pairLogPdf (d expected : Float) : Float :=
     s - (ap.get! e - ap.get! (start + 1))
   | _ => s
 
+/-- Whether a leg ending at `e` is still under way: the last minute of a day
+    in progress. -/
+@[inline] def Tables.openAt (tb : Tables) (e : Nat) : Bool := tb.openEnd && e + 1 == tb.T
+
+/-- What a leg still under way takes back: the last-leg prior its journey's
+    cell adds, as a journey under way has no last leg yet. A leg no journey
+    ends in keeps its `−∞`. -/
+@[inline] def openTerm (tb : Tables) (l e : Nat) : Float :=
+  if tb.openAt e then
+    let p := tb.last[l]!
+    if p == negInf then ZERO else ZERO - p
+  else ZERO
+
 /-- The leg's cell: its slot's cell, with the generic duration prior replaced
     by the pair's ride-time density where the leg has a pair at `e`, and its
-    calling evidence (`stopTerm`). -/
+    calling evidence (`stopTerm`). A leg still under way has no pair: where
+    the fixes put it now is not where the ride ends. -/
 @[inline] def legCell (tb : Tables) (l d e : Nat) : Float :=
   let slot := tb.legSlot[l]!
   let base := tb.legDur.get! ((slot * tb.maxJ + (d - 1)) * tb.T + e)
   let exp := tb.expectedMin.get! (l * tb.T + e)
-  let cell := if exp == negInf then base
+  let cell := if exp == negInf || tb.openAt e then base
     else base - tb.durBaseF.get! (slot * tb.maxJ + (d - 1)) + pairLogPdf (Verified.FloatConst.natToFloat d) exp
-  cell + stopTerm tb l d e
+  cell + stopTerm tb l d e + openTerm tb l e
 
 /-- Leg `l`'s own score over the `d` minutes ending at `e`, whatever came
     before it: its emissions, entry prior, board term and cell. -/

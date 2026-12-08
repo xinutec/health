@@ -452,6 +452,7 @@ per-minute forms below remain for a fitless mode.
 | Transition   | Self-loop (HSMM duration-aware) | log(0.95) cross-mass split        | Wired    |
 | Transition   | Hour-of-day entry boost      | `focus_places.hour_profile`         | Wired    |
 | Segment      | Per-mode duration Gamma      | Hand-tuned from empirical histograms | Wired    |
+| Segment      | The segment still under way at the end of a day in progress | The Gamma's survival at its length so far, not its density; its journey takes no last-leg prior and no ride-time pair (`durPriorOpen`, `Journey.openTerm`) | Wired |
 | Pre-process  | GPS outlier filter           | Cluster-median 2 km deviation, speed-rescued | Wired |
 | Pre-process  | GPS QC (anchor walk)         | Velocity pipeline `qualityFilterGps`| Wired    |
 

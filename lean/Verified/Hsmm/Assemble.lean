@@ -72,6 +72,9 @@ structure ModelContext where
   priors : Mode → Emissions.ModePrior := Emissions.modePriors
   /-- The duration Gamma per mode, likewise. -/
   fits : Mode → GammaFit := baselineFit
+  /-- The day is in progress and `obs` ends at its last observation: the
+      segment at its end is still under way (`durPriorOpen`). -/
+  openEnd : Bool := false
   /-- The mainline's duration (`unknown_rail`), when fitted apart from the
       named lines': a TGV and a Tube hop are not one length distribution. -/
   mainlineFit : Option GammaFit := none
@@ -453,9 +456,10 @@ def initAt (c : ModelContext) (s : Nat) : Float :=
   | none => negInf
 
 /-- The half of `durAt` that does not depend on the segment end: the state
-    mode's duration prior at `d`. One per `(s, d)`; `durAtFrom` finishes each
-    `e` from it; `durAt` is the two composed. -/
-def durPriorBase (c : ModelContext) (s d : Nat) : Float :=
+    mode's duration prior at `d`, by `logp`. One per `(s, d)`; `durAtFrom`
+    finishes each `e` from it; `durAt` is the two composed. -/
+def durPriorWith (logp : Float → GammaFit → Float → Float → Float)
+    (c : ModelContext) (s d : Nat) : Float :=
   match c.states[s]? with
   | none => negInf
   | some st =>
@@ -466,9 +470,26 @@ def durPriorBase (c : ModelContext) (s d : Nat) : Float :=
       | none => c.fits st.mode
     let isWait := st.lineName == some WAIT_MARK
     let fit := if isWait then c.waitFit.getD fit else fit
-    c.weights.duration * Duration.logDurationProbWith d.toFloat fit
+    c.weights.duration * logp (Verified.FloatConst.natToFloat d) fit
       (if isWait then c.waitMin else Duration.minDurationByMode st.mode)
       Duration.HARD_FLOOR_LOG_PROB
+
+def durPriorBase (c : ModelContext) (s d : Nat) : Float :=
+  durPriorWith Duration.logDurationProbWith c s d
+
+/-- `durPriorBase` for a segment still under way: that it lasts `d` minutes or
+    more (`Duration.logDurationOpenWith`). -/
+def durPriorOpen (c : ModelContext) (s d : Nat) : Float :=
+  durPriorWith Duration.logDurationOpenWith c s d
+
+/-- Whether a segment ending at minute `e` is still under way: the last
+    minute of a day in progress. Scored as if it ended there, a long stay
+    costs as much to continue as to leave, and a ride must have just ended. -/
+def openAt (c : ModelContext) (e : Nat) : Bool := c.openEnd && e + 1 == c.obs.size
+
+/-- The duration prior of a segment of `d` minutes ending at `e`. -/
+def durPriorAt (c : ModelContext) (s d e : Nat) : Float :=
+  if openAt c e then durPriorOpen c s d else durPriorBase c s d
 
 /-- A segment of mode `base` read minute by minute as its own activity or as
     `alt`'s (a spell entered at `aIn`, kept at `pStay`), the first and last
@@ -634,10 +655,10 @@ theorem durAtFrom_eq_W (c : ModelContext) (s d e : Nat) (base : Float) :
   cases c.states[s]? <;> rfl
 
 /-- `duration(s, d, obs[e])`: duration prior, train-hop relaxation and segment
-    emission. Defined as `durPriorBase` then `durAtFrom`, so the hoisted decoder
+    emission. Defined as `durPriorAt` then `durAtFrom`, so the hoisted decoder
     and this reference cannot drift. -/
 def durAt (c : ModelContext) (s d e : Nat) : Float :=
-  durAtFrom c s d e (durPriorBase c s d)
+  durAtFrom c s d e (durPriorAt c s d e)
 
 /-- What a transition into a stay gives back (`ModelContext.stayEntryLog`);
     `0` otherwise. -/
@@ -716,6 +737,15 @@ private def trainsN : Float := Verified.FloatConst.natToFloat (ctxU.states.filte
 -- durAt: coverage resolution drives the one-stop-hop relaxation of the sub-floor.
 #guard durAt ctxC jubIdx 1 0 == 0                          -- covered sub-floor hop → relaxed
 #guard durAt ctxU jubIdx 1 0 == -10                        -- uncovered → hard floor
+
+-- A stay still under way at the end of a day in progress is scored by having
+-- lasted that long, far above its having ended this minute; any earlier end,
+-- and a day that is over, keep the density.
+private def ctxOpen : ModelContext := { ctxU with openEnd := true }
+#guard durPriorAt ctxOpen statIdx 200 0 == durPriorOpen ctxU statIdx 200
+#guard durPriorOpen ctxU statIdx 200 > durPriorBase ctxU statIdx 200 + 4
+#guard durPriorAt ctxOpen statIdx 200 1 == durPriorBase ctxU statIdx 200
+#guard durPriorAt ctxU statIdx 200 0 == durPriorBase ctxU statIdx 200
 
 -- transAt: the `−∞` hard-zero short-circuit survives the chain-context layer.
 #guard transAt ctxU statIdx noneIdx 0 == negInf  -- stat@5 → stat@none

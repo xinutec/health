@@ -793,6 +793,16 @@ private def parseFitted (flags : Json) : FittedTables :=
   let waitMin := (waitFitFloor.bind (·.2)).getD (Verified.Hsmm.Duration.minDurationByMode .stationary)
   { priors, fits, mainlineFit, waitFit, waitMin }
 
+/-- Where the decode of a day in progress ends: the end of the last of its `T`
+    minutes. `none` for a whole day (`Observation.observedMinutes`). -/
+private def observedThroughOf (j : Json) (T : Nat) : Option Int := do
+  let v ← (j.getObjVal? "observation").toOption
+  let start ← (v.getObjValAs? Int "startUtc").toOption
+  let now ← (v.getObjValAs? Int "nowTs").toOption
+  let ctx ← (v.getObjVal? "localCtx" >>= (·.getArr?)).toOption
+  let _ ← Verified.Hsmm.Observation.observedMinutes start ctx.size now none
+  some (start + Int.ofNat T * Verified.Hsmm.Observation.SECONDS_PER_MINUTE)
+
 private def parseAssemble (j : Json) : Except String (Verified.Hsmm.Assemble.ModelContext × Nat) := do
   -- `observation` wins when both are present: it is what the tensor would be
   -- built from anyway, so it cannot be stale.
@@ -929,7 +939,8 @@ private def parseAssemble (j : Json) : Except String (Verified.Hsmm.Assemble.Mod
   let lineProxBest := Verified.Hsmm.Assemble.lineProxBestTable ctx
   let (pairPref, pairBoundary) := Verified.Hsmm.Assemble.pairTables ctx
   let stayMoveCorr := Verified.Hsmm.Assemble.stayMoveTable ctx maxD
-  return ({ ctx with lineProxBest, pairPref, pairBoundary, stayMoveCorr }, maxD)
+  return ({ ctx with lineProxBest, pairPref, pairBoundary, stayMoveCorr
+                     openEnd := (observedThroughOf j obs.size).isSome }, maxD)
 
 
 /-- Encode a quantised score into the packed `Nat` (`enc`: -∞ ↦ 0, `v ↦ v + 2^61`),
@@ -1233,10 +1244,13 @@ private def buildDurations (c : Verified.Hsmm.Assemble.ModelContext) (T S maxD h
     for d0 in [0:maxD] do
       -- The gamma prior once per (class, d) (`durAt` is the two composed); each delta
       -- is taken against it, so a cell is its class's cell at `e`.
-      let bases := reps.map fun rep => Verified.Hsmm.Assemble.durPriorBase c rep (d0 + 1)
-      let qRefs := bases.map fun base =>
+      let closed := reps.map fun rep => Verified.Hsmm.Assemble.durPriorBase c rep (d0 + 1)
+      let qRefs := closed.map fun base =>
         match quant base with
           | some v => qiOf v | none => 0
+      -- A segment at the end of a day in progress is still under way.
+      let stillOpen := if c.openEnd
+        then reps.map fun rep => Verified.Hsmm.Assemble.durPriorOpen c rep (d0 + 1) else closed
       -- A segment of `d0 + 1` minutes ends at minute `d0` at the earliest, and
       -- no sweep reads the cells before that, so the triangle is skipped. Below
       -- `f` the cells are the previous build's.
@@ -1250,6 +1264,7 @@ private def buildDurations (c : Verified.Hsmm.Assemble.ModelContext) (T S maxD h
         let dv := w.map fun w => Verified.Hsmm.SegmentEmission.dispPrep
           (Verified.Hsmm.SegmentEmission.dispVector c.segEm.p (d0 + 1) w)
         let cov := covered[e]!
+        let bases := if Verified.Hsmm.Assemble.openAt c e then stillOpen else closed
         for cls in [0:nC] do
           -- The journey's cell waits for the inner pass (below).
           if jCls == some cls then continue
@@ -1642,7 +1657,7 @@ private def segScoreJson (c : Verified.Hsmm.Assemble.ModelContext) (dj : Json)
       Json.mkObj [
         ("state", Json.str key), ("d", Lean.toJson d), ("legs", legs),
         ("entry", fl entry), ("emit", fl emit), ("cell", fl cell),
-        ("durPrior", fl (Verified.Hsmm.Assemble.durPriorBase c s d)),
+        ("durPrior", fl (Verified.Hsmm.Assemble.durPriorAt c s d last)),
         ("segParts", Json.mkObj ((Verified.Hsmm.Assemble.segEmParts c s d
           (Verified.Hsmm.SegmentEvidence.windowAt c.obs c.stepPref d last)
           (Verified.Hsmm.SegmentEmission.statsAt c.segPref d last)).map fun (k, v) => (k, fl v))),
@@ -1709,7 +1724,7 @@ private def pathDebugJson (c : Verified.Hsmm.Assemble.ModelContext) (path : Arra
         ("trans", fl trans), ("entry", fl entry), ("emit", fl emit), ("dur", fl dur),
         -- `dur`'s parts: the mode's duration prior and the segment-level
         -- emissions; the rest is the train-hop relaxation and `SegmentEvidence`.
-        ("durPrior", fl (Verified.Hsmm.Assemble.durPriorBase c seg.state seg.dur)),
+        ("durPrior", fl (Verified.Hsmm.Assemble.durPriorAt c seg.state seg.dur last)),
         ("segEm", fl (Verified.Hsmm.Assemble.segEmAt c seg.state seg.dur last)),
         ("segParts", Json.mkObj ((Verified.Hsmm.Assemble.segEmParts c seg.state seg.dur
           (Verified.Hsmm.SegmentEvidence.windowAt c.obs c.stepPref seg.dur last)
@@ -1774,7 +1789,8 @@ private def journeyDebugJson (c : Verified.Hsmm.Assemble.ModelContext)
         ("board", fl x.board), ("cell", fl x.cell), ("expectedMin", fl x.expectedMin),
         -- The cell's parts: the duration term (pair density or generic prior),
         -- the segment terms, the calling evidence.
-        ("cellParts", Json.mkObj [("dur", fl x.cellDur), ("seg", fl x.cellSeg), ("stop", fl x.cellStop)]),
+        ("cellParts", Json.mkObj [("dur", fl x.cellDur), ("seg", fl x.cellSeg), ("stop", fl x.cellStop),
+          ("open", fl x.cellOpen)]),
         -- A forced leg is scored whether or not the trellis could start it
         -- here: `false` names a path the decoder was never offered.
         ("reach", Json.bool (tb.reachMask.getD (x.leg * tb.T + x.start) true)),
@@ -1842,16 +1858,6 @@ private def journeyDebugJson (c : Verified.Hsmm.Assemble.ModelContext)
     -- Station legs the fixes give no start: built, and on no path.
     ("startless", Json.arr (((Array.range tb.legs.size).filter fun l =>
       tb.stationLeg[l]! && tb.reachStarts[l]!.isEmpty).map fun l => Json.str (tb.legName.getD l "?")))]
-
-/-- Where the decode of a day in progress ends: the end of the last of its `T`
-    minutes. `none` for a whole day (`Observation.observedMinutes`). -/
-private def observedThroughOf (j : Json) (T : Nat) : Option Int := do
-  let v ← (j.getObjVal? "observation").toOption
-  let start ← (v.getObjValAs? Int "startUtc").toOption
-  let now ← (v.getObjValAs? Int "nowTs").toOption
-  let ctx ← (v.getObjVal? "localCtx" >>= (·.getArr?)).toOption
-  let _ ← Verified.Hsmm.Observation.observedMinutes start ctx.size now none
-  some (start + Int.ofNat T * Verified.Hsmm.Observation.SECONDS_PER_MINUTE)
 
 /-- A day in progress with nothing observed yet decodes to no segments: there is
     no minute to decode, which is an answer and not a failed decode. -/
@@ -2191,7 +2197,7 @@ private def todayFrontier (old : TodayState) (obs : Array Verified.Hsmm.Observat
     | none, none => some []
     | some a, some b =>
       let prefixMin := fun (k : Nat) => k % (T + 1) - 1
-      if a.T == b.T && a.maxJ == b.maxJ && a.journey == b.journey && a.legs == b.legs
+      if a.T == b.T && a.openEnd == b.openEnd && a.maxJ == b.maxJ && a.journey == b.journey && a.legs == b.legs
           && a.legName == b.legName && a.legStation == b.legStation && a.legNode == b.legNode
           && a.baseOf == b.baseOf && a.nBase == b.nBase && a.legSlot == b.legSlot
           && a.stationLeg == b.stationLeg
