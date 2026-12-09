@@ -1,6 +1,8 @@
 //! `decode_freshness`: what a day's inputs reach, when a decode stands, and the
 //! queue key.
-use backend::decode_freshness::{Reach, parse_key, queue_key, reach, stands};
+use backend::decode_freshness::{
+    Reach, VIEW_REFRESH_S, behind_the_phone, parse_key, queue_key, reach, stands,
+};
 
 #[test]
 fn the_reach_is_the_watch_while_it_syncs() {
@@ -110,6 +112,23 @@ fn a_decode_of_a_day_in_progress_does_not_outlive_the_day() {
     assert!(!stands(60_000, Some(60_000), Some(59_940), ended));
     // A whole-day decode with the same reach stands.
     assert!(stands(60_000, Some(60_000), None, ended));
+}
+
+#[test]
+fn a_read_finds_a_day_in_progress_behind_once_the_phone_is_ahead() {
+    // Decoded to 60 000 and the phone has gone on: a reader waits for the
+    // watch no longer than `VIEW_REFRESH_S`.
+    assert!(!behind_the_phone(
+        Some(60_000),
+        Some(60_000 + VIEW_REFRESH_S - 1)
+    ));
+    assert!(behind_the_phone(
+        Some(60_000),
+        Some(60_000 + VIEW_REFRESH_S)
+    ));
+    // A whole-day decode has no end to be behind, and no fix is no news.
+    assert!(!behind_the_phone(None, Some(999_999)));
+    assert!(!behind_the_phone(Some(60_000), None));
 }
 
 #[test]

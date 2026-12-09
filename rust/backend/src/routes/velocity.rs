@@ -276,9 +276,10 @@ pub async fn compute_with(
     // A day whose stored decode does not stand for these inputs is queued for
     // the decode worker; this read serves what is stored. Judged on the home
     // zone's day, as `decode-day` records it.
-    if let Ok(home) = timezone::date_bounds_utc(date, Some(&home_tz)) {
-        backend_queue_if_stale(&st.pool, user_id, date, home.end_utc, &inputs).await;
-    }
+    let queued = match timezone::date_bounds_utc(date, Some(&home_tz)) {
+        Ok(home) => backend_queue_if_stale(&st.pool, user_id, date, home.end_utc, &inputs).await,
+        Err(_) => false,
+    };
     mark(&mut timing, "load");
     for (name, ms) in load_split {
         timing.insert(format!("load.{name}"), json!(ms));
@@ -380,7 +381,7 @@ pub async fn compute_with(
         Err(e) => tracing::warn!(date, error = %format!("{e:#}"), "rail fill scan failed"),
     }
 
-    Ok(json!({
+    let mut body = json!({
         "points": h.points.iter().map(|p| json!({
             "ts": p.ts, "lat": p.lat, "lon": p.lon,
             "speedKmh": p.speed_kmh, "bearing": p.bearing,
@@ -407,7 +408,13 @@ pub async fn compute_with(
         "timing": timing_with(
             &timing, folded.asks.len(), folded.answered(), mirror_queries, db_ms, lean_ms,
         ),
-    }))
+    });
+    // A newer decode of this day is on its way (it was queued above): the
+    // reader asks again for it. Only where true, as `decoding` is.
+    if queued {
+        body["refreshing"] = json!(true);
+    }
+    Ok(body)
 }
 
 /// The phase timings plus the fold's cost; `asks` and `answered` are counts of
@@ -552,15 +559,16 @@ fn map_error(e: &anyhow::Error) -> Response {
         .into_response()
 }
 
-/// `decode_freshness::queue_if_stale` at what these inputs reach. A failed read
-/// of the newest fix is logged and read as none: the watch's reach alone.
+/// `decode_freshness::queue_if_stale` at what these inputs reach, and whether
+/// it queued the day. A failed read of the newest fix is logged and read as
+/// none: the watch's reach alone.
 async fn backend_queue_if_stale(
     pool: &sqlx::MySqlPool,
     user_id: &str,
     date: &str,
     day_end_utc: i64,
     inputs: &Value,
-) {
+) -> bool {
     let last_report = match crate::classification_inputs::last_report(pool, user_id).await {
         Ok(t) => t,
         Err(e) => {
@@ -576,5 +584,5 @@ async fn backend_queue_if_stale(
         last_report,
         chrono::Utc::now().timestamp(),
     );
-    crate::decode_freshness::queue_if_stale(pool, user_id, date, reach).await;
+    crate::decode_freshness::queue_if_stale(pool, user_id, date, reach, last_report).await
 }

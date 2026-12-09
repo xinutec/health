@@ -1176,7 +1176,9 @@ async fn next_stale_day(
             }
             let end = backend::timezone::date_bounds_utc(&date, Some(&tz))?.end_utc;
             let reach = fresh::reach(end, steps_through, last_report, now.timestamp());
-            if fresh::freshness(pool, &user_id, &date, reach).await? != fresh::Freshness::Current {
+            if fresh::freshness(pool, &user_id, &date, reach, None).await?
+                != fresh::Freshness::Current
+            {
                 // Through the queue, so its attempts are counted.
                 queue::record(pool, fresh::QUEUE_KIND, &fresh::queue_key(&user_id, &date)).await;
                 return Ok(Some((user_id, date)));

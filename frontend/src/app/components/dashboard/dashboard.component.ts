@@ -1,4 +1,16 @@
-import { Component, type OnDestroy, type OnInit, computed, effect, inject, resource, signal, ChangeDetectionStrategy } from "@angular/core";
+import {
+	Component,
+	DOCUMENT,
+	type OnDestroy,
+	type OnInit,
+	computed,
+	effect,
+	inject,
+	resource,
+	signal,
+	untracked,
+	ChangeDetectionStrategy,
+} from "@angular/core";
 import { DecimalPipe, KeyValuePipe } from "@angular/common";
 import { ActivatedRoute, Router } from "@angular/router";
 import { Subscription } from "rxjs";
@@ -151,6 +163,12 @@ export interface LoadTimings {
 /** How often a day still being decoded is asked for again: a decode takes a
  *  minute or two. */
 const DECODING_RETRY_MS = 30_000;
+/** How many times in a row a day whose newer decode is on its way is fetched
+ *  again in the background: three minutes, then a failed decode is left to the
+ *  next visit. */
+const QUIET_REFRESH_MAX = 6;
+/** Coming back to the app refetches today when what is shown is older. */
+const RETURN_REFRESH_AFTER_MS = 60_000;
 
 @Component({
 	selector: "app-dashboard",
@@ -213,6 +231,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	readonly health = inject(HealthService);
 	private readonly route = inject(ActivatedRoute);
 	private readonly router = inject(Router);
+	private readonly doc = inject(DOCUMENT);
 	private querySub: Subscription | null = null;
 
 	/** True iff this dashboard instance is rendering a share URL.
@@ -365,7 +384,23 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	readonly spo2 = computed(() => this.windowData.value().spo2);
 	readonly sleepStages = computed(() => this.displayedDay().stages);
 	readonly intradayHr = computed(() => this.displayedDay().hr);
-	readonly velocity = computed(() => this.displayedDay().velocity);
+	/** The day's velocity fetched again in the background (`quietRefresh`): a
+	 *  newer decode shown without the loading dim. For the day and options it
+	 *  was fetched under only, and dropped when the day loads anew. */
+	private readonly refreshed = signal<{ date: string; walkMatch: boolean; velocity: VelocityData } | null>(null);
+	/** Background fetches in a row since the day last loaded or was returned to. */
+	private readonly quietTries = signal(0);
+	/** When the velocity on screen arrived, ms. */
+	private velocityAt = 0;
+	readonly velocity = computed(() => {
+		const r = this.refreshed();
+		const current =
+			r !== null &&
+			this.dayData.status() === "resolved" &&
+			r.date === this.selectedDate() &&
+			r.walkMatch === this.walkMatch();
+		return current ? r.velocity : this.displayedDay().velocity;
+	});
 	/** The tables this view failed to load, as a phrase, or "" when none did. */
 	readonly missingTables = computed(() =>
 		listOf([...this.displayedDay().failed, ...this.daySummary.value().failed, ...this.windowData.value().failed]),
@@ -452,6 +487,10 @@ export class DashboardComponent implements OnInit, OnDestroy {
 		effect(() => {
 			if (this.dayData.status() === "resolved") {
 				this.lastDay.set(this.dayData.value());
+				// A full load supersedes anything fetched in the background.
+				this.refreshed.set(null);
+				this.quietTries.set(0);
+				this.velocityAt = Date.now();
 				this.hasLoadedOnce.set(true);
 				// The resolved value is for the current request key (selectedDate),
 				// so this is the date now on screen. Drives the map's fit key.
@@ -470,6 +509,28 @@ export class DashboardComponent implements OnInit, OnDestroy {
 			const t = setTimeout(() => this.dayData.reload(), DECODING_RETRY_MS);
 			onCleanup(() => clearTimeout(t));
 		});
+		// A day whose newer decode is on its way (`refreshing`) is fetched again
+		// in the background until it lands: the walk or ride under way catches
+		// up without the reader asking, and without the loading dim.
+		effect((onCleanup) => {
+			if (this.velocity()?.refreshing !== true || this.dayLoading()) return;
+			if (untracked(() => this.quietTries()) >= QUIET_REFRESH_MAX) return;
+			const t = setTimeout(() => {
+				this.quietTries.update((n) => n + 1);
+				void this.quietRefresh();
+			}, DECODING_RETRY_MS);
+			onCleanup(() => clearTimeout(t));
+		});
+		// Coming back to the app on today: what is on screen was fetched when
+		// it was last looked at.
+		const onVisible = (): void => {
+			if (this.doc.visibilityState !== "visible" || !this.isToday() || !this.showsLocation()) return;
+			if (this.dayData.isLoading() || Date.now() - this.velocityAt < RETURN_REFRESH_AFTER_MS) return;
+			this.quietTries.set(0);
+			void this.quietRefresh();
+		};
+		this.doc.addEventListener("visibilitychange", onVisible);
+		this.removeVisibilityListener = () => this.doc.removeEventListener("visibilitychange", onVisible);
 		effect((onCleanup) => {
 			if (!this.isToday()) {
 				// A past day has no live marker or tail.
@@ -624,6 +685,25 @@ export class DashboardComponent implements OnInit, OnDestroy {
 
 	ngOnDestroy(): void {
 		this.querySub?.unsubscribe();
+		this.removeVisibilityListener();
+	}
+
+	private removeVisibilityListener: () => void = () => undefined;
+
+	/** Fetch the day on screen again without the loading state: the newer
+	 *  velocity replaces the shown one when it arrives, if the reader is still
+	 *  on that day. A failure leaves what is shown. */
+	private async quietRefresh(): Promise<void> {
+		const date = this.selectedDate();
+		const walkMatch = this.walkMatch();
+		try {
+			const velocity = await this.health.getVelocity(date, undefined, walkMatch);
+			if (date !== this.selectedDate() || walkMatch !== this.walkMatch() || this.dayData.isLoading()) return;
+			this.velocityAt = Date.now();
+			this.refreshed.set({ date, walkMatch, velocity });
+		} catch {
+			// What is on screen stands; the next visit asks again.
+		}
 	}
 
 	/** Step the selected day by `delta`. Applies the step to state

@@ -436,6 +436,40 @@ describe("DashboardComponent — a day still being decoded", () => {
 	const q = (fixture: ComponentFixture<unknown>, sel: string): Element | null =>
 		(fixture.nativeElement as HTMLElement).querySelector(sel);
 
+	it("fetches a day whose newer decode is on its way again, without the loading state", async () => {
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+		try {
+			const mock = makeHealthMock();
+			const fixture = setup(mock);
+			const cmp = fixture.componentInstance;
+			await boot(fixture);
+			const first = { ...vel(), refreshing: true };
+			mock.pending.get(todayLocal())?.resolve(first);
+			await pump(fixture);
+			expect(cmp.velocity(), "the stored day is shown meanwhile").toBe(first);
+			const asked = mock.pending.get(todayLocal());
+
+			// After the retry interval the day is asked for again, in the
+			// background: nothing dims while it is on its way.
+			vi.advanceTimersByTime(30_000);
+			await pump(fixture);
+			const again = mock.pending.get(todayLocal());
+			expect(again, "asked again").not.toBe(asked);
+			expect(cmp.dayLoading(), "no loading state for a background fetch").toBe(false);
+			const newer = vel();
+			again?.resolve(newer);
+			await pump(fixture);
+			expect(cmp.velocity(), "the newer day replaces the shown one").toBe(newer);
+
+			// It has landed: nothing asks again.
+			vi.advanceTimersByTime(120_000);
+			await pump(fixture);
+			expect(mock.pending.get(todayLocal()), "no further fetch").toBe(again);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("says the day is being decoded in place of the timeline, and asks again", async () => {
 		// Fake time that also runs with real time, so the fixture helpers
 		// still settle while the retry interval can be jumped.

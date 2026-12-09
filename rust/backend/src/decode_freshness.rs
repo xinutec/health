@@ -13,7 +13,9 @@
 //!
 //! A day in progress is decoded through its last observation and no further
 //! (`observed_through`; `Verified.Hsmm.Observation.observedMinutes`): such a
-//! decode is stale once the day is over, whatever the watch did.
+//! decode is stale once the day is over, whatever the watch did. A read of
+//! it also finds it stale once the phone is `VIEW_REFRESH_S` ahead of that
+//! end: a walk or a ride somebody is looking at does not wait for the watch.
 use anyhow::{Context, Result};
 use sqlx::MySqlPool;
 
@@ -88,6 +90,17 @@ pub fn stands(
         && reach.inputs - stored_inputs < WATCH_SYNC_PERIOD_S
 }
 
+/// How far the phone's newest fix may run past the end of a day in progress's
+/// decode before a read has it decoded again. A cost setting: each decode is
+/// seconds of the worker's one CPU, spent only while somebody reads the day.
+pub const VIEW_REFRESH_S: i64 = 300;
+
+/// Whether a decode that ended at `observed_through` is behind the phone's
+/// newest fix by a reader's measure. A whole-day decode never is.
+pub fn behind_the_phone(observed_through: Option<i64>, newest_fix: Option<i64>) -> bool {
+    matches!((observed_through, newest_fix), (Some(end), Some(fix)) if fix - end >= VIEW_REFRESH_S)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freshness {
     /// The stored decode saw everything the inputs hold.
@@ -99,12 +112,15 @@ pub enum Freshness {
     Missing,
 }
 
-/// The stored decode against the inputs' `reach`.
+/// The stored decode against the inputs' `reach`; and, for a read, against
+/// the phone's newest fix (`viewed`, `behind_the_phone`). The decode watch
+/// passes none: unread, a day waits for the watch's sync.
 pub async fn freshness(
     pool: &MySqlPool,
     user_id: &str,
     date: &str,
     reach: Reach,
+    viewed: Option<i64>,
 ) -> Result<Freshness> {
     let row: Option<(Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
         "SELECT inputs_through, steps_through, observed_through FROM decoded_days \
@@ -119,19 +135,34 @@ pub async fn freshness(
     Ok(match row {
         None => Freshness::Missing,
         Some((None, ..)) => Freshness::Stale,
-        Some((Some(inputs), steps, through)) if stands(inputs, steps, through, reach) => {
+        Some((Some(inputs), steps, through))
+            if stands(inputs, steps, through, reach) && !behind_the_phone(through, viewed) =>
+        {
             Freshness::Current
         }
         Some(_) => Freshness::Stale,
     })
 }
 
-/// Queue the day when its decode does not stand. Errors are logged, not
-/// returned: the read serves the day either way, and the next read asks again.
-pub async fn queue_if_stale(pool: &MySqlPool, user_id: &str, date: &str, reach: Reach) {
-    match freshness(pool, user_id, date, reach).await {
-        Ok(Freshness::Current) => {}
-        Ok(_) => crate::fetch_queue::record(pool, QUEUE_KIND, &queue_key(user_id, date)).await,
-        Err(e) => eprintln!("decode queue: could not judge {user_id} {date}: {e:#}"),
+/// Queue the day a read found without a decode that stands, and say whether
+/// it was queued. Errors are logged, not returned: the read serves the day
+/// either way, and the next read asks again.
+pub async fn queue_if_stale(
+    pool: &MySqlPool,
+    user_id: &str,
+    date: &str,
+    reach: Reach,
+    newest_fix: Option<i64>,
+) -> bool {
+    match freshness(pool, user_id, date, reach, newest_fix).await {
+        Ok(Freshness::Current) => false,
+        Ok(_) => {
+            crate::fetch_queue::record(pool, QUEUE_KIND, &queue_key(user_id, date)).await;
+            true
+        }
+        Err(e) => {
+            eprintln!("decode queue: could not judge {user_id} {date}: {e:#}");
+            false
+        }
     }
 }

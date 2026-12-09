@@ -280,6 +280,9 @@ export interface VelocityData {
   /** The day has never been decoded and is being decoded now: its track and
    *  batteries are here, its states and journeys are not yet. */
   decoding?: boolean;
+  /** A newer decode of the day is on its way: the day shown stands, and is
+   *  worth asking for again shortly. */
+  refreshing?: boolean;
 }
 
 /** The most recent location fix — for the live "where are they now"
