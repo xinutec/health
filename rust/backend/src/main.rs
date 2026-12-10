@@ -601,7 +601,7 @@ async fn check() -> Result<()> {
         .clone()
         .unwrap_or_else(|| classification_inputs::DAY_NEXTCLOUD_BASE_URL.to_string());
     let pt = backend::nextcloud::phonetrack::PhoneTrack::open(
-        reqwest::Client::new(),
+        backend::http::client()?,
         &pool,
         &base_url,
         &user,

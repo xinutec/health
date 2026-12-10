@@ -69,7 +69,7 @@ pub(crate) async fn refresh_focus_places_one(
     // production (a real state for the sync).
     let nc_base_url = backend::config::focus_nc_base_url();
     let ctx = backend::nextcloud::phonetrack::PhoneTrack::open(
-        reqwest::Client::new(),
+        backend::http::client()?,
         pool,
         &nc_base_url,
         user_id,
@@ -639,7 +639,7 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
         .await
         .context("connecting to the database")?;
     backend::schema::migrate(&pool).await?;
-    let st = backend::state::AppState::new(pool.clone(), cfg, reqwest::Client::new());
+    let st = backend::state::AppState::new(pool.clone(), cfg, backend::http::client()?);
 
     let users: Vec<String> = sqlx::query_scalar("SELECT user_id FROM nc_tokens")
         .fetch_all(&pool)
@@ -911,7 +911,7 @@ pub(crate) async fn relation_route_geometry(
         b = esc(board),
         a = esc(alight),
     );
-    let client = reqwest::Client::new();
+    let client = backend::http::client()?;
     let els = match overpass_elements(&client, &query).await {
         Ok(els) => els,
         Err(err) => {
@@ -1126,7 +1126,7 @@ pub(crate) async fn refresh_rail_stops(dry_run: bool) -> Result<()> {
         due.len(),
         plan.tiles.len()
     );
-    let client = reqwest::Client::new();
+    let client = backend::http::client()?;
     let h = mirror_fetch(&client, "rail", &due).await?;
     eprintln!(
         "refresh-rail-stops: {} relations, {}",
@@ -1320,7 +1320,7 @@ pub(crate) async fn refresh_bus_routes(dry_run: bool) -> Result<()> {
         due.len(),
         plan.tiles.len()
     );
-    let client = reqwest::Client::new();
+    let client = backend::http::client()?;
     let h = mirror_fetch(&client, "bus", &due).await?;
     eprintln!(
         "refresh-bus-routes: {} routes, {}",

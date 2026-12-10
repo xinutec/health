@@ -400,7 +400,7 @@ pub async fn run() -> Result<()> {
     let Some(creds) = GoogleCreds::from_env() else {
         anyhow::bail!("GH_CLIENT_ID, GH_CLIENT_SECRET and GH_REFRESH_TOKEN must all be set");
     };
-    let http = reqwest::Client::new();
+    let http = crate::http::client()?;
     let token = super::oauth::access_token(&http, &creds)
         .await
         .context("minting a Google access token")?;

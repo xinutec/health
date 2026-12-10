@@ -36,7 +36,7 @@ pub(crate) async fn inputs(user: &str, date: &str, display_tz: Option<&str>) -> 
         .unwrap_or_else(|| classification_inputs::DAY_NEXTCLOUD_BASE_URL.to_string());
     let out = classification_inputs::load(
         &pool,
-        &reqwest::Client::new(),
+        &backend::http::client()?,
         &base_url,
         &classification_inputs::DayIdentity {
             user_id: user,
@@ -163,7 +163,7 @@ pub(crate) async fn velocity(
     let pool = db::connect(&cfg.db.url())
         .await
         .context("connecting to the database")?;
-    let st = backend::state::AppState::new(pool.clone(), cfg, reqwest::Client::new());
+    let st = backend::state::AppState::new(pool.clone(), cfg, backend::http::client()?);
 
     let started = std::time::Instant::now();
     let body =
@@ -433,7 +433,7 @@ pub(crate) async fn day_live(
         .unwrap_or_else(|| classification_inputs::DAY_NEXTCLOUD_BASE_URL.to_string());
     let inputs = classification_inputs::load(
         &pool,
-        &reqwest::Client::new(),
+        &backend::http::client()?,
         &base_url,
         &classification_inputs::DayIdentity {
             user_id: user,
@@ -511,7 +511,7 @@ pub(crate) async fn locations_check(user: &str, date: &str) -> Result<()> {
 
     let next = lean::next_day(date)?;
     let pt = backend::nextcloud::phonetrack::PhoneTrack::open(
-        reqwest::Client::new(),
+        backend::http::client()?,
         &pool,
         &base,
         user,
@@ -577,7 +577,7 @@ pub(crate) async fn capture_day(
         .unwrap_or_else(|| classification_inputs::DAY_NEXTCLOUD_BASE_URL.to_string());
     let mut inputs = classification_inputs::load(
         &pool,
-        &reqwest::Client::new(),
+        &backend::http::client()?,
         &base_url,
         &classification_inputs::DayIdentity {
             user_id: user,
@@ -660,7 +660,7 @@ pub(crate) async fn velocity_many(user: &str, dates: &[String]) -> Result<()> {
     let pool = db::connect(&cfg.db.url())
         .await
         .context("connecting to the database")?;
-    let st = backend::state::AppState::new(pool.clone(), cfg, reqwest::Client::new());
+    let st = backend::state::AppState::new(pool.clone(), cfg, backend::http::client()?);
 
     use backend::fold::rss_mib;
     println!("RSS before any fold   {:>5} MiB", rss_mib());

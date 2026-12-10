@@ -25,6 +25,7 @@ pub mod fold_payload;
 pub mod freshness;
 pub mod google;
 pub mod head;
+pub mod http;
 pub mod lean;
 pub mod lean_worker;
 pub mod location_cache;

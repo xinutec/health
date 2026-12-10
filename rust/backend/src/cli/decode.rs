@@ -58,7 +58,7 @@ pub(crate) async fn decode_day(
         .await
         .context("connecting to the database")?;
     backend::schema::migrate(&pool).await?;
-    let st = backend::state::AppState::new(pool.clone(), cfg, reqwest::Client::new());
+    let st = backend::state::AppState::new(pool.clone(), cfg, backend::http::client()?);
 
     let users: Vec<String> = match user {
         Some(u) => vec![u.to_string()],

@@ -377,7 +377,7 @@ pub(crate) async fn fetch_geocodes(dry_run: bool, limit: i64) -> Result<()> {
     backend::schema::migrate(&pool).await?;
     print_queue_census(&pool).await?;
 
-    let client = reqwest::Client::new();
+    let client = backend::http::client()?;
     let d = backend::fetch_drain::drain_geocodes(&pool, &client, limit, dry_run).await?;
     if dry_run {
         println!("--dry-run: nothing fetched, nothing written");
@@ -403,7 +403,7 @@ pub(crate) async fn fetch_osm(dry_run: bool, limit: i64, only: Option<&str>) -> 
     backend::schema::migrate(&pool).await?;
     print_queue_census(&pool).await?;
 
-    let client = reqwest::Client::new();
+    let client = backend::http::client()?;
     let venue_tags = backend::lean::venue_tags()?;
     let d =
         backend::fetch_drain::drain_osm(&pool, &client, &venue_tags, limit, only, dry_run).await?;
