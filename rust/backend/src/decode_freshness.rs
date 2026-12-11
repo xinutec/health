@@ -95,10 +95,29 @@ pub fn stands(
 /// seconds of the worker's one CPU, spent only while somebody reads the day.
 pub const VIEW_REFRESH_S: i64 = 300;
 
+/// [`VIEW_REFRESH_S`] for a read of what the owner is doing now, while the
+/// decode has them moving: a ride begun on a walk is seen in a minute or two,
+/// not five. Spent only on the way, so a day still costs a few decodes.
+pub const MOVING_REFRESH_S: i64 = 60;
+
 /// Whether a decode that ended at `observed_through` is behind the phone's
 /// newest fix by a reader's measure. A whole-day decode never is.
 pub fn behind_the_phone(observed_through: Option<i64>, newest_fix: Option<i64>) -> bool {
-    matches!((observed_through, newest_fix), (Some(end), Some(fix)) if fix - end >= VIEW_REFRESH_S)
+    behind_by(observed_through, newest_fix, VIEW_REFRESH_S)
+}
+
+/// [`behind_the_phone`] for the owner's now: sooner while `moving`.
+pub fn now_behind(observed_through: Option<i64>, newest_fix: Option<i64>, moving: bool) -> bool {
+    let after = if moving {
+        MOVING_REFRESH_S
+    } else {
+        VIEW_REFRESH_S
+    };
+    behind_by(observed_through, newest_fix, after)
+}
+
+fn behind_by(observed_through: Option<i64>, newest_fix: Option<i64>, after: i64) -> bool {
+    matches!((observed_through, newest_fix), (Some(end), Some(fix)) if fix - end >= after)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

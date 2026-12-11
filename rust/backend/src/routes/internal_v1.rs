@@ -218,14 +218,26 @@ async fn now_run(st: &AppState, user: &str) -> anyhow::Result<Option<Now>> {
     let newest = i64::from(newest);
     let tz = crate::sync_state::home_tz(&st.pool, user).await?;
     let today = crate::timezone::local_date_at(newest, Some(&tz))?;
-    let row: Option<(String, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
-        "SELECT segments_json, decoded_at FROM decoded_days WHERE user_id = ? AND date = ?",
+    let row: Option<(String, chrono::DateTime<chrono::Utc>, Option<i64>)> = sqlx::query_as(
+        "SELECT segments_json, decoded_at, observed_through FROM decoded_days \
+         WHERE user_id = ? AND date = ?",
     )
     .bind(user)
     .bind(&today)
     .fetch_optional(&st.pool)
     .await?;
-    let Some((segments, decoded_at)) = row else {
+    // Read for now, the day is decoded again once the phone is ahead of it:
+    // nothing else may read it while the owner is out.
+    let queue = || async {
+        crate::fetch_queue::record(
+            &st.pool,
+            crate::decode_freshness::QUEUE_KIND,
+            &crate::decode_freshness::queue_key(user, &today),
+        )
+        .await;
+    };
+    let Some((segments, decoded_at, observed_through)) = row else {
+        queue().await;
         return Ok(None);
     };
     // The decode saw fixes up to when it ran, at most the newest there is.
@@ -255,6 +267,10 @@ async fn now_run(st: &AppState, user: &str) -> anyhow::Result<Option<Now>> {
     };
     // A mode this version does not name reads as `Other`, not an error.
     let doing: Doing = serde_json::from_value(serde_json::Value::String(seg.mode))?;
+    let moving = matches!(doing, Doing::Walking | Doing::Train | Doing::Driving);
+    if crate::decode_freshness::now_behind(observed_through, Some(newest), moving) {
+        queue().await;
+    }
     Ok(Some(Now {
         doing,
         line: seg.line,

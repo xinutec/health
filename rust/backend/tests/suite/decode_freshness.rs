@@ -1,7 +1,8 @@
 //! `decode_freshness`: what a day's inputs reach, when a decode stands, and the
 //! queue key.
 use backend::decode_freshness::{
-    Reach, VIEW_REFRESH_S, behind_the_phone, parse_key, queue_key, reach, stands,
+    MOVING_REFRESH_S, Reach, VIEW_REFRESH_S, behind_the_phone, now_behind, parse_key, queue_key,
+    reach, stands,
 };
 
 #[test]
@@ -129,6 +130,18 @@ fn a_read_finds_a_day_in_progress_behind_once_the_phone_is_ahead() {
     // A whole-day decode has no end to be behind, and no fix is no news.
     assert!(!behind_the_phone(None, Some(999_999)));
     assert!(!behind_the_phone(Some(60_000), None));
+}
+
+#[test]
+fn now_is_decoded_again_sooner_while_the_owner_moves() {
+    let end = Some(60_000);
+    // On the way: a minute ahead is behind.
+    assert!(now_behind(end, Some(60_000 + MOVING_REFRESH_S), true));
+    assert!(!now_behind(end, Some(60_000 + MOVING_REFRESH_S - 1), true));
+    // Staying: a reader's measure, as for any read.
+    assert!(!now_behind(end, Some(60_000 + MOVING_REFRESH_S), false));
+    assert!(now_behind(end, Some(60_000 + VIEW_REFRESH_S), false));
+    assert!(!now_behind(None, Some(999_999), true));
 }
 
 #[test]

@@ -34,7 +34,10 @@ network policy admits the `coach` and `travel` namespaces on the app's port.
   way the answer is cut at the newest fix the decode saw (`until`: the
   decode's time or the newest fix, the earlier): `Verified.Journeys.nowAt`. A
   caller compares `until` with its own newest fix to know how far behind it
-  is: today is decoded again when the watch syncs, about every 15 minutes.
+  is. A read queues today for the decode worker once the phone is ahead of
+  the decode: by a minute while the owner is moving (`MOVING_REFRESH_S`, so a
+  ride begun on a walk shows within a minute or two), by `VIEW_REFRESH_S`
+  otherwise. Each decode is 10-25 s of the worker.
 - **`place/current`**: the mined place that fix is in (`pickCurrentPlace`,
   nearest within 100 m), or `null`.
 - **`places`**: the owner's mined places, named as a picker shows them.
