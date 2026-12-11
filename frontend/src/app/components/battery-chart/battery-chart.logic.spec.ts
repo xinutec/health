@@ -91,13 +91,13 @@ describe("forecastLine (when a device runs out)", () => {
 	});
 	it("says when, and the range", () => {
 		expect(forecastLine("Phone", f({}), now, "Europe/London")).toEqual({
-			text: "Phone 54% · runs out around 21:40",
+			text: "Phone 54% · until ~21:40",
 			range: "(19:50–23:10)",
 		});
 	});
 	it("names the day past today", () => {
 		expect(forecastLine("Watch", f({ emptyAt: now + 4 * 86_400, low: now + 3 * 86_400, high: now + 5 * 86_400 }), now, "Europe/London")).toEqual({
-			text: "Watch 54% · runs out around Tue 10:00",
+			text: "Watch 54% · until ~Tue 10:00",
 			range: "(Mon 10:00–Wed 10:00)",
 		});
 	});
@@ -115,7 +115,7 @@ describe("forecastLine (when a device runs out)", () => {
 	});
 	it("gives an old reading its time, and no range without one", () => {
 		expect(forecastLine("Watch", f({ atTs: now - 3 * 3600, low: null, high: null }), now, "Europe/London")).toEqual({
-			text: "Watch 54% (at 07:00) · runs out around 21:40",
+			text: "Watch 54% (at 07:00) · until ~21:40",
 			range: null,
 		});
 	});

@@ -97,5 +97,5 @@ export function forecastLine(
 	if (f.state === "full") return { text: `${level}${asOf} · full`, range: null };
 	if (f.emptyAt === null) return null;
 	const range = f.low !== null && f.high !== null ? `(${whenLabel(f.low, nowTs, tz)}–${whenLabel(f.high, nowTs, tz)})` : null;
-	return { text: `${level}${asOf} · runs out around ${whenLabel(f.emptyAt, nowTs, tz)}`, range };
+	return { text: `${level}${asOf} · until ~${whenLabel(f.emptyAt, nowTs, tz)}`, range };
 }
