@@ -35,6 +35,18 @@ pub async fn load(
     start_utc: i64,
     end_utc: i64,
 ) -> Result<Vec<(i64, i64)>> {
+    load_with(pool, user_id, tz, start_utc, end_utc, false).await
+}
+
+/// [`load`], with `keep_last` keeping the latest sync at an unchanged level.
+pub async fn load_with(
+    pool: &MySqlPool,
+    user_id: &str,
+    tz: &str,
+    start_utc: i64,
+    end_utc: i64,
+    keep_last: bool,
+) -> Result<Vec<(i64, i64)>> {
     // ⚠ `CAST(battery_level AS SIGNED)`: the column is `TINYINT UNSIGNED`, and
     // sqlx decodes unsigned integers at their exact width, failing only on
     // real rows.
@@ -79,5 +91,5 @@ pub async fn load(
         wire.push(json!([ts, level, device]));
     }
 
-    lean::watch_battery_series(&wire, start_utc, end_utc)
+    lean::watch_battery_series_with(&wire, start_utc, end_utc, keep_last)
 }

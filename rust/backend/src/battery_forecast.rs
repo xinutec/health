@@ -85,11 +85,12 @@ pub async fn both(pool: &MySqlPool, user_id: &str, now: i64) -> Result<Both> {
     let since = now - HISTORY_DAYS * 86_400;
     let hours = crate::timezone::local_hours(since, now + 1, &tz)?;
     let phone = phone_readings(pool, user_id, since).await?;
-    let watch: Vec<(i64, f64)> = crate::watch_battery::load(pool, user_id, &tz, since, now + 1)
-        .await?
-        .into_iter()
-        .map(|(ts, l)| (ts, l as f64))
-        .collect();
+    let watch: Vec<(i64, f64)> =
+        crate::watch_battery::load_with(pool, user_id, &tz, since, now + 1, true)
+            .await?
+            .into_iter()
+            .map(|(ts, l)| (ts, l as f64))
+            .collect();
     Ok(Both {
         phone: if phone.is_empty() {
             None

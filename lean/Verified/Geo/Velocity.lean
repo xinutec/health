@@ -137,8 +137,12 @@ structure WatchRow where
 /-- The watch series for one day: drop the phone pseudo-tracker and unresolved
 clocks, keep `[startUtc, endUtc)`, sort stably by time, then collapse runs of
 equal levels to their first reading. Same-instant rows keep the later input row
-(the table's order). A level returning to an earlier value is a real step. -/
-def watchBatterySeries (rows : List WatchRow) (startUtc endUtc : Int) : List BatterySample :=
+(the table's order). A level returning to an earlier value is a real step.
+With `keepLast` the latest reading stays too, when its level is the one before
+it: a forecast counts from the latest sync, not from when the level was first
+read. -/
+def watchBatterySeries (rows : List WatchRow) (startUtc endUtc : Int) (keepLast : Bool := false) :
+    List BatterySample :=
   let inWindow : List BatterySample :=
     rows.filterMap fun r =>
       if r.deviceVersion == some PHONE_PSEUDO_DEVICE then none
@@ -146,7 +150,7 @@ def watchBatterySeries (rows : List WatchRow) (startUtc endUtc : Int) : List Bat
         | none => none
         | some ts => if ts ≥ startUtc && ts < endUtc then some (ts, r.level) else none
   let sorted := inWindow.mergeSort (fun a b => a.1 ≤ b.1)
-  sorted.foldl (init := []) fun acc s =>
+  let collapsed := sorted.foldl (init := []) fun acc s =>
     match acc.getLast? with
     | some prev =>
       -- Same instant: replace, so the later row in input order wins.
@@ -155,6 +159,9 @@ def watchBatterySeries (rows : List WatchRow) (startUtc endUtc : Int) : List Bat
       else if prev.2 == s.2 then acc
       else acc ++ [s]
     | none => [s]
+  match keepLast, sorted.getLast?, collapsed.getLast? with
+  | true, some l, some c => if l.1 > c.1 then collapsed ++ [l] else collapsed
+  | _, _, _ => collapsed
 
 /-! ## Guards -/
 
@@ -212,6 +219,9 @@ private def rel (xs : List BatterySample) : List (Int × Int) := xs.map fun (ts,
 #guard rel (watchBatterySeries [wr 300 80, wr 100 90, wr 200 85] D0 D1)
   == [(100, 90), (200, 85), (300, 80)]
 -- A flat run collapses to its first reading.
+-- Kept for a forecast: the latest sync, at the level it was already at.
+#guard rel (watchBatterySeries [wr 100 90, wr 200 85, wr 300 85] D0 D1 true) == [(100, 90), (200, 85), (300, 85)]
+#guard rel (watchBatterySeries [wr 100 90, wr 200 85] D0 D1 true) == [(100, 90), (200, 85)]
 #guard rel (watchBatterySeries [wr 100 90, wr 200 90, wr 300 90, wr 400 85] D0 D1)
   == [(100, 90), (400, 85)]
 -- Same instant: the later row in input order wins, both ways round.

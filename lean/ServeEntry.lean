@@ -3003,7 +3003,7 @@ private def batteryResult (j : Json) : Json :=
 the phone series' axis.
 
   { "rows": [[ts|null, level, deviceVersion|null], …],
-    "startUtc": int, "endUtc": int }
+    "startUtc": int, "endUtc": int, "keepLast"?: bool }
 → { "series": [[ts, level], …] }
 
 `ts` is already resolved by the host (tzdata); a `null` is dropped, never
@@ -3023,7 +3023,8 @@ private def watchBatteryResult (j : Json) : Json :=
       pure ({ ts, level, deviceVersion := dev } : Verified.Geo.Velocity.WatchRow))
     let startUtc ← (← j.getObjVal? "startUtc").getInt?
     let endUtc ← (← j.getObjVal? "endUtc").getInt?
-    let out := Verified.Geo.Velocity.watchBatterySeries rows.toList startUtc endUtc
+    let keepLast := (j.getObjValAs? Bool "keepLast").toOption.getD false
+    let out := Verified.Geo.Velocity.watchBatterySeries rows.toList startUtc endUtc keepLast
     return Json.mkObj [("series", Json.arr ((out.map
       (fun (ts, lvl) => Json.arr #[Lean.toJson ts, Lean.toJson lvl])).toArray))]
   match parsed with

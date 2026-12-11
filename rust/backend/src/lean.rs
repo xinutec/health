@@ -442,13 +442,24 @@ pub fn watch_battery_series(
     start_utc: i64,
     end_utc: i64,
 ) -> Result<Vec<(i64, i64)>> {
+    watch_battery_series_with(rows, start_utc, end_utc, false)
+}
+
+/// [`watch_battery_series`], with `keep_last` keeping the latest sync at an
+/// unchanged level: what a forecast counts from.
+pub fn watch_battery_series_with(
+    rows: &[serde_json::Value],
+    start_utc: i64,
+    end_utc: i64,
+    keep_last: bool,
+) -> Result<Vec<(i64, i64)>> {
     #[derive(Deserialize)]
     struct Wire {
         series: Vec<(i64, i64)>,
     }
     let req = serde_json::json!({
         "mode": "watchbattery", "rows": rows,
-        "startUtc": start_utc, "endUtc": end_utc,
+        "startUtc": start_utc, "endUtc": end_utc, "keepLast": keep_last,
     });
     let out = serve(&req.to_string()).context("lean serve watchbattery")?;
     let v: serde_json::Value =

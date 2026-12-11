@@ -147,9 +147,10 @@ drops; each following day draws a past day's factor. A trajectory counts whole
 drops hour by hour (Poisson) until the level is spent, `SIMS` of them from a
 fixed seed, so an answer is reproducible.
 
-Backtested on 60 days of watch readings (time to drop 10, 20 or 30 points):
-typically ×1.27 to ×1.31 off where the replay was ×1.31 to ×1.44, its range
-holding the truth 79 to 86 times in 100. On the phone it did worse than the
+Backtested on 60 days of watch readings as the server reads them (each level's
+first reading and the latest sync), time to drop 10, 20 or 30 points: typically
+×1.23 to ×1.28 off where the replay was ×1.31 to ×1.44, its range holding the
+truth 80 to 87 times in 100. On the phone it did worse than the
 replay and the pace (×1.33 against ×1.28), so the phone keeps those. -/
 
 def BAND : Nat := 5
