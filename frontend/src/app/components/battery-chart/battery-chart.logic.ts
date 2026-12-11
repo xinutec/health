@@ -4,7 +4,7 @@
  * only the drawing; everything that can be *wrong* (the x-axis span, the
  * bottom time labels, which reading the "NN%" marker shows) lives here.
  */
-import type { BatterySample } from "../../services/health.service";
+import type { BatteryForecast, BatterySample } from "../../services/health.service";
 
 export interface BatteryXRange {
 	/** Timestamp (epoch seconds) of the first sample — the chart's left edge. */
@@ -61,4 +61,35 @@ export function batteryTimeLabels(firstTs: number, lastTs: number, count: number
  *  day-end value once the series is extended across midnight), or null. */
 export function batteryMarker(battery: readonly BatterySample[]): BatterySample | null {
 	return battery.length > 0 ? battery[battery.length - 1] : null;
+}
+
+/** A reading older than this is said with its time. */
+const STALE_AFTER_S = 3600;
+
+/** An instant as the forecast says it: the time on the day of `nowTs`, with the
+ *  weekday within a week, else the date. */
+function whenLabel(ts: number, nowTs: number, tz: string): string {
+	const day = (t: number) => new Intl.DateTimeFormat("en-CA", { timeZone: tz }).format(new Date(t * 1000));
+	const time = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(
+		new Date(ts * 1000),
+	);
+	if (day(ts) === day(nowTs)) return time;
+	if (ts - nowTs < 6 * 86_400) {
+		const wd = new Intl.DateTimeFormat("en-GB", { timeZone: tz, weekday: "short" }).format(new Date(ts * 1000));
+		return `${wd} ${time}`;
+	}
+	return new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric", month: "short" }).format(new Date(ts * 1000));
+}
+
+/** The line under the battery legend for one device, or null when there is
+ *  nothing to say beyond what the chart shows. */
+export function forecastLine(name: string, f: BatteryForecast | null, nowTs: number, tz: string): string | null {
+	if (f === null) return null;
+	const level = `${name} ${Math.round(f.level)}%`;
+	const asOf = nowTs - f.atTs > STALE_AFTER_S ? ` (at ${whenLabel(f.atTs, nowTs, tz)})` : "";
+	if (f.state === "charging") return `${level}${asOf} · charging`;
+	if (f.state === "full") return `${level}${asOf} · full`;
+	if (f.emptyAt === null) return null;
+	const range = f.low !== null && f.high !== null ? ` (${whenLabel(f.low, nowTs, tz)}–${whenLabel(f.high, nowTs, tz)})` : "";
+	return `${level}${asOf} · runs out around ${whenLabel(f.emptyAt, nowTs, tz)}${range}`;
 }

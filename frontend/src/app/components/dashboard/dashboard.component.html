@@ -67,7 +67,7 @@
 								<app-speed-chart [data]="velocity()" />
 							</div>
 							<div class="section">
-								<app-battery-chart [data]="velocity()" />
+								<app-battery-chart [data]="velocity()" [forecast]="isToday() ? batteryForecast() : null" />
 							</div>
 							@if (dayDecoding()) {
 								<div class="section velocity-note velocity-decoding">

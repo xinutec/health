@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::error::AppResult;
 use crate::state::AppState;
 
+pub mod battery;
 pub mod internal_v1;
 pub mod locations;
 pub mod logging;
@@ -36,6 +37,7 @@ pub fn router(state: AppState) -> Router {
     let api = Router::new()
         .route("/me", get(me::handler))
         .route("/velocity", get(velocity::handler))
+        .route("/battery/forecast", get(battery::forecast))
         // The ten table reads. Every one of these is inside the authenticated
         // group; a share recipient reaches them too, and what they may see is
         // capped per endpoint rather than here (see `routes::tables`).

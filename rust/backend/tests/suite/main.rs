@@ -23,6 +23,7 @@ mod api_window;
 mod assemble_observation;
 mod auth_middleware;
 mod battery;
+mod battery_forecast;
 mod bio_labels;
 mod bits_wire;
 mod bus_route_reach;

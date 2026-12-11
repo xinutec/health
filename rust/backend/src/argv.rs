@@ -158,6 +158,15 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// fill the phone's battery level into the fix log from PhoneTrack, for the
+    /// days before the proxy recorded it; a dry run without --apply
+    FillPhoneBattery {
+        user: String,
+        #[arg(long, default_value_t = crate::battery_forecast::HISTORY_DAYS)]
+        days: i64,
+        #[arg(long)]
+        apply: bool,
+    },
     /// mirror bus routes from Overpass
     RefreshBusRoutes {
         #[arg(long)]

@@ -72,6 +72,7 @@ import Verified.Geo.Kalman
 import Verified.Geo.GpsQuality
 import Verified.Geo.RailRoadProximity
 import Verified.Geo.Velocity
+import Verified.Geo.BatteryForecast
 import Verified.Geo.Segments
 import Verified.Geo.Worldline
 import Verified.Geo.PlaceOverride

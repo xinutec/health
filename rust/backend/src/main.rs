@@ -155,6 +155,7 @@ async fn main() -> Result<()> {
         C::VelocityMany { user, dates } => velocity_many(&user, &dates).await,
         C::RefreshRailStops { dry_run } => refresh_rail_stops(dry_run).await,
         C::RefreshBusRoutes { dry_run } => refresh_bus_routes(dry_run).await,
+        C::FillPhoneBattery { user, days, apply } => fill_phone_battery(&user, days, apply).await,
         C::RowsCheck { user, since, date } => {
             let cfg = Config::from_env().context("reading configuration")?;
             let pool = db::connect(&cfg.db.url())

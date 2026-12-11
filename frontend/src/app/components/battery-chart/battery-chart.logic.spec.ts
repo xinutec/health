@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { batteryMarker, batteryTimeLabels, batteryXRangeMulti } from "./battery-chart.logic";
+import { batteryMarker, batteryTimeLabels, batteryXRangeMulti, forecastLine } from "./battery-chart.logic";
+import type { BatteryForecast } from "../../services/health.service";
 
 const sample = (ts: number, level: number) => ({ ts, level });
 
@@ -71,5 +72,40 @@ describe("batteryMarker (the end-of-line NN% dot)", () => {
 		// to 77%: the dot/label reflect the day-end value, not a mid-day reading.
 		const series = [sample(0, 100), sample(1000, 4), sample(2000, 77)];
 		expect(batteryMarker(series)).toEqual({ ts: 2000, level: 77 });
+	});
+});
+
+describe("forecastLine (when a device runs out)", () => {
+	// A Friday, 10:00 in London.
+	const now = 1_796_983_200;
+	const f = (over: Partial<BatteryForecast>): BatteryForecast => ({
+		level: 54,
+		atTs: now - 60,
+		state: "draining",
+		emptyAt: now + 11 * 3600 + 40 * 60,
+		low: now + 9 * 3600 + 50 * 60,
+		high: now + 13 * 3600 + 10 * 60,
+		basis: "pace",
+		days: 21,
+		...over,
+	});
+	it("says when, and the range", () => {
+		expect(forecastLine("Phone", f({}), now, "Europe/London")).toBe("Phone 54% · runs out around 21:40 (19:50–23:10)");
+	});
+	it("names the day past today", () => {
+		expect(forecastLine("Watch", f({ emptyAt: now + 4 * 86_400, low: now + 3 * 86_400, high: now + 5 * 86_400 }), now, "Europe/London")).toBe(
+			"Watch 54% · runs out around Tue 10:00 (Mon 10:00–Wed 10:00)",
+		);
+	});
+	it("says charging or full, and nothing without a forecast", () => {
+		expect(forecastLine("Phone", f({ state: "charging", level: 61, emptyAt: null }), now, "Europe/London")).toBe("Phone 61% · charging");
+		expect(forecastLine("Phone", f({ state: "full", level: 100, emptyAt: null }), now, "Europe/London")).toBe("Phone 100% · full");
+		expect(forecastLine("Phone", f({ emptyAt: null, low: null, high: null }), now, "Europe/London")).toBeNull();
+		expect(forecastLine("Phone", null, now, "Europe/London")).toBeNull();
+	});
+	it("gives an old reading its time, and no range without one", () => {
+		expect(forecastLine("Watch", f({ atTs: now - 3 * 3600, low: null, high: null }), now, "Europe/London")).toBe(
+			"Watch 54% (at 07:00) · runs out around 21:40",
+		);
 	});
 });

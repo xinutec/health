@@ -3404,6 +3404,37 @@ private def restHrResult (j : Json) : Json :=
       ("p75", Lean.toJson d.p75), ("p05", Lean.toJson d.p05), ("p95", Lean.toJson d.p95),
       ("restMinutes", Lean.toJson d.restMinutes)])]
 
+/-! ## `batteryforecast` — when a battery runs out
+
+`Verified.Geo.BatteryForecast.forecast`.
+
+  { "readings": [[ts, level], …], "hours": [[key, start, stop], …], "pace": bool }
+→ { "forecast": null | { "level", "atTs", "state", "emptyAt", "low", "high", "basis", "days" } } -/
+private def batteryForecastResult (j : Json) : Json :=
+  let parsed : Except String Json := do
+    let rs ← (← optArr j "readings").mapM fun e => do
+      let a ← e.getArr?
+      pure ({ ts := ← (← nth a 0).getInt?, level := ← jFloat (← nth a 1) }
+        : Verified.Geo.BatteryForecast.Reading)
+    let hours ← (← optArr j "hours").mapM fun e => do
+      let a ← e.getArr?
+      pure ({ key := ← (← nth a 0).getInt?, start := ← (← nth a 1).getInt?, stop := ← (← nth a 2).getInt? }
+        : Verified.Geo.BatteryForecast.Hour)
+    let pace := (j.getObjValAs? Bool "pace").toOption.getD false
+    let optI := fun (x : Option Int) => match x with | some v => Lean.toJson v | none => Json.null
+    return Json.mkObj [("forecast", match Verified.Geo.BatteryForecast.forecast hours rs pace with
+      | none => Json.null
+      | some f => Json.mkObj [
+          ("level", Lean.toJson f.level), ("atTs", Lean.toJson f.atTs),
+          ("state", Json.str (match f.state with
+            | .draining => "draining" | .charging => "charging" | .full => "full")),
+          ("emptyAt", optI f.emptyAt), ("low", optI f.low), ("high", optI f.high),
+          ("basis", match f.basis with | some b => Json.str b | none => Json.null),
+          ("days", Lean.toJson f.days)])]
+  match parsed with
+  | .error e => Json.mkObj [("error", Json.str e)]
+  | .ok out => out
+
 /-- The mode table: one request object in, one result object out. Separate from
 `serveLoop`, so a host that links this library can ask without spelling the
 request into NDJSON. -/
@@ -3439,6 +3470,7 @@ def dispatch (j : Json) : Json :=
   | .ok "railfill" => railFillResult j
   | .ok "clipfuture" => clipFutureResult j
   | .ok "watchbattery" => watchBatteryResult j
+  | .ok "batteryforecast" => batteryForecastResult j
   | .ok "stationchain" => StationChain.stationChainResult j
   -- The walk referee. Nothing serves it; it is here because this is where a
   -- host can link it.

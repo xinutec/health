@@ -94,6 +94,7 @@ function makeHealthMock(
 		clientLog: () => Promise.resolve(),
 		syncPhoneTrackFilter: () => Promise.resolve(),
 		getLatestFix: () => Promise.resolve(null),
+		getBatteryForecast: () => Promise.resolve(null),
 		getActivity: (days: number) => {
 			activityDaysSeen.push(days);
 			return Promise.resolve(opts.activity ?? []);

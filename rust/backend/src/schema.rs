@@ -51,7 +51,7 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
     // A fn-local literal array, not a const: `DL-SQLX-SCHEMA-TRUTH` replays it
     // as the schema and type-checks the crate's queries against it. Oldest
     // first; the index is the version. Append only.
-    let migrations: [&str; 105] = [
+    let migrations: [&str; 106] = [
         r#"CREATE TABLE IF NOT EXISTS tokens (
     user_id VARCHAR(64) PRIMARY KEY,
     access_token TEXT NOT NULL,
@@ -709,6 +709,9 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
         // Where the decode of a day in progress ends: the end of the minute of
         // its last observation (`decode_freshness`). NULL for a whole day.
         r#"ALTER TABLE decoded_days ADD COLUMN IF NOT EXISTS observed_through BIGINT NULL"#,
+        // The phone's battery level with each fix, as Owntracks reports it
+        // (`batt`), for `battery_forecast`; NULL where none came.
+        r#"ALTER TABLE motion_log ADD COLUMN IF NOT EXISTS batt TINYINT UNSIGNED NULL"#,
     ];
 
     sqlx::query(

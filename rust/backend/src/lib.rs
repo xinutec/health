@@ -11,6 +11,7 @@
 
 pub mod argv;
 pub mod auth;
+pub mod battery_forecast;
 pub mod classification_inputs;
 pub mod config;
 pub mod db;

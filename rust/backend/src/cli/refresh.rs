@@ -1394,3 +1394,91 @@ pub(crate) async fn refresh_bus_routes(dry_run: bool) -> Result<()> {
     }
     Ok(())
 }
+
+/// Rows a fill statement sets at once: one round trip each over the tunnel.
+const FILL_CHUNK: usize = 500;
+
+/// `backend fill-phone-battery`: the phone's battery level onto the fix log's
+/// rows of the last `days`, from PhoneTrack, which has had it all along; only
+/// where the row has none, so a level the proxy recorded stands. Without
+/// `apply` it counts and writes nothing.
+pub(crate) async fn fill_phone_battery(user: &str, days: i64, apply: bool) -> Result<()> {
+    let cfg = backend::config::Config::from_env().context("reading configuration")?;
+    let pool = db::connect(&cfg.db.url())
+        .await
+        .context("connecting to the database")?;
+    // A day's fetch is a few thousand points; a server that stops answering
+    // fails the run rather than holding it.
+    let http = reqwest::Client::builder()
+        .read_timeout(std::time::Duration::from_secs(120))
+        .build()
+        .context("building the HTTP client")?;
+    let pt = backend::nextcloud::phonetrack::PhoneTrack::open(
+        http,
+        &pool,
+        &backend::config::focus_nc_base_url(),
+        user,
+    )
+    .await
+    .with_context(|| format!("opening PhoneTrack for {user}"))?;
+    let now = chrono::Utc::now().timestamp();
+    let (mut found, mut set) = (0usize, 0u64);
+    for d in (0..days).rev() {
+        let (lo, hi) = (now - (d + 1) * 86_400, now - d * 86_400);
+        let fetched = pt
+            .fetch_window(&pool, lo, hi - 1)
+            .await
+            .with_context(|| format!("fetching PhoneTrack {lo}..{hi}"))?;
+        // One level an instant, the lower where PhoneTrack holds two.
+        let mut by_ts: std::collections::BTreeMap<i64, i64> = std::collections::BTreeMap::new();
+        for p in &fetched.points {
+            if let Some(b) = p.battery.filter(|b| (0.0..=100.0).contains(b)) {
+                let b = b.round() as i64;
+                by_ts
+                    .entry(p.ts)
+                    .and_modify(|x| *x = (*x).min(b))
+                    .or_insert(b);
+            }
+        }
+        found += by_ts.len();
+        if !apply {
+            continue;
+        }
+        let rows: Vec<(i64, i64)> = by_ts.into_iter().collect();
+        for chunk in rows.chunks(FILL_CHUNK) {
+            let mut qb =
+                sqlx::QueryBuilder::<sqlx::MySql>::new("UPDATE motion_log SET batt = CASE ts ");
+            for (ts, b) in chunk {
+                qb.push("WHEN ")
+                    .push_bind(*ts)
+                    .push(" THEN ")
+                    .push_bind(*b)
+                    .push(" ");
+            }
+            qb.push("END WHERE user_id = ")
+                .push_bind(user)
+                .push(" AND batt IS NULL AND ts IN (");
+            let mut ids = qb.separated(", ");
+            for (ts, _) in chunk {
+                ids.push_bind(*ts);
+            }
+            ids.push_unseparated(")");
+            set += qb
+                .build()
+                .execute(&pool)
+                .await
+                .context("setting motion_log.batt")?
+                .rows_affected();
+        }
+    }
+    println!(
+        "fill-phone-battery {user}: {found} PhoneTrack reading(s) with a level over {days} day(s){}",
+        if apply {
+            format!("; {set} fix-log row(s) set")
+        } else {
+            " (dry run: nothing written; --apply writes)".into()
+        }
+    );
+    pool.close().await;
+    Ok(())
+}

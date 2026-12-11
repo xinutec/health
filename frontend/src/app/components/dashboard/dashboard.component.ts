@@ -36,6 +36,7 @@ import {
 	type TrackTailPoint,
 	type SleepLog,
 	type SleepStage,
+	type BatteryForecasts,
 	type VelocityData,
 } from "../../services/health.service";
 import { browserTimezone, formatDateInTz, todayLocal } from "../../time-utils";
@@ -388,6 +389,8 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	 *  newer decode shown without the loading dim. For the day and options it
 	 *  was fetched under only, and dropped when the day loads anew. */
 	private readonly refreshed = signal<{ date: string; walkMatch: boolean; velocity: VelocityData } | null>(null);
+	/** When the phone and the watch run out, read with each velocity of today. */
+	readonly batteryForecast = signal<BatteryForecasts | null>(null);
 	/** Background fetches in a row since the day last loaded or was returned to. */
 	private readonly quietTries = signal(0);
 	/** When the velocity on screen arrived, ms. */
@@ -508,6 +511,11 @@ export class DashboardComponent implements OnInit, OnDestroy {
 			if (!this.dayDecoding()) return;
 			const t = setTimeout(() => this.dayData.reload(), DECODING_RETRY_MS);
 			onCleanup(() => clearTimeout(t));
+		});
+		// The battery forecast follows today's day: each new velocity reads it again.
+		effect(() => {
+			if (!this.isToday() || this.velocity() === null || this.isShareView) return;
+			void this.health.getBatteryForecast().then((f) => this.batteryForecast.set(f));
 		});
 		// A day whose newer decode is on its way (`refreshing`) is fetched again
 		// in the background until it lands: the walk or ride under way catches

@@ -119,6 +119,28 @@ pub fn local_hour_of(ts_unix: i64, tz: &str) -> Result<u32> {
     Ok(dt.with_timezone(&zone).hour())
 }
 
+/// The local hours `[start_utc, end_utc)` touches, each as `(key, start, stop)`:
+/// `key / 24` is the local day (days since 0001-01-01), `key % 24` the hour of
+/// day; `[start, stop)` its UTC span. Walked by instant, so a DST day has its
+/// 23 or 25, and a half-hour zone its hours on the half hour.
+pub fn local_hours(start_utc: i64, end_utc: i64, tz: &str) -> Result<Vec<(i64, i64, i64)>> {
+    let zone: Tz = tz
+        .parse()
+        .with_context(|| format!("{tz} is not a known timezone"))?;
+    let mut out = Vec::new();
+    let mut t = start_utc;
+    while t < end_utc {
+        let dt = chrono::DateTime::from_timestamp(t, 0)
+            .with_context(|| format!("{t} is not a representable instant"))?
+            .with_timezone(&zone);
+        let start = t - i64::from(dt.minute() * 60 + dt.second());
+        let key = i64::from(dt.date_naive().num_days_from_ce()) * 24 + i64::from(dt.hour());
+        out.push((key, start, start + 3600));
+        t = start + 3600;
+    }
+    Ok(out)
+}
+
 /// The civil date at an instant in a zone, `YYYY-MM-DD`; the tzdata half of
 /// `Verified.VelocityCache`'s liveness rule. No zone is UTC, which in a London
 /// evening is already tomorrow.

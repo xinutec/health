@@ -1,8 +1,8 @@
-import { ChangeDetectionStrategy, Component, ElementRef, Injector, type OnDestroy, afterNextRender, effect, inject, input, signal, viewChild } from "@angular/core";
+import { ChangeDetectionStrategy, Component, ElementRef, Injector, type OnDestroy, afterNextRender, computed, effect, inject, input, signal, viewChild } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
-import type { BatterySample, VelocityData } from "../../services/health.service";
+import type { BatteryForecasts, BatterySample, VelocityData } from "../../services/health.service";
 import { browserTimezone } from "../../time-utils";
-import { batteryMarker, batteryTimeLabels, batteryXRangeMulti } from "./battery-chart.logic";
+import { batteryMarker, batteryTimeLabels, batteryXRangeMulti, forecastLine } from "./battery-chart.logic";
 
 /** Phone color (PhoneTrack series) + watch color (Fitbit device series). */
 const PHONE_COLOR = "#22c55e";
@@ -24,6 +24,16 @@ const WATCH_COLOR = "#3b82f6";
 })
 export class BatteryChartComponent implements OnDestroy {
 	readonly data = input<VelocityData | null>(null);
+	/** When each device runs out; given on today only. */
+	readonly forecast = input<BatteryForecasts | null>(null);
+	/** The lines under the legend, one per device with something to say. */
+	readonly forecastLines = computed(() => {
+		const f = this.forecast();
+		if (f === null) return [];
+		const now = Date.now() / 1000;
+		const tz = browserTimezone();
+		return [forecastLine("Phone", f.phone, now, tz), forecastLine("Watch", f.watch, now, tz)].filter((l) => l !== null);
+	});
 	readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>("canvas");
 	timeLabels = signal<string[]>([]);
 	readonly phoneColor = PHONE_COLOR;

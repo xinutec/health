@@ -69,6 +69,14 @@ fn every_production_argv_parses_as_it_did() {
         Ok(Command::RefreshSuperseded { dry_run: true, .. })
     ));
     assert!(matches!(
+        parse(&["fill-phone-battery", "someone"]),
+        Ok(Command::FillPhoneBattery {
+            days: 28,
+            apply: false,
+            ..
+        })
+    ));
+    assert!(matches!(
         parse(&["relay-fetch"]),
         Ok(Command::RelayFetch { limit: 20 })
     ));

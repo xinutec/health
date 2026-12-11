@@ -49,6 +49,8 @@ struct Location {
     cog: Option<f64>,
     t: Option<String>,
     m: Option<i64>,
+    /// The battery level, percent.
+    batt: Option<i64>,
 }
 
 /// Per-device proxy state. Process-local, and losing it is survivable by
@@ -378,6 +380,7 @@ struct MotionRow {
     cog: Option<i64>,
     vel: Option<i64>,
     acc: Option<i64>,
+    batt: Option<i64>,
 }
 
 /// The motion witness for PDR. Best-effort by design.
@@ -394,6 +397,8 @@ async fn persist_motion(st: &AppState, device: &str, messages: &[Location]) {
                 cog: m.cog.filter(|c| *c >= 0.0).map(|c| c.round() as i64),
                 vel: m.vel.map(|v| v.round() as i64),
                 acc: m.acc.map(|a| a.round() as i64),
+                // A level outside 0..=100 is no reading.
+                batt: m.batt.filter(|b| (0..=100).contains(b)),
             }),
             _ => None,
         })
@@ -405,11 +410,12 @@ async fn persist_motion(st: &AppState, device: &str, messages: &[Location]) {
         cog,
         vel,
         acc,
+        batt,
     } in rows
     {
         if let Err(e) = sqlx::query(
-            "INSERT IGNORE INTO motion_log (user_id, ts, lat, lon, cog, vel, acc) \
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT IGNORE INTO motion_log (user_id, ts, lat, lon, cog, vel, acc, batt) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(device)
         .bind(ts)
@@ -418,6 +424,7 @@ async fn persist_motion(st: &AppState, device: &str, messages: &[Location]) {
         .bind(cog)
         .bind(vel)
         .bind(acc)
+        .bind(batt)
         .execute(&st.pool)
         .await
         {

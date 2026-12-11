@@ -83,6 +83,27 @@ export interface BatterySample {
   level: number;
 }
 
+/** When one device runs out (`battery_forecast::Forecast`). */
+export interface BatteryForecast {
+  level: number;
+  /** The latest reading's instant, epoch seconds: the forecast counts from it. */
+  atTs: number;
+  state: "draining" | "charging" | "full";
+  /** Null while charging, or without the history a forecast needs. */
+  emptyAt: number | null;
+  low: number | null;
+  high: number | null;
+  /** `pace`: the last hour's; `usual`: past days from this hour. */
+  basis: "pace" | "usual" | null;
+  days: number;
+}
+
+/** Both devices; null for one with no readings (`/api/battery/forecast`). */
+export interface BatteryForecasts {
+  phone: BatteryForecast | null;
+  watch: BatteryForecast | null;
+}
+
 /** The mode a segment should be *shown* as.
  *
  *  Three fields encode it, and reading any one alone is wrong:
@@ -554,6 +575,18 @@ export class HealthService {
       const res = await this.fetch(`/api/location/latest`);
       if (!res.ok) return null;
       return HealthService.body<LatestFix | null>(res);
+    } catch {
+      return null;
+    }
+  }
+
+  /** When the phone and the watch run out. Null when it cannot be had (a
+   *  share viewer, a failed request): the card then says nothing about it. */
+  async getBatteryForecast(): Promise<BatteryForecasts | null> {
+    try {
+      const res = await this.fetch(`/api/battery/forecast`);
+      if (!res.ok) return null;
+      return HealthService.body<BatteryForecasts>(res);
     } catch {
       return null;
     }
