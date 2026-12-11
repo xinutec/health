@@ -36,8 +36,11 @@ fn ten_steady_days_forecast_through_the_worker() {
         .expect("a forecast");
     assert_eq!(f.state, "draining");
     assert_eq!(f.basis.as_deref(), Some("usual"));
-    assert_eq!(f.empty_at, Some(T0 + 3600 * 260));
     assert_eq!(f.days, 10);
+    // Its middle inside its range, and the same answer twice: the draws are seeded.
+    let (lo, mid, hi) = (f.low.unwrap(), f.empty_at.unwrap(), f.high.unwrap());
+    assert!(lo <= mid && mid <= hi, "{lo} {mid} {hi}");
+    assert_eq!(forecast(&readings, &hours, false).unwrap(), Some(f));
     // Charging says so, and forecasts nothing.
     readings.push((T0 + 3600 * 240 + 60, 45.0));
     let c = forecast(&readings, &hours, false)
