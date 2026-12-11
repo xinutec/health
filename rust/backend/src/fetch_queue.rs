@@ -95,6 +95,32 @@ pub async fn record_refresh(pool: &MySqlPool, kind: &str, key: &str) {
     record_as(pool, kind, key, true).await;
 }
 
+/// Rows one batched note writes at once.
+const RECORD_BATCH: usize = 500;
+
+/// [`record`] and [`record_refresh`] for many keys in few statements, as
+/// `(kind, key, refresh)`: one commit each, where a fold's hundreds of notes
+/// were a commit apiece (about 60 ms each in production). Errors are logged,
+/// as [`record`]'s are.
+pub async fn record_all(pool: &MySqlPool, notes: &[(String, String, bool)]) {
+    for batch in notes.chunks(RECORD_BATCH) {
+        let mut qb = sqlx::QueryBuilder::<sqlx::MySql>::new(
+            "INSERT INTO osm_fetch_queue (kind, fetch_key, refresh) ",
+        );
+        qb.push_values(batch, |mut row, (kind, key, refresh)| {
+            row.push_bind(kind).push_bind(key).push_bind(*refresh);
+        });
+        qb.push(" ON DUPLICATE KEY UPDATE asked_count = asked_count + 1");
+        if let Err(e) = qb.build().execute(pool).await {
+            // Loud, and not fatal, as in `record_as`.
+            eprintln!(
+                "osm_fetch_queue: could not record {} note(s): {e}",
+                batch.len()
+            );
+        }
+    }
+}
+
 async fn record_as(pool: &MySqlPool, kind: &str, key: &str, refresh: bool) {
     let out = sqlx::query(
         "INSERT INTO osm_fetch_queue (kind, fetch_key, refresh) VALUES (?, ?, ?) \

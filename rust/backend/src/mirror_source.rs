@@ -229,6 +229,24 @@ pub struct MirrorSource {
     /// measurement over old days ([`with_mirror_reader`]): it would queue every
     /// place the mirror never held.
     record_declines: bool,
+    /// The drain's notes this fold made, `(kind, key, refresh)`: written in one
+    /// batch when the fold is done ([`Drop`]), not one commit per lookup.
+    notes: Vec<(String, String, bool)>,
+}
+
+impl Drop for MirrorSource {
+    /// The fold's notes for the drain, after its answer: the answer does not
+    /// wait for them, and a lost note is asked again by the next fold.
+    fn drop(&mut self) {
+        if self.notes.is_empty() {
+            return;
+        }
+        let pool = self.pool.clone();
+        let notes = std::mem::take(&mut self.notes);
+        self.handle.spawn(async move {
+            crate::fetch_queue::record_all(&pool, &notes).await;
+        });
+    }
 }
 
 impl MirrorSource {
@@ -245,6 +263,7 @@ impl MirrorSource {
             decided: HashMap::new(),
             tiles: TileCache::default(),
             record_declines: true,
+            notes: Vec::new(),
         }
     }
 
@@ -572,17 +591,11 @@ impl MirrorSource {
             && self.record_declines
             && crate::osm_mirror::bucket_of(&crate::osm_mirror::queue_kind(bucket)).is_some()
         {
-            let pool = self.pool.clone();
-            let kind = crate::osm_mirror::queue_kind(bucket);
-            let key = crate::osm_mirror::queue_key(lat, lon, radius_m);
-            self.block("queue", async move {
-                if expired {
-                    crate::fetch_queue::record_refresh(&pool, &kind, &key).await;
-                } else {
-                    crate::fetch_queue::record(&pool, &kind, &key).await;
-                }
-                Ok::<(), anyhow::Error>(())
-            })?;
+            self.notes.push((
+                crate::osm_mirror::queue_kind(bucket),
+                crate::osm_mirror::queue_key(lat, lon, radius_m),
+                expired,
+            ));
         }
         let readable = covered || expired;
         self.decided.insert(k, readable);
@@ -927,13 +940,11 @@ impl RowSource for MirrorSource {
             Some(crate::nominatim::Cached::Answer(None)) => Some(Value::Null),
             // Recorded for the drain, which fills it within seconds.
             Some(crate::nominatim::Cached::Failed { .. }) | None => {
-                let pool = self.pool.clone();
-                let kind = crate::nominatim::query_type(zoom);
-                let key = crate::nominatim::queue_key(lat, lon);
-                self.block("geocodeRecord", async move {
-                    crate::fetch_queue::record(&pool, &kind, &key).await;
-                    Ok::<(), anyhow::Error>(())
-                })?;
+                self.notes.push((
+                    crate::nominatim::query_type(zoom).to_string(),
+                    crate::nominatim::queue_key(lat, lon),
+                    false,
+                ));
                 None
             }
         })
