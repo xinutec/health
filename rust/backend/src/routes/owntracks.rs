@@ -136,6 +136,8 @@ pub async fn proxy(
     if !token_permitted(&st, &token) {
         return err(StatusCode::FORBIDDEN, "token not permitted");
     }
+    // The token is a credential: logs name it by its first characters only.
+    let shown = &token[..token.len().min(6)];
     if body.len() > MAX_BODY_BYTES {
         return err(StatusCode::PAYLOAD_TOO_LARGE, "payload too large");
     }
@@ -168,13 +170,13 @@ pub async fn proxy(
     let upstream = match req.send().await {
         Ok(r) => r,
         Err(e) => {
-            tracing::warn!(error = %e, %token, "owntracks proxy: PhoneTrack POST failed");
+            tracing::warn!(error = %e, token = ?shown, "owntracks proxy: PhoneTrack POST failed");
             return err(StatusCode::BAD_GATEWAY, "upstream unreachable");
         }
     };
     if !upstream.status().is_success() {
         let status = upstream.status();
-        tracing::warn!(%status, %token, "owntracks proxy: PhoneTrack rejected the fix");
+        tracing::warn!(%status, token = ?shown, "owntracks proxy: PhoneTrack rejected the fix");
         return err(StatusCode::BAD_GATEWAY, "upstream rejected");
     }
 
@@ -204,7 +206,7 @@ pub async fn proxy(
     };
     if unparsed > 0 {
         tracing::warn!(
-            %device,
+            ?device,
             unparsed,
             "owntracks: message(s) did not parse — the decision below sees a SHORTER history \
              than the phone reported"
@@ -292,8 +294,8 @@ pub async fn proxy(
     )
     .await;
     tracing::info!(
-        "owntracks {}/{} hist={} hour={} {}->{} monitoring={} interval={}",
-        &token[..token.len().min(6)],
+        "owntracks {:?}/{:?} hist={} hour={} {}->{} monitoring={} interval={}",
+        shown,
         device,
         dev.history.len(),
         local_hour.map_or("-".to_string(), |h| h.to_string()),
