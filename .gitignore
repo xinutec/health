@@ -86,3 +86,5 @@ result-*
 # lets `nix-collect-garbage` take the dev shell, and the next `nix develop`
 # rebuilds it from scratch.
 .direnv/
+.kotlin/
+__pycache__/
