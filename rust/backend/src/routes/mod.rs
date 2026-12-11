@@ -98,7 +98,9 @@ pub fn router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             crate::auth::middleware::require_session,
-        ));
+        ))
+        // Outermost of the group, so a request's time includes signing it in.
+        .layer(axum::middleware::from_fn(timed));
 
     Router::new()
         // Liveness and readiness are outside the authenticated group. A probe
@@ -158,6 +160,30 @@ pub fn router(state: AppState) -> Router {
         // Content-negotiated, so a client without `Accept-Encoding` gets the
         // identity body.
         .layer(tower_http::compression::CompressionLayer::new())
+}
+
+/// One log line per `/api` request: what was asked, its status and how long
+/// it took, so a slow screen can be read off the server.
+async fn timed(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let method = req.method().clone();
+    let target = req
+        .uri()
+        .path_and_query()
+        .map_or_else(String::new, |p| p.as_str().to_owned());
+    let t0 = std::time::Instant::now();
+    let res = next.run(req).await;
+    // Debug-quoted: the target is request text.
+    tracing::info!(
+        %method,
+        ?target,
+        status = res.status().as_u16(),
+        ms = t0.elapsed().as_millis() as u64,
+        "api request"
+    );
+    res
 }
 
 /// Where the built frontend lives. `PUBLIC_DIR` overrides it so a dev run can

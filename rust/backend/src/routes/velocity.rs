@@ -145,8 +145,21 @@ async fn run(st: &AppState, session: &UserSession, p: Params) -> Result<Response
 
     let cached = st
         .velocity
-        .get_or_compute(&key, now_ms, policy, || {
-            fold_day(st, &session.user_id, &date, tz, walk_match)
+        .get_or_compute(&key, now_ms, policy, || async {
+            // A computed day's phases; a cached one logs only its request.
+            let t0 = std::time::Instant::now();
+            let out = fold_day(st, &session.user_id, &date, tz, walk_match).await;
+            if let Ok(v) = &out {
+                // Debug-quoted: the date is request text, so a newline in it
+                // could not write a second line.
+                tracing::info!(
+                    ?date,
+                    ms = t0.elapsed().as_millis() as u64,
+                    timing = %v.get("timing").map_or_else(String::new, serde_json::Value::to_string),
+                    "day computed"
+                );
+            }
+            out
         })
         .await?;
 
