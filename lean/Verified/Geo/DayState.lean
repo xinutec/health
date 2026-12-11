@@ -356,6 +356,9 @@ private def MIN_DWELL_SEC : Int := 10 * 60
 private def CLUSTER_RADIUS_M : Float := 100
 private def DEFAULT_PLACE_RADIUS_M : Float := 50
 
+/-- `meanBy`'s starting sum, once: a literal in a loop is converted on every pass. -/
+private def CLUSTER_SUM_ZERO : Float := 0
+
 /-- Mean of a list, summed left to right; the order fixes the float result. -/
 private def meanBy (f : StayFix → Float) (xs : List StayFix) : Float :=
   (xs.foldl (fun acc x => acc + f x) 0) / Float.ofNat xs.length
@@ -368,20 +371,30 @@ def clusterFixes (fixes : List StayFix) : List (List StayFix) := Id.run do
   let mut current : Array StayFix := #[]
   let mut cLat : Float := 0
   let mut cLon : Float := 0
+  -- The run's sums, added in its order: `meanBy`'s own fold, kept as it grows
+  -- instead of taken again over the whole run at every fix.
+  let mut sLat : Float := CLUSTER_SUM_ZERO
+  let mut sLon : Float := CLUSTER_SUM_ZERO
   for fix in fixes do
     if current.isEmpty then
       current := #[fix]
       cLat := fix.lat
       cLon := fix.lon
+      sLat := CLUSTER_SUM_ZERO + fix.lat
+      sLon := CLUSTER_SUM_ZERO + fix.lon
     else if decide (haversineMeters cLat cLon fix.lat fix.lon > CLUSTER_RADIUS_M) then
       runs := runs.push current.toList
       current := #[fix]
       cLat := fix.lat
       cLon := fix.lon
+      sLat := CLUSTER_SUM_ZERO + fix.lat
+      sLon := CLUSTER_SUM_ZERO + fix.lon
     else
       current := current.push fix
-      cLat := meanBy (·.lat) current.toList
-      cLon := meanBy (·.lon) current.toList
+      sLat := sLat + fix.lat
+      sLon := sLon + fix.lon
+      cLat := sLat / Verified.FloatConst.natToFloat current.size
+      cLon := sLon / Verified.FloatConst.natToFloat current.size
   if !current.isEmpty then runs := runs.push current.toList
   return runs.toList.filter (fun r =>
     match r, r.getLast? with

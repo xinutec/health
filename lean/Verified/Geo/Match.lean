@@ -1006,6 +1006,29 @@ def qCandidatesForFixFast (fix : QPt) (gr : QGraph) (idx : QSegIndex)
   let sorted := cands.qsort (fun p q => p.dist < q.dist || (p.dist == q.dist && p.si < q.si))
   return cutTieInclusive sorted maxCands
 
+/-- Each vertex's connected component, named by the first vertex of it met.
+Every edge of a `QGraph` is added both ways, so two vertices in different
+components have no route between them, at any search radius. -/
+def componentsOf (g : Graph) : Array Nat := Id.run do
+  let n := g.adj.size
+  let mut comp := Array.replicate n n
+  for s in [0:n] do
+    if comp[s]! != n then continue
+    comp := comp.set! s s
+    let mut stack := #[s]
+    while !stack.isEmpty do
+      let u := stack.back!
+      stack := stack.pop
+      for (v, _) in g.adj[u]! do
+        if comp[v]! == n then
+          comp := comp.set! v s
+          stack := stack.push v
+  return comp
+
+-- Two pieces, 0–1–2 and 3–4: each vertex named by its piece's first vertex.
+#guard componentsOf ⟨#[#[(1, 1)], #[(0, 1), (2, 1)], #[(1, 1)], #[(4, 1)], #[(3, 1)]]⟩ == #[0, 0, 0, 3, 3]
+#guard componentsOf ⟨#[]⟩ == #[]
+
 /-! ## Routing over the LazyDijkstra model
 
 `RouteCache = Array (Option LState)` is a per-source lazy Dijkstra that pauses
@@ -1608,6 +1631,12 @@ def qMatchTrajectory (fixes : Array QPt) (ways : Array QWay)
   -- `(t, j, i)` order, so the edge weights are read from a finished array
   -- (`qRouteBetween_route_pure`: the order does not matter).
   let mut routeAcc : Array (Array (Array (Option (Int × Array QPt)))) := #[]
+  -- Candidates on pieces of road not joined to each other have no route: a
+  -- search for one could only fail, and would explore its whole piece first
+  -- (on a drive, most of the map). Answered `none` without searching, which is
+  -- `qRouteBetween`'s own answer there; the cache it skips only ever speeds a
+  -- later search (`qRouteBetween_route_pure`).
+  let comp := componentsOf graph.g
   for t in [1:nObs] do
     let prev := obs.getD (t - 1) default
     let cur := obs.getD t default
@@ -1615,8 +1644,14 @@ def qMatchTrajectory (fixes : Array QPt) (ways : Array QWay)
     for j in [0:cur.cands.size] do
       let mut rrow : Array (Option (Int × Array QPt)) := #[]
       for i in [0:prev.cands.size] do
-        let (route, rc) := qRouteBetween (prev.cands.getD i default) (cur.cands.getD j default)
-          graph bld S maxR fuel routeCache
+        let ca := prev.cands.getD i default
+        let cb := cur.cands.getD j default
+        let ua := (graph.segments.getD ca.si default).u
+        let ub := (graph.segments.getD cb.si default).u
+        if comp.getD ua n != comp.getD ub n then
+          rrow := rrow.push none
+          continue
+        let (route, rc) := qRouteBetween ca cb graph bld S maxR fuel routeCache
         routeCache := rc
         rrow := rrow.push route
       rmat := rmat.push rrow
