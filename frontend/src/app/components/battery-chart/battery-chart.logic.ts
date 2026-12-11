@@ -81,15 +81,21 @@ function whenLabel(ts: number, nowTs: number, tz: string): string {
 	return new Intl.DateTimeFormat("en-GB", { timeZone: tz, day: "numeric", month: "short" }).format(new Date(ts * 1000));
 }
 
-/** The line under the battery legend for one device, or null when there is
- *  nothing to say beyond what the chart shows. */
-export function forecastLine(name: string, f: BatteryForecast | null, nowTs: number, tz: string): string | null {
+/** The line under the battery legend for one device: what it says, and the
+ *  range apart, as a narrow screen wraps before the range rather than inside
+ *  it. Null when there is nothing to say beyond what the chart shows. */
+export function forecastLine(
+	name: string,
+	f: BatteryForecast | null,
+	nowTs: number,
+	tz: string,
+): { text: string; range: string | null } | null {
 	if (f === null) return null;
 	const level = `${name} ${Math.round(f.level)}%`;
 	const asOf = nowTs - f.atTs > STALE_AFTER_S ? ` (at ${whenLabel(f.atTs, nowTs, tz)})` : "";
-	if (f.state === "charging") return `${level}${asOf} · charging`;
-	if (f.state === "full") return `${level}${asOf} · full`;
+	if (f.state === "charging") return { text: `${level}${asOf} · charging`, range: null };
+	if (f.state === "full") return { text: `${level}${asOf} · full`, range: null };
 	if (f.emptyAt === null) return null;
-	const range = f.low !== null && f.high !== null ? ` (${whenLabel(f.low, nowTs, tz)}–${whenLabel(f.high, nowTs, tz)})` : "";
-	return `${level}${asOf} · runs out around ${whenLabel(f.emptyAt, nowTs, tz)}${range}`;
+	const range = f.low !== null && f.high !== null ? `(${whenLabel(f.low, nowTs, tz)}–${whenLabel(f.high, nowTs, tz)})` : null;
+	return { text: `${level}${asOf} · runs out around ${whenLabel(f.emptyAt, nowTs, tz)}`, range };
 }

@@ -90,22 +90,33 @@ describe("forecastLine (when a device runs out)", () => {
 		...over,
 	});
 	it("says when, and the range", () => {
-		expect(forecastLine("Phone", f({}), now, "Europe/London")).toBe("Phone 54% · runs out around 21:40 (19:50–23:10)");
+		expect(forecastLine("Phone", f({}), now, "Europe/London")).toEqual({
+			text: "Phone 54% · runs out around 21:40",
+			range: "(19:50–23:10)",
+		});
 	});
 	it("names the day past today", () => {
-		expect(forecastLine("Watch", f({ emptyAt: now + 4 * 86_400, low: now + 3 * 86_400, high: now + 5 * 86_400 }), now, "Europe/London")).toBe(
-			"Watch 54% · runs out around Tue 10:00 (Mon 10:00–Wed 10:00)",
-		);
+		expect(forecastLine("Watch", f({ emptyAt: now + 4 * 86_400, low: now + 3 * 86_400, high: now + 5 * 86_400 }), now, "Europe/London")).toEqual({
+			text: "Watch 54% · runs out around Tue 10:00",
+			range: "(Mon 10:00–Wed 10:00)",
+		});
 	});
 	it("says charging or full, and nothing without a forecast", () => {
-		expect(forecastLine("Phone", f({ state: "charging", level: 61, emptyAt: null }), now, "Europe/London")).toBe("Phone 61% · charging");
-		expect(forecastLine("Phone", f({ state: "full", level: 100, emptyAt: null }), now, "Europe/London")).toBe("Phone 100% · full");
+		expect(forecastLine("Phone", f({ state: "charging", level: 61, emptyAt: null }), now, "Europe/London")).toEqual({
+			text: "Phone 61% · charging",
+			range: null,
+		});
+		expect(forecastLine("Phone", f({ state: "full", level: 100, emptyAt: null }), now, "Europe/London")).toEqual({
+			text: "Phone 100% · full",
+			range: null,
+		});
 		expect(forecastLine("Phone", f({ emptyAt: null, low: null, high: null }), now, "Europe/London")).toBeNull();
 		expect(forecastLine("Phone", null, now, "Europe/London")).toBeNull();
 	});
 	it("gives an old reading its time, and no range without one", () => {
-		expect(forecastLine("Watch", f({ atTs: now - 3 * 3600, low: null, high: null }), now, "Europe/London")).toBe(
-			"Watch 54% (at 07:00) · runs out around 21:40",
-		);
+		expect(forecastLine("Watch", f({ atTs: now - 3 * 3600, low: null, high: null }), now, "Europe/London")).toEqual({
+			text: "Watch 54% (at 07:00) · runs out around 21:40",
+			range: null,
+		});
 	});
 });

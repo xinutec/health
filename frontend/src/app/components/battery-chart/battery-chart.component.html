@@ -11,7 +11,12 @@
         }
       </div>
       @for (line of forecastLines(); track $index) {
-        <p class="forecast">{{ line }}</p>
+        <p class="forecast">
+          {{ line.text }}
+          @if (line.range) {
+            <span class="range">{{ line.range }}</span>
+          }
+        </p>
       }
       <div class="chart-container">
         <canvas #canvas></canvas>
