@@ -1100,7 +1100,6 @@ pub(crate) async fn refresh_presence_log(
 /// Refresh `rail_stops_cache` from OSM: only the due tiles, each replaced if it
 /// answered; fails when most of the area has gone stale
 /// (`Verified.Geo.OsmMirrorRefresh`).
-// dev-lint: allow-sqlx the retirement is its own decision, taken before the mirrors answer
 pub(crate) async fn refresh_rail_stops(dry_run: bool) -> Result<()> {
     let cfg = backend::config::Config::from_env().context("reading configuration")?;
     let pool = db::connect(&cfg.db.url())
@@ -1296,7 +1295,6 @@ pub(crate) async fn retire_unplannable(
 
 /// Refresh `bus_route_cache` from OSM, as the rail arm: due tiles only, each
 /// replaced if it answered, failing when most of the area is stale.
-// dev-lint: allow-sqlx the retirement is its own decision, taken before the mirrors answer
 pub(crate) async fn refresh_bus_routes(dry_run: bool) -> Result<()> {
     let cfg = backend::config::Config::from_env().context("reading configuration")?;
     let pool = db::connect(&cfg.db.url())
