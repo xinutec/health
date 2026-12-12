@@ -1,6 +1,7 @@
 //! `Verified.Journeys` over the worker wire: days as `decoded_days` stores
 //! them in, minutes out. The rules are pinned in Lean; this pins the shapes.
 
+use health_api::v1::PlaceId;
 use serde_json::json;
 
 fn seg(mode: &str, line: Option<&str>, place: Option<i64>, a: i64, b: i64) -> serde_json::Value {
@@ -27,7 +28,7 @@ fn days_in_minutes_out() {
         day(86_400, "Metropolitan Line"),
         day(172_800, "Jubilee Line"),
     ];
-    let s = backend::lean::journeys(1, 2, &days).unwrap();
+    let s = backend::lean::journeys(PlaceId(1), PlaceId(2), &days).unwrap();
     assert_eq!(s.n, 3);
     let access = s.access.unwrap();
     assert_eq!((access.n, access.median_min), (3, 14.0));
@@ -43,7 +44,8 @@ fn days_in_minutes_out() {
 
 #[test]
 fn no_journeys_is_an_empty_summary_not_an_error() {
-    let s = backend::lean::journeys(2, 1, &[day(0, "Metropolitan Line")]).unwrap();
+    let s =
+        backend::lean::journeys(PlaceId(2), PlaceId(1), &[day(0, "Metropolitan Line")]).unwrap();
     assert_eq!(s.n, 0);
     assert!(s.access.is_none() && s.by_first_line.is_empty());
 }

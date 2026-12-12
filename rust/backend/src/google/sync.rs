@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use sqlx::MySqlPool;
 use std::collections::BTreeMap;
 
+use super::health::SleepLogId;
 use super::health::fetch_daily_series;
 
 /// One day's breathing rates, any of which may be absent.
@@ -725,7 +726,7 @@ pub async fn sync_sleep(
         // The stages join on whatever `sleep.log_id` now holds; the DELETE and
         // INSERTs commit together.
         let mut tx = pool.begin().await.context("opening sleep stages tx")?;
-        let canonical: Option<i64> = sqlx::query_scalar(
+        let canonical: Option<SleepLogId> = sqlx::query_scalar(
             // Keyed on the start instant alone: `is_main_sleep` is revisable
             // now, so including it would miss the row it is meant to find the
             // moment Google scores the night.

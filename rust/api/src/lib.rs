@@ -33,11 +33,23 @@ pub mod v1 {
     /// `GET` with [`RecoveryRange`]: one [`Recovery`] per day.
     pub const RECOVERY_HISTORY: &str = "/internal/v1/recovery/history";
 
+    /// A mined place's id: its own type, so it cannot be passed where another
+    /// number is meant. A plain number on the wire.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[cfg_attr(feature = "sqlx", derive(sqlx::Type), sqlx(transparent))]
+    pub struct PlaceId(pub i64);
+
+    impl std::fmt::Display for PlaceId {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.fmt(f)
+        }
+    }
+
     /// A place health has mined from the owner's days.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct Place {
-        pub id: i64,
+        pub id: PlaceId,
         /// What to call it: "Home", a venue's name, or "Stay".
         pub label: String,
         pub amenity_label: Option<String>,
@@ -54,7 +66,7 @@ pub mod v1 {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub struct CurrentPlace {
-        pub id: i64,
+        pub id: PlaceId,
         pub label: String,
     }
 

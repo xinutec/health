@@ -5,6 +5,7 @@ use super::init_tracing;
 use super::session::*;
 use anyhow::{Context, Result};
 use backend::db;
+use backend::osm_mirror::OsmId;
 
 /// The recent focus places' coordinates, for the region clustering.
 ///
@@ -40,7 +41,7 @@ pub(crate) async fn mirror_focus_points(pool: &sqlx::MySqlPool) -> Result<Vec<(f
 pub(crate) struct MirrorHarvest {
     /// Relation id → (tile key, route). Insertion-ordered so a run's log and its
     /// writes read the same way twice.
-    pub(crate) routes: std::collections::BTreeMap<i64, (String, backend::lean::ExtractedRoute)>,
+    pub(crate) routes: std::collections::BTreeMap<OsmId, (String, backend::lean::ExtractedRoute)>,
     /// The tile keys that answered. Each is authoritative for its own rows.
     pub(crate) succeeded: Vec<String>,
     pub(crate) failures: usize,
@@ -166,7 +167,7 @@ pub(crate) async fn mirror_fetch(
     tiles: &[backend::lean::MirrorTile],
 ) -> Result<MirrorHarvest> {
     use backend::lean;
-    let mut routes: std::collections::BTreeMap<i64, (String, lean::ExtractedRoute)> =
+    let mut routes: std::collections::BTreeMap<OsmId, (String, lean::ExtractedRoute)> =
         std::collections::BTreeMap::new();
     let mut succeeded: Vec<String> = Vec::new();
     let mut failures = 0usize;

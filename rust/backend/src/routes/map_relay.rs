@@ -59,7 +59,7 @@ pub async fn lease(
 pub async fn answer(
     State(st): State<AppState>,
     Extension(session): Extension<UserSession>,
-    Path(id): Path<u64>,
+    Path(id): Path<osm_relay::LeaseId>,
     body: Bytes,
 ) -> AppResult<Response> {
     owner_only(&session)?;
@@ -77,7 +77,7 @@ pub struct Failure {
 pub async fn failed(
     State(st): State<AppState>,
     Extension(session): Extension<UserSession>,
-    Path(id): Path<u64>,
+    Path(id): Path<osm_relay::LeaseId>,
     Json(f): Json<Failure>,
 ) -> AppResult<Response> {
     owner_only(&session)?;

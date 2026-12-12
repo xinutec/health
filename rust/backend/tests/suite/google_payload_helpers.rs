@@ -4,8 +4,8 @@
 use serde_json::json;
 
 use backend::google::health::{
-    civil_datetime, numeric, parse_sleep_point, rfc3339_to_utc_datetime, utc_datetime_to_rfc3339,
-    wall_clock_from_physical,
+    SleepLogId, civil_datetime, numeric, parse_sleep_point, rfc3339_to_utc_datetime,
+    utc_datetime_to_rfc3339, wall_clock_from_physical,
 };
 
 #[test]
@@ -120,7 +120,7 @@ fn a_sleep_point_parses_into_the_row_the_table_wants() {
         }
     });
     let s = parse_sleep_point(&pt).expect("parses");
-    assert_eq!(s.log_id, 7_000_000_000_000_000_001);
+    assert_eq!(s.log_id, SleepLogId(7_000_000_000_000_000_001));
     // +01:00 moves the wall clock; the date is the civil end date.
     assert_eq!(s.start_time, "2026-01-01 23:30:00");
     assert_eq!(s.end_time, "2026-01-02 06:30:00");

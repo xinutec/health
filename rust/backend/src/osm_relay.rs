@@ -33,11 +33,17 @@ pub const MAX_ANSWER_BYTES: usize = 32 * 1024 * 1024;
 /// held in the sidecar's memory.
 pub const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
 
+/// A relay lease's id: its own type, so it cannot be passed where another
+/// number is meant. A plain number in SQL, URLs and JSON.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type, Serialize, serde::Deserialize)]
+#[sqlx(transparent)]
+pub struct LeaseId(pub u64);
+
 /// One question handed to a device.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Lease {
-    pub id: u64,
+    pub id: LeaseId,
     /// The Overpass QL to send, as `data=` of a form POST.
     pub query: String,
     /// Where to send it, in order.
@@ -123,7 +129,7 @@ pub async fn lease(
             // The claim stands as the attempt; its outcome comes with the answer.
             let _ = attempt;
             return Ok(Some(Lease {
-                id,
+                id: LeaseId(id),
                 query,
                 urls: overpass::attempt_urls(0)
                     .iter()
@@ -145,7 +151,7 @@ pub enum Taken {
 }
 
 /// Store a device's gzipped answer for the sidecar.
-pub async fn answer(pool: &MySqlPool, id: u64, gzipped: &[u8]) -> Result<Taken> {
+pub async fn answer(pool: &MySqlPool, id: LeaseId, gzipped: &[u8]) -> Result<Taken> {
     let n = sqlx::query(
         "UPDATE osm_fetch_relay SET answer = ?, answered_at = NOW() \
          WHERE id = ? AND answered_at IS NULL AND expires_at > NOW()",
@@ -165,7 +171,7 @@ pub async fn answer(pool: &MySqlPool, id: u64, gzipped: &[u8]) -> Result<Taken> 
 
 /// A device could not get an answer: the key rests as after any failed fetch.
 /// Never retired from here: a device's report is not a permanent verdict.
-pub async fn failed(pool: &MySqlPool, id: u64, why: &str) -> Result<Taken> {
+pub async fn failed(pool: &MySqlPool, id: LeaseId, why: &str) -> Result<Taken> {
     let Some((kind, key)) = take(pool, id, true).await? else {
         return Ok(Taken::NoLease);
     };
@@ -177,7 +183,7 @@ pub async fn failed(pool: &MySqlPool, id: u64, why: &str) -> Result<Taken> {
 
 /// Remove an open lease, returning its key. `open_only`: only a lease not yet
 /// answered.
-async fn take(pool: &MySqlPool, id: u64, open_only: bool) -> Result<Option<(String, String)>> {
+async fn take(pool: &MySqlPool, id: LeaseId, open_only: bool) -> Result<Option<(String, String)>> {
     let row = sqlx::query(
         "SELECT kind, fetch_key FROM osm_fetch_relay \
          WHERE id = ? AND (answered_at IS NULL OR NOT ?)",

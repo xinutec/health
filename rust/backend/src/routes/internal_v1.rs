@@ -11,8 +11,8 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use health_api::v1::{
-    CurrentPlace, Doing, Journeys, JourneysQuery, Now, Place, Position, Recovery, RecoveryRange,
-    Stat, TOKEN_HEADER,
+    CurrentPlace, Doing, Journeys, JourneysQuery, Now, Place, PlaceId, Position, Recovery,
+    RecoveryRange, Stat, TOKEN_HEADER,
 };
 use serde_json::json;
 use sqlx::Row;
@@ -415,7 +415,7 @@ async fn recovery_days(
 
 /// One mined place, as `/places` and the place matcher read it.
 struct MinedPlace {
-    id: i64,
+    id: PlaceId,
     display_name: Option<String>,
     amenity_label: Option<String>,
     amenity_kind: Option<String>,
@@ -442,7 +442,7 @@ async fn load_places(st: &AppState, user_id: &str) -> anyhow::Result<Vec<MinedPl
         out.push(MinedPlace {
             // UNSIGNED is its own sqlx type: decoding as i64 is rejected at
             // runtime, so decode `u64` directly.
-            id: r.try_get::<u64, _>("id")? as i64,
+            id: PlaceId(r.try_get::<u64, _>("id")? as i64),
             display_name: r.try_get("display_name")?,
             amenity_label: r.try_get("amenity_label")?,
             amenity_kind: r.try_get("amenity_kind")?,

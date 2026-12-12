@@ -546,12 +546,18 @@ pub struct GoogleSleepStage {
     pub duration_seconds: i64,
 }
 
+/// A `sleep` row's `log_id`: its own type, so it cannot be passed where another
+/// number is meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(transparent)]
+pub struct SleepLogId(pub i64);
+
 /// One Google sleep session, in the shape the `sleep` table wants.
 pub struct GoogleSleepSession {
     /// From the dataPoint `name`'s last segment. Nothing may depend on it
     /// equalling Fitbit's ids; the `(user_id, start_time, is_main_sleep)` key
     /// merges a night from either source.
-    pub log_id: i64,
+    pub log_id: SleepLogId,
     /// The civil date the sleep ended. Some Fitbit rows date a night by its
     /// start; `date` overwrites on duplicate, so the last writer decides.
     pub date: String,
@@ -588,11 +594,12 @@ fn stage_level(session_type: &str, google_type: &str) -> String {
 /// Summary minutes are quoted numbers: `numeric`, never `as_i64`.
 pub fn parse_sleep_point(pt: &serde_json::Value) -> Option<GoogleSleepSession> {
     let sl = pt.get("sleep")?;
-    let log_id: i64 = pt
+    let log_id = pt
         .get("name")
         .and_then(|v| v.as_str())
         .and_then(|n| n.rsplit('/').next())
-        .and_then(|id| id.parse().ok())?;
+        .and_then(|id| id.parse().ok())
+        .map(SleepLogId)?;
     let iv = sl.get("interval")?;
     let (start_p, start_off) = (
         iv.get("startTime")?.as_str()?,

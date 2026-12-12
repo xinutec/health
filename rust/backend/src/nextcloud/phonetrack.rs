@@ -56,15 +56,35 @@ pub struct TrackFetch {
     pub capped_windows: usize,
 }
 
+/// A PhoneTrack session's id, as PhoneTrack numbers them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+struct SessionId(i64);
+
+/// A device's id within PhoneTrack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+struct DeviceId(i64);
+
+impl std::fmt::Display for SessionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct WireDevice {
-    id: i64,
+    id: DeviceId,
 }
 
 /// One PhoneTrack session and the devices that have posted to it.
 #[derive(Debug, Deserialize)]
 pub struct Session {
-    id: i64,
+    id: SessionId,
     /// Absent for a session nothing has posted to; `Option`, so "no devices
     /// yet" and "devices omitted" stay distinct. A `BTreeMap` for determinism:
     /// points are concatenated per device and stably sorted by timestamp, and
@@ -175,7 +195,7 @@ impl PhoneTrack {
         let mut out = TrackFetch::default();
         // Every device at once (they are independent GETs), read back in the
         // listed order so the stable sort sees the same insertion order.
-        let devices: Vec<(i64, i64)> = self
+        let devices: Vec<(SessionId, DeviceId)> = self
             .sessions
             .iter()
             .flat_map(|s| {
@@ -226,8 +246,8 @@ impl PhoneTrack {
     async fn fetch_device_window(
         &self,
         pool: &MySqlPool,
-        session_id: i64,
-        device_id: i64,
+        session_id: SessionId,
+        device_id: DeviceId,
         min_ts: i64,
         max_ts: i64,
     ) -> Result<(Vec<RawTrackPoint>, usize), NcError> {

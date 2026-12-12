@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 use std::sync::{Mutex, OnceLock};
 
 use anyhow::{Context, Result, anyhow};
+use health_api::v1::PlaceId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -1047,7 +1048,7 @@ pub fn place_projection(
 
 /// A focus place, as the presence selector reads it.
 pub struct PresencePlace {
-    pub id: i64,
+    pub id: PlaceId,
     pub display_name: Option<String>,
     pub amenity_label: Option<String>,
     pub lat: f64,
@@ -1056,7 +1057,7 @@ pub struct PresencePlace {
 
 /// The place the user is standing in.
 pub struct CurrentPlace {
-    pub id: i64,
+    pub id: PlaceId,
     pub label: String,
     pub display_name: Option<String>,
     pub amenity_label: Option<String>,
@@ -1076,7 +1077,7 @@ pub fn pick_current_place(
 ) -> Result<Option<CurrentPlace>> {
     #[derive(Deserialize)]
     struct Inner {
-        id: i64,
+        id: PlaceId,
         label: String,
         #[serde(rename = "displayName")]
         display_name: Option<String>,
@@ -1139,7 +1140,7 @@ pub fn journeys_window(asked: Option<u32>) -> Result<u32> {
 pub struct NowSegment {
     pub mode: String,
     pub line: Option<String>,
-    pub place_id: Option<i64>,
+    pub place_id: Option<PlaceId>,
     pub start: i64,
     pub stop: i64,
 }
@@ -1151,7 +1152,7 @@ pub fn journeys_now(segments: &serde_json::Value, as_of: i64) -> Result<Option<N
         mode: String,
         line: Option<String>,
         #[serde(rename = "placeId")]
-        place_id: Option<i64>,
+        place_id: Option<PlaceId>,
         start: i64,
         stop: i64,
     }
@@ -1193,7 +1194,7 @@ pub struct JourneysSummary {
 
 /// `Verified.Journeys.summarise` over every journey from place `from` to place
 /// `to` in `days`, each a day's `decoded_days.segments_json` as stored.
-pub fn journeys(from: i64, to: i64, days: &[serde_json::Value]) -> Result<JourneysSummary> {
+pub fn journeys(from: PlaceId, to: PlaceId, days: &[serde_json::Value]) -> Result<JourneysSummary> {
     #[derive(Deserialize)]
     struct WireSpread {
         n: u32,
@@ -1314,9 +1315,9 @@ pub fn owntracks_history_max_age_sec() -> i64 {
 /// Segments must arrive in the decoder's order: a tie on minutes keeps the
 /// place seen first.
 pub struct PresenceRow {
-    pub dominant_place_id: Option<i64>,
+    pub dominant_place_id: Option<PlaceId>,
     pub dominant_fraction: f64,
-    pub end_of_day_place_id: Option<i64>,
+    pub end_of_day_place_id: Option<PlaceId>,
     pub end_of_day_ts: Option<i64>,
     pub end_of_day_posterior: f64,
 }
@@ -1329,11 +1330,11 @@ pub fn presence_row(segments: &serde_json::Value) -> Result<Option<PresenceRow>>
     #[derive(Deserialize)]
     struct Inner {
         #[serde(rename = "dominantPlaceId")]
-        dominant_place_id: Option<i64>,
+        dominant_place_id: Option<PlaceId>,
         #[serde(rename = "dominantFractionBits")]
         dominant_fraction_bits: String,
         #[serde(rename = "endOfDayPlaceId")]
-        end_of_day_place_id: Option<i64>,
+        end_of_day_place_id: Option<PlaceId>,
         #[serde(rename = "endOfDayTs")]
         end_of_day_ts: Option<i64>,
         #[serde(rename = "endOfDayPosteriorBits")]
@@ -2353,7 +2354,7 @@ pub struct RouteStop {
 /// `route_ref` may be absent; see the Lean modules.
 #[derive(Debug, Clone)]
 pub struct ExtractedRoute {
-    pub osm_relation_id: i64,
+    pub osm_relation_id: crate::osm_mirror::OsmId,
     /// Rail only: subway | train | light_rail | tram.
     pub route_type: Option<String>,
     /// `ref` — required for bus, optional for rail.
@@ -2404,6 +2405,7 @@ pub fn extract_routes(mode: &str, body: &str) -> Result<Vec<ExtractedRoute>> {
                 osm_relation_id: r
                     .get("osmRelationId")
                     .and_then(|x| x.as_i64())
+                    .map(crate::osm_mirror::OsmId)
                     .context("a route has no osmRelationId")?,
                 route_type: r
                     .get("routeType")

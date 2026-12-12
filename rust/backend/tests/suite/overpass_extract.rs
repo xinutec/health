@@ -4,6 +4,7 @@
 //! output.
 
 use backend::lean;
+use backend::osm_mirror::OsmId;
 
 /// The Lean runtime must be started before any op, and each `#[test]` is its
 /// own entry point into the process — `init()` is idempotent, so every test
@@ -28,7 +29,7 @@ fn rail_extraction_matches_the_typescript_arm() {
 
     let central = routes
         .iter()
-        .find(|r| r.osm_relation_id == 102768)
+        .find(|r| r.osm_relation_id == OsmId(102768))
         .expect("the Central line relation");
     assert_eq!(central.route_type.as_deref(), Some("subway"));
     assert_eq!(central.route_ref.as_deref(), Some("Central"));
@@ -51,7 +52,7 @@ fn a_rail_relation_with_no_ref_is_kept_on_its_name() {
     let routes = lean::extract_routes("rail", &fixture()).expect("extract");
     let named = routes
         .iter()
-        .find(|r| r.osm_relation_id == 5776935)
+        .find(|r| r.osm_relation_id == OsmId(5776935))
         .expect("the Liverpool Street relation");
     assert_eq!(named.route_ref, None, "this relation genuinely has no ref");
     assert!(
@@ -86,7 +87,10 @@ fn the_bus_arm_keeps_nothing_from_a_rail_tile() {
 fn coordinates_survive_the_ffi_exactly() {
     setup();
     let routes = lean::extract_routes("rail", &fixture()).expect("extract");
-    let central = routes.iter().find(|r| r.osm_relation_id == 102768).unwrap();
+    let central = routes
+        .iter()
+        .find(|r| r.osm_relation_id == OsmId(102768))
+        .unwrap();
     for s in &central.stops {
         assert!(s.lat > 51.0 && s.lat < 52.5, "lat {} is off the map", s.lat);
         assert!(s.lon > -1.0 && s.lon < 1.5, "lon {} is off the map", s.lon);
@@ -104,7 +108,7 @@ fn the_serialised_stop_field_order_matches_json_stringify() {
     let routes = lean::extract_routes("rail", &fixture()).expect("extract");
     let s = &routes
         .iter()
-        .find(|r| r.osm_relation_id == 102768)
+        .find(|r| r.osm_relation_id == OsmId(102768))
         .unwrap()
         .stops[0];
     let json = serde_json::to_string(s).unwrap();

@@ -7,6 +7,11 @@ description = "The types health's internal API speaks, shared with the services 
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+# For a caller that stores a [`v1::PlaceId`] in its own tables.
+sqlx = { version = "0.9", default-features = false, features = [
+    "mysql",
+    "derive",
+], optional = true }
 
 [dev-dependencies]
 serde_json = "1"

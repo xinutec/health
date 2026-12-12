@@ -6,7 +6,7 @@ publish = false
 
 [dependencies]
 # The internal API's types, shared with its callers (`rust/api`).
-health-api = { path = "../api" }
+health-api = { path = "../api", features = ["sqlx"] }
 # The house sqlx line (#982), matching the sibling repos exactly.
 #
 # ⚠ RUNTIME QUERIES ONLY — `sqlx::query(…)` / `query_as(…)`, never the checked

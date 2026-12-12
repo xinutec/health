@@ -22,6 +22,7 @@ use sqlx::{MySqlPool, Row};
 
 use crate::fold_payload::bits;
 use crate::lean::{self, CoverageRow};
+use crate::osm_mirror::OsmId;
 use crate::rowset_answerer::RowSource;
 
 /// How far beyond the asked disc a road corridor read reaches, so a way that
@@ -140,7 +141,7 @@ enum Geo {
 /// held as strings, a tile cost several times the memory.
 struct CachedRow {
     mbr: [f64; 4],
-    osm_id: i64,
+    osm_id: OsmId,
     subtype: Value,
     name: Value,
     tags: Value,
@@ -180,7 +181,7 @@ impl CachedRow {
 /// A tile of one bucket of one table: `(table, bucket, lat index, lon index)`.
 type TileKey = (Geo, String, i64, i64);
 /// A feature's key in its table: `(osm_type, osm_id)`.
-type FeatureKey = (String, i64);
+type FeatureKey = (String, OsmId);
 /// The mirror's lines and points, read by tile and kept for the fold. An ask's
 /// candidates are the cached features whose box meets its candidate box (the
 /// SQL's `MBRIntersects`), in feature-key order `(osm_type, osm_id)`.
@@ -340,7 +341,7 @@ impl MirrorSource {
             let key = (
                 r.try_get::<String, _>("osm_type")
                     .with_context(|| format!("{table}.osm_type"))?,
-                r.try_get::<i64, _>("osm_id")
+                r.try_get::<OsmId, _>("osm_id")
                     .with_context(|| format!("{table}.osm_id"))?,
             );
             let held = self.tiles.rows.entry((geo, bucket.clone())).or_default();
@@ -417,7 +418,7 @@ impl MirrorSource {
 
     /// The cached features of `bucket` whose box meets `bx`, in key order.
     fn tile_answer(&self, geo: Geo, bucket: &str, bx: &[f64; 4]) -> Vec<Value> {
-        let mut keys: BTreeSet<&(String, i64)> = BTreeSet::new();
+        let mut keys: BTreeSet<&FeatureKey> = BTreeSet::new();
         for ti in tile_of(bx[0])..=tile_of(bx[1]) {
             for tj in tile_of(bx[2])..=tile_of(bx[3]) {
                 if let Some(ks) = self.tiles.by_tile.get(&(geo, bucket.to_string(), ti, tj)) {

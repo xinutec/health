@@ -180,10 +180,34 @@ const FEATURE_TYPE_RULES_TAIL: [(&str, &str); 2] =
 /// bucket: dwelling at bus stops is a bus, at signals any road vehicle.
 const TRANSIT_STOP_HIGHWAY_SUBTYPES: [&str; 2] = ["bus_stop", "traffic_signals"];
 
+/// An OSM element's id: its own type, so it cannot be passed where another
+/// number is meant. Unique only together with the element's type.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    sqlx::Type,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[sqlx(transparent)]
+pub struct OsmId(pub i64);
+
+impl std::fmt::Display for OsmId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// One parsed OSM element, ready for `osm_points` or `osm_lines`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Feature {
-    pub osm_id: i64,
+    pub osm_id: OsmId,
     pub osm_type: String,
     pub feature_type: String,
     pub subtype: Option<String>,
@@ -208,7 +232,7 @@ impl Feature {
 pub struct Element {
     #[serde(rename = "type")]
     pub kind: Option<String>,
-    pub id: Option<i64>,
+    pub id: Option<OsmId>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
     /// Insertion order, as `tags_json` has always been written.
