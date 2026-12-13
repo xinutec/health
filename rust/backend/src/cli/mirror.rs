@@ -337,3 +337,285 @@ async fn print_queue_census(pool: &sqlx::MySqlPool) -> Result<()> {
     }
     Ok(())
 }
+
+/// The coordinates of a `POINT(…)` or `LINESTRING(…)`, in order.
+fn wkt_coords(wkt: &str) -> Vec<(f64, f64)> {
+    let inner = wkt
+        .split_once('(')
+        .and_then(|(_, r)| r.rsplit_once(')'))
+        .map_or("", |(i, _)| i);
+    inner
+        .split(',')
+        .filter_map(|p| {
+            let mut it = p.split_whitespace().map(str::parse::<f64>);
+            match (it.next(), it.next()) {
+                (Some(Ok(a)), Some(Ok(b))) => Some((a, b)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// `backend extract-check`: answer stored mirror boxes from an extract
+/// (`backend::osm_extract`) and compare each feature with the row Overpass gave
+/// for it. Reads only.
+pub(crate) async fn extract_check(
+    pbf: &str,
+    bucket: &str,
+    within: &str,
+    since: &str,
+    limit: i64,
+) -> Result<()> {
+    use sqlx::Row;
+    let cfg = backend::config::Config::from_env().context("reading configuration")?;
+    let pool = db::connect(&cfg.db.url())
+        .await
+        .context("connecting to the database")?;
+    let w: Vec<f64> = within
+        .split(',')
+        .map(|x| x.trim().parse::<f64>())
+        .collect::<Result<_, _>>()
+        .context("--within is four numbers")?;
+    anyhow::ensure!(w.len() == 4, "--within is min_lat,min_lon,max_lat,max_lon");
+    let rows = sqlx::query(
+        "SELECT CAST(min_lat AS DOUBLE) a, CAST(max_lat AS DOUBLE) b, \
+                CAST(min_lon AS DOUBLE) c, CAST(max_lon AS DOUBLE) d, \
+                CAST(UNIX_TIMESTAMP(fetched_at) AS SIGNED) f, \
+                DATE_FORMAT(fetched_at, '%m-%d %H:%i') day \
+         FROM osm_coverage WHERE feature_type = ? AND fetched_at >= ? \
+           AND min_lat >= ? AND min_lon >= ? AND max_lat <= ? AND max_lon <= ? \
+         ORDER BY fetched_at DESC LIMIT ?",
+    )
+    .bind(bucket)
+    .bind(since)
+    .bind(w[0])
+    .bind(w[1])
+    .bind(w[2])
+    .bind(w[3])
+    .bind(limit)
+    .fetch_all(&pool)
+    .await
+    .context("reading coverage boxes")?;
+    let boxes: Vec<backend::osm_extract::BoxQuestion> = rows
+        .iter()
+        .map(|r| {
+            Ok(backend::osm_extract::BoxQuestion {
+                bucket: bucket.to_string(),
+                bbox: backend::osm_mirror::Bbox {
+                    min_lat: r.try_get("a")?,
+                    max_lat: r.try_get("b")?,
+                    min_lon: r.try_get("c")?,
+                    max_lon: r.try_get("d")?,
+                },
+            })
+        })
+        .collect::<Result<_>>()?;
+    println!("{} {bucket} box(es) fetched since {since}", boxes.len());
+    let venue_tags = backend::lean::venue_tags()?;
+    let t0 = std::time::Instant::now();
+    let answers =
+        backend::osm_extract::answer(std::path::Path::new(pbf), &boxes, &[], &venue_tags)?;
+    println!(
+        "answered in {:.1} s; {} way(s) incomplete",
+        t0.elapsed().as_secs_f64(),
+        answers.incomplete_ways
+    );
+
+    // Every feature once, then the stored rows in batches: one query a row over
+    // the tunnel was minutes a box.
+    let mut seen: std::collections::HashSet<(String, i64)> = std::collections::HashSet::new();
+    let mut feats: Vec<backend::osm_mirror::Feature> = Vec::new();
+    for els in &answers.boxes {
+        for el in els.iter().map(|i| &answers.elements[*i as usize]) {
+            if let Some(f) = backend::osm_mirror::parse_element(el, &venue_tags)
+                && seen.insert((f.osm_type.clone(), f.osm_id.0))
+            {
+                feats.push(f);
+            }
+        }
+    }
+    type Stored = (String, Option<String>, Option<String>, String, String);
+    type StoredRow = (
+        String,
+        backend::osm_mirror::OsmId,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+    );
+    let mut stored: std::collections::HashMap<(String, i64), Stored> =
+        std::collections::HashMap::new();
+    for point in [true, false] {
+        let ids: Vec<&backend::osm_mirror::Feature> =
+            feats.iter().filter(|f| f.is_point() == point).collect();
+        for chunk in ids.chunks(500) {
+            // Each table's statement written out, for `DL-SQLX-SCHEMA-TRUTH`.
+            let mut qb = sqlx::QueryBuilder::<sqlx::MySql>::new(if point {
+                "SELECT osm_type, osm_id, feature_type, subtype, name, \
+                 CAST(tags_json AS CHAR) t, ST_AsText(geom) g FROM osm_points \
+                 WHERE (osm_type, osm_id) IN ("
+            } else {
+                "SELECT osm_type, osm_id, feature_type, subtype, name, \
+                 CAST(tags_json AS CHAR) t, ST_AsText(geom) g FROM osm_lines \
+                 WHERE (osm_type, osm_id) IN ("
+            });
+            let mut sep = qb.separated(", ");
+            for f in chunk {
+                sep.push("(")
+                    .push_bind_unseparated(f.osm_type.clone())
+                    .push_unseparated(", ")
+                    .push_bind_unseparated(f.osm_id)
+                    .push_unseparated(")");
+            }
+            qb.push(")");
+            let rows: Vec<StoredRow> = qb.build_query_as().fetch_all(&pool).await?;
+            for (ty, id, ft, sub, name, t, g) in rows {
+                stored.insert((ty, id.0), (ft, sub, name, t, g));
+            }
+        }
+    }
+    // Per box: a feature that differs from its row, or has none, was either
+    // edited after the box was fetched, or should have come with that fetch.
+    let mut fields: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut shown = 0;
+    let mut cmp: std::collections::HashMap<(String, i64), Option<Vec<&'static str>>> =
+        std::collections::HashMap::new();
+    for f in &feats {
+        let Some((ft, sub, name, t, g)) = stored.get(&(f.osm_type.clone(), f.osm_id.0)) else {
+            cmp.insert((f.osm_type.clone(), f.osm_id.0), None);
+            continue;
+        };
+        let mut bad: Vec<&'static str> = Vec::new();
+        if *ft != f.feature_type {
+            bad.push("feature_type");
+        }
+        if *sub != f.subtype {
+            bad.push("subtype");
+        }
+        if *name != f.name {
+            bad.push("name");
+        }
+        let theirs: serde_json::Map<String, serde_json::Value> = serde_json::from_str(t)
+            .with_context(|| format!("stored tags of {} {}", f.osm_type, f.osm_id))?;
+        let mine: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&f.tags_json)
+                .with_context(|| format!("extract tags of {} {}", f.osm_type, f.osm_id))?;
+        if theirs != mine {
+            bad.push("tags");
+        }
+        let a = wkt_coords(g);
+        let b = wkt_coords(&f.geom_wkt);
+        let geom_same = a.len() == b.len()
+            && a.iter()
+                .zip(&b)
+                .all(|(p, q)| (p.0 - q.0).abs() < 1e-9 && (p.1 - q.1).abs() < 1e-9);
+        if !geom_same {
+            bad.push("geometry");
+        }
+        for x in &bad {
+            *fields.entry(x).or_default() += 1;
+        }
+        if !bad.is_empty() && shown < 5 {
+            shown += 1;
+            println!(
+                "  differs: {} {} in {}",
+                f.osm_type,
+                f.osm_id,
+                bad.join(", ")
+            );
+        }
+        cmp.insert((f.osm_type.clone(), f.osm_id.0), Some(bad));
+    }
+    println!("{} feature(s) across the boxes", feats.len());
+    for (k, n) in &fields {
+        println!("  {k}: {n}");
+    }
+    println!(
+        "box fetched   features  same  edited-since(differ/absent)  older-than-fetch(differ/absent)"
+    );
+    for (i, (r, els)) in rows.iter().zip(&answers.boxes).enumerate() {
+        let fetched_ms = r.try_get::<i64, _>("f")? * 1000;
+        let day: String = r.try_get("day")?;
+        let (mut n, mut same, mut sd, mut sa, mut od, mut oa) = (0, 0, 0, 0, 0, 0);
+        for el in els.iter().map(|i| &answers.elements[*i as usize]) {
+            let Some(f) = backend::osm_mirror::parse_element(el, &venue_tags) else {
+                continue;
+            };
+            n += 1;
+            let kind: &'static str = if f.is_point() { "node" } else { "way" };
+            let since = answers
+                .edited_ms
+                .get(&(kind, f.osm_id))
+                .is_none_or(|t| *t >= fetched_ms);
+            match cmp.get(&(f.osm_type.clone(), f.osm_id.0)) {
+                Some(Some(bad)) if bad.is_empty() => same += 1,
+                Some(Some(_)) if since => sd += 1,
+                Some(Some(_)) => od += 1,
+                _ if since => sa += 1,
+                _ => oa += 1,
+            }
+        }
+        println!("{i:>3} {day}  {n:>8} {same:>5}  {sd:>6} / {sa:<6}               {od:>6} / {oa}");
+    }
+    pool.close().await;
+    Ok(())
+}
+
+/// `backend extract-osm`: the map queue answered from Geofabrik extracts
+/// (`backend::extract_drain`). The home region, whose expired boxes are
+/// refreshed, is the mirror plan's.
+pub(crate) async fn extract_osm(dir: &str, dry_run: bool) -> Result<()> {
+    init_tracing();
+    let cfg = backend::config::Config::from_env().context("reading configuration")?;
+    let pool = db::connect(&cfg.db.url())
+        .await
+        .context("connecting to the database")?;
+    if !dry_run {
+        backend::schema::migrate(&pool).await?;
+    }
+    let home = mirror_plan(&pool)
+        .await?
+        .map(|p| backend::osm_mirror::Bbox {
+            min_lat: p.bbox.min_lat,
+            max_lat: p.bbox.max_lat,
+            min_lon: p.bbox.min_lon,
+            max_lon: p.bbox.max_lon,
+        });
+    let client = backend::http::client()?;
+    let venue_tags = backend::lean::venue_tags()?;
+    let r = backend::extract_drain::run(
+        &pool,
+        &client,
+        std::path::Path::new(dir),
+        &venue_tags,
+        home.as_ref(),
+        dry_run,
+    )
+    .await?;
+    let got: u64 = r.downloads.iter().map(|(_, b)| b).sum();
+    println!(
+        "{}answered {} box(es) for {} key(s), {} tile(s), {} row(s) · {} key(s) already covered · \
+         {} refresh(es) outside home left · {} unheld · {} incomplete way(s) · downloaded {} \
+         file(s), {} MB",
+        if dry_run { "DRY RUN: " } else { "" },
+        r.boxes,
+        r.keys_answered,
+        r.tiles,
+        r.rows,
+        r.covered,
+        r.refreshes_left,
+        r.unheld,
+        r.incomplete_ways,
+        r.downloads.len(),
+        got / 1_000_000
+    );
+    for (id, b) in &r.downloads {
+        println!("  downloaded {id}: {} MB", b / 1_000_000);
+    }
+    if !r.would_download.is_empty() {
+        println!("  would download: {}", r.would_download.join(", "));
+    }
+    pool.close().await;
+    Ok(())
+}

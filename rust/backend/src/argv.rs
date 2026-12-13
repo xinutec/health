@@ -204,6 +204,33 @@ pub enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// answer the waiting map questions and route tiles from Geofabrik extracts
+    ExtractOsm {
+        /// where the region files are kept (a week each)
+        #[arg(long, default_value = "/data/osm")]
+        dir: String,
+        /// download and read, but write nothing to the database
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// answer stored mirror boxes from an extract and compare with their rows
+    ExtractCheck {
+        /// the `.osm.pbf` extract
+        #[arg(long)]
+        pbf: String,
+        /// the bucket whose boxes to answer (`highway`)
+        #[arg(long)]
+        bucket: String,
+        /// only boxes inside `min_lat,min_lon,max_lat,max_lon` (the extract's area)
+        #[arg(long)]
+        within: String,
+        /// only boxes fetched on or after this date (`YYYY-MM-DD`)
+        #[arg(long)]
+        since: String,
+        /// boxes to answer, newest first
+        #[arg(long, default_value_t = 10)]
+        limit: i64,
+    },
     /// answer queued map questions from this host by the device relay's path
     /// (lease, ask Overpass, post the answer, read it in), as the app does
     RelayFetch {

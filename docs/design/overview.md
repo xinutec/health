@@ -67,9 +67,12 @@ depends on. The entry points are subcommands of `bin/backend`; the list is
 - **`watch-fetch-queue`** — the `health-fetch` sidecar beside `serve`: the
   map and name lookups a fold declined, fetched within seconds, and the ground
   around fixes as they arrive (`fetch_drain.rs`).
+- **`extract-osm`** — the hourly CronJob that answers the map mirror's waiting
+  questions from Geofabrik extracts (`extract_drain.rs`): Overpass's public
+  servers banned our addresses, and their policy is past our volume.
 - the refresh jobs (`decode-day`, `refresh-focus-places`, `refresh-rail-*`,
-  `refresh-bus-routes`; `fetch-osm` and `fetch-geocodes` run the sidecar's
-  drain by hand) and the operator tools
+  `refresh-bus-routes`; `fetch-geocodes` runs the sidecar's drain by hand) and
+  the operator tools
   (`day`, `velocity`, `census`, `mirror-check`, `rows-check`,
   `google-probe`).
 

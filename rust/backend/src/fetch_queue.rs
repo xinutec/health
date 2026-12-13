@@ -79,6 +79,8 @@ pub struct Pending {
     /// How many folds have wanted it. A high count is a coordinate he visits.
     pub asked_count: i32,
     pub attempts: i32,
+    /// A refresh of an expired box, as against a lookup with no answer at all.
+    pub refresh: bool,
 }
 
 /// Note that a lookup went unanswered. Idempotent per `(kind, key)`.
@@ -168,7 +170,7 @@ async fn record_as(pool: &MySqlPool, kind: &str, key: &str, refresh: bool) {
 /// is when a key is next tried; NULL is retired, which no comparison matches.
 pub async fn due(pool: &MySqlPool, kind: &str, limit: i64) -> Result<Vec<Pending>> {
     let rows = sqlx::query(
-        "SELECT kind, fetch_key, asked_count, attempts FROM osm_fetch_queue \
+        "SELECT kind, fetch_key, asked_count, attempts, refresh FROM osm_fetch_queue \
          WHERE kind = ? AND retry_at <= NOW() \
          ORDER BY refresh ASC, attempts ASC, asked_count DESC, first_seen ASC LIMIT ?",
     )
@@ -184,6 +186,7 @@ pub async fn due(pool: &MySqlPool, kind: &str, limit: i64) -> Result<Vec<Pending
                 key: r.try_get("fetch_key")?,
                 asked_count: r.try_get("asked_count")?,
                 attempts: r.try_get("attempts")?,
+                refresh: r.try_get("refresh")?,
             })
         })
         .collect()

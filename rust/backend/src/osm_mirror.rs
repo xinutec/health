@@ -81,31 +81,142 @@ pub fn fetch_bbox_around(lat: f64, lon: f64, half_width_m: f64) -> Bbox {
     }
 }
 
+/// One tag filter of a bucket: an element kind, a key, the values it must hold
+/// (any, when `None`), and whether the element must be named. The Overpass query
+/// renders these ([`TagFilter::render`]) and the extract reader matches them
+/// ([`TagFilter::matches`]), so the two cannot disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagFilter {
+    /// `node` or `way`.
+    pub kind: &'static str,
+    pub key: String,
+    pub values: Option<Vec<String>>,
+    pub named: bool,
+}
+
+impl TagFilter {
+    fn any(kind: &'static str, key: &str) -> Self {
+        TagFilter {
+            kind,
+            key: key.to_string(),
+            values: None,
+            named: false,
+        }
+    }
+
+    fn one_of(kind: &'static str, key: &str, values: &[&str]) -> Self {
+        TagFilter {
+            kind,
+            key: key.to_string(),
+            values: Some(values.iter().map(|v| (*v).to_string()).collect()),
+            named: false,
+        }
+    }
+
+    /// The Overpass QL selector, without its bbox.
+    #[must_use]
+    pub fn render(&self) -> String {
+        let mut out = format!("{}[\"{}\"", self.kind, self.key);
+        if let Some(vs) = &self.values {
+            out.push_str(&format!("~\"^({})$\"", vs.join("|")));
+        }
+        out.push(']');
+        if self.named {
+            out.push_str("[\"name\"]");
+        }
+        out
+    }
+
+    /// Does an element of `kind` with `tag` (a lookup) pass this filter?
+    pub fn matches<'a>(&self, kind: &str, tag: impl Fn(&str) -> Option<&'a str>) -> bool {
+        kind == self.kind
+            && tag(&self.key).is_some_and(|v| {
+                self.values
+                    .as_ref()
+                    .is_none_or(|vs| vs.iter().any(|x| x == v))
+            })
+            && (!self.named || tag("name").is_some())
+    }
+}
+
 /// The tag filters per bucket. A bucket is an OSM tag namespace, not a geometry
-/// kind, so one fetch can write both tables (`railway`: stations and lines).
-fn filters_for(feature_type: &str) -> Option<&'static [&'static str]> {
+/// kind, so one fetch can write both tables (`railway`: stations and lines). The
+/// landmark bucket also takes named features with a
+/// [`crate::lean::venue_tags`] tag.
+pub fn tag_filters(
+    feature_type: &str,
+    venue_tags: &[(String, Vec<String>)],
+) -> Option<Vec<TagFilter>> {
+    use TagFilter as F;
     Some(match feature_type {
-        "railway" => &[
-            r#"node["railway"~"^(station|subway_entrance|halt|stop|tram_stop)$"]"#,
-            r#"way["railway"~"^(rail|subway|light_rail|tram|narrow_gauge)$"]"#,
+        "railway" => vec![
+            F::one_of(
+                "node",
+                "railway",
+                &["station", "subway_entrance", "halt", "stop", "tram_stop"],
+            ),
+            F::one_of(
+                "way",
+                "railway",
+                &["rail", "subway", "light_rail", "tram", "narrow_gauge"],
+            ),
         ],
-        "highway" => &[
-            r#"way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|residential|living_street|service|unclassified|footway|cycleway|path|pedestrian|steps|bridleway|track)$"]"#,
-        ],
-        "aeroway" => &[r#"node["aeroway"]"#, r#"way["aeroway"]"#],
-        "waterway" => &[r#"way["waterway"]"#],
-        "transit_stop" => &[r#"node["highway"~"^(bus_stop|traffic_signals)$"]"#],
-        "landmark" => &[
-            r#"node["amenity"]"#,
-            r#"node["shop"]"#,
-            r#"node["tourism"]"#,
-            r#"node["leisure"]"#,
-            r#"way["amenity"]"#,
-            r#"way["shop"]"#,
-            r#"way["tourism"]"#,
-            r#"way["leisure"]"#,
-        ],
-        "building" => &[r#"way["building"]"#],
+        "highway" => vec![F::one_of(
+            "way",
+            "highway",
+            &[
+                "motorway",
+                "trunk",
+                "primary",
+                "secondary",
+                "tertiary",
+                "motorway_link",
+                "trunk_link",
+                "primary_link",
+                "secondary_link",
+                "tertiary_link",
+                "residential",
+                "living_street",
+                "service",
+                "unclassified",
+                "footway",
+                "cycleway",
+                "path",
+                "pedestrian",
+                "steps",
+                "bridleway",
+                "track",
+            ],
+        )],
+        "aeroway" => vec![F::any("node", "aeroway"), F::any("way", "aeroway")],
+        "waterway" => vec![F::any("way", "waterway")],
+        "transit_stop" => vec![F::one_of(
+            "node",
+            "highway",
+            &["bus_stop", "traffic_signals"],
+        )],
+        "landmark" => {
+            let mut fs: Vec<TagFilter> = ["node", "way"]
+                .into_iter()
+                .flat_map(|k| {
+                    ["amenity", "shop", "tourism", "leisure"]
+                        .into_iter()
+                        .map(move |key| F::any(k, key))
+                })
+                .collect();
+            for (key, values) in venue_tags.iter().filter(|(_, vs)| !vs.is_empty()) {
+                for kind in ["node", "way"] {
+                    fs.push(TagFilter {
+                        kind,
+                        key: key.clone(),
+                        values: Some(values.clone()),
+                        named: true,
+                    });
+                }
+            }
+            fs
+        }
+        "building" => vec![F::any("way", "building")],
         _ => return None,
     })
 }
@@ -129,20 +240,10 @@ pub fn overpass_query(
     bbox: &Bbox,
     venue_tags: &[(String, Vec<String>)],
 ) -> Result<String> {
-    let Some(filters) = filters_for(feature_type) else {
+    let Some(filters) = tag_filters(feature_type, venue_tags) else {
         bail!("no Overpass filter is defined for feature_type={feature_type}");
     };
-    let mut filters: Vec<String> = filters.iter().map(|f| (*f).to_string()).collect();
-    if feature_type == "landmark" {
-        for (key, values) in venue_tags.iter().filter(|(_, vs)| !vs.is_empty()) {
-            for kind in ["node", "way"] {
-                filters.push(format!(
-                    r#"{kind}["{key}"~"^({})$"]["name"]"#,
-                    values.join("|")
-                ));
-            }
-        }
-    }
+    let filters: Vec<String> = filters.iter().map(TagFilter::render).collect();
     let b = format!(
         "{},{},{},{}",
         bbox.min_lat, bbox.min_lon, bbox.max_lat, bbox.max_lon
@@ -520,7 +621,7 @@ pub fn vocab_for<'a>(bucket: &str, venue_vocab: &'a str) -> Option<&'a str> {
 /// The road bucket, whose boxes carry the road filter's version ([`ROAD_VOCAB`]).
 pub const ROAD_BUCKET: &str = "highway";
 
-/// The road filter's version, bumped with [`filters_for`]`("highway")`. 2: the
+/// The road filter's version, bumped with [`tag_filters`]`("highway")`. 2: the
 /// link roads, living streets, steps and bridleways (none were fetched before:
 /// a drive through an interchange had no ramp to follow).
 pub const ROAD_VOCAB: &str = "roads-2";

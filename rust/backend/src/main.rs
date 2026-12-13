@@ -138,6 +138,14 @@ async fn main() -> Result<()> {
         } => fetch_osm(dry_run, limit, kind.as_deref()).await,
         // Both halves, continuously, beside the serving pod: what a fold
         // declined, and the ground around fixes as they arrive.
+        C::ExtractOsm { dir, dry_run } => extract_osm(&dir, dry_run).await,
+        C::ExtractCheck {
+            pbf,
+            bucket,
+            within,
+            since,
+            limit,
+        } => extract_check(&pbf, &bucket, &within, &since, limit).await,
         C::RelayFetch { limit } => relay_fetch(limit).await,
         C::RefreshSuperseded { bucket, dry_run } => refresh_superseded(&bucket, dry_run).await,
         C::WatchFetchQueue {

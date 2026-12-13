@@ -61,6 +61,13 @@ tower-http = { version = "0.7", features = [
 serde = { version = "1", features = ["derive"] }
 # A relayed Overpass answer arrives gzipped from the device (`osm_relay`).
 flate2 = "1"
+# The map mirror is answered from Geofabrik extracts (`osm_extract`): Overpass's
+# public servers banned us, and their policy is past our volume.
+osmpbf = "0.3"
+# Which Geofabrik regions hold a box whole (`osm_regions`): their union must
+# contain it, or the answer would be half-empty. No default features: no
+# triangulation and no threads are wanted.
+geo = { version = "0.34", default-features = false }
 # ⚠ BOTH FEATURES ARE LOAD-BEARING for the day fold's wire format, which exists to
 # carry the exact double (src/fold_payload.rs).
 #
