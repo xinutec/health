@@ -32,27 +32,23 @@ fn a_non_array_elements_is_an_error_not_an_empty_mirror() {
     assert!(elements("").is_err());
 }
 
-// --- which mirrors a retry may use ----------------------------------------
+// --- which server is asked ----------------------------------------------
 
-use backend::overpass::attempt_urls;
-
-#[test]
-fn the_first_attempt_tries_every_mirror() {
-    let urls = attempt_urls(0);
-    assert_eq!(urls.len(), 2);
-    assert!(urls[0].contains("overpass-api.de"));
-    assert!(urls[1].contains("kumi.systems"));
-}
+use backend::overpass::server_from;
 
 #[test]
-fn a_retry_skips_the_mirror_that_has_never_answered() {
-    // `kumi.systems` has never answered a tile in any measurement, only spent
-    // FALLBACK_TIMEOUT_MS, so the retry skips it.
-    for attempt in 1..4 {
-        let urls = attempt_urls(attempt);
-        assert_eq!(urls.len(), 1, "attempt {attempt}");
-        assert!(urls[0].contains("overpass-api.de"));
+fn only_our_own_server_is_asked() {
+    assert_eq!(server_from(None), None);
+    assert_eq!(server_from(Some("  ")), None);
+    for public in [
+        "https://overpass-api.de/api/interpreter",
+        "https://overpass.kumi.systems/api/interpreter",
+        "https://overpass.private.coffee/api/interpreter",
+    ] {
+        assert_eq!(server_from(Some(public)), None, "{public}");
     }
+    let ours = "http://overpass.health.svc:80/api/interpreter";
+    assert_eq!(server_from(Some(ours)).as_deref(), Some(ours));
 }
 
 // --- a ban must not be retried ------------------------------------

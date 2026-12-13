@@ -51,16 +51,12 @@ pub async fn progress(
     Ok(Json(osm_relay::progress(&st.pool).await?))
 }
 
-pub async fn lease(
-    State(st): State<AppState>,
-    Extension(session): Extension<UserSession>,
-) -> AppResult<Response> {
+/// Nothing is handed out: overpass-api.de has banned the owner's addresses as
+/// well as the server's, and its policy is past our volume, so no device asks
+/// it any more. A device that asks is told nothing is due.
+pub async fn lease(Extension(session): Extension<UserSession>) -> AppResult<Response> {
     owner_only(&session)?;
-    let venue_tags = lean::venue_tags()?;
-    Ok(match osm_relay::lease(&st.pool, &venue_tags).await? {
-        Some(l) => Json(l).into_response(),
-        None => StatusCode::NO_CONTENT.into_response(),
-    })
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 pub async fn answer(

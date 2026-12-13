@@ -15,24 +15,35 @@ use std::time::Duration;
 // dev-lint: allow-pii the contact address the mirrors ask for
 pub const USER_AGENT: &str = "health.xinutec.org (pippijn@xinutec.org)";
 
-/// `overpass-api.de` first (faster), `kumi.systems` second. Every mirror's
-/// failure is carried, so a two-endpoint outage does not read as one.
-/// `overpass.osm.ch` is excluded: outside Switzerland it answers 200 with zero
-/// elements, which would silently empty the mirror.
-const OVERPASS_URLS: [&str; 2] = [
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-];
+/// The environment variable naming our own Overpass server's interpreter URL.
+pub const URL_ENV: &str = "OVERPASS_URL";
 
-/// Which mirrors attempt number `attempt` may use (0 is the first try). A retry
-/// goes to the primary alone: `kumi.systems` connects and then sends nothing until
-/// the cap. It stays in attempt 0, so the primary has something behind it.
-pub fn attempt_urls(attempt: usize) -> &'static [&'static str] {
-    if attempt == 0 {
-        &OVERPASS_URLS
-    } else {
-        &OVERPASS_URLS[..1]
+/// The public servers, never asked: our volume is past their usage policy
+/// (about 10,000 requests and 1 GB a day), and overpass-api.de has banned both
+/// our addresses.
+const PUBLIC_HOSTS: [&str; 3] = ["overpass-api.de", "kumi.systems", "private.coffee"];
+
+/// The server a configured URL names: `None` when unset, empty, or a public
+/// server.
+#[must_use]
+pub fn server_from(configured: Option<&str>) -> Option<String> {
+    let url = configured?.trim();
+    if url.is_empty() || PUBLIC_HOSTS.iter().any(|h| url.contains(h)) {
+        return None;
     }
+    Some(url.to_string())
+}
+
+/// Our own Overpass server ([`URL_ENV`]), or `None`: then nothing asks Overpass.
+pub fn server() -> Option<&'static str> {
+    static S: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    S.get_or_init(|| server_from(std::env::var(URL_ENV).ok().as_deref()))
+        .as_deref()
+}
+
+/// The servers attempt number `attempt` may use: ours, or none.
+pub fn attempt_urls(_attempt: usize) -> Vec<&'static str> {
+    server().into_iter().collect()
 }
 
 /// The request path's budget. The offline mirrors pass their own, larger one.
@@ -47,9 +58,13 @@ pub const MIRROR_TIMEOUT_MS: u64 = 90_000;
 /// the primary, which can legitimately sit silent in Overpass's queue.
 pub const FALLBACK_TIMEOUT_MS: u64 = 15_000;
 
-/// `overpass-api.de`'s status endpoint. Cheap, and the one they publish so a
-/// client does not have to guess.
-const STATUS_URL: &str = "https://overpass-api.de/api/status";
+/// The server's status endpoint, beside its interpreter.
+fn status_url() -> Option<String> {
+    Some(format!(
+        "{}/status",
+        server()?.strip_suffix("/interpreter")?
+    ))
+}
 
 /// What `/api/status` says about this client's compute slots. The limit is small
 /// (2), a burst earns an IP ban, and a fixed sleep tracks nothing; when slots are
@@ -112,8 +127,9 @@ pub fn parse_status(body: &str) -> Option<Slots> {
 /// seconds slept. `cap_s` bounds an absurd wait. One status read per tile: the
 /// endpoint says how long, so polling would be the same discourtesy.
 pub async fn wait_for_slot(client: &reqwest::Client, cap_s: u64) -> u64 {
+    let Some(url) = status_url() else { return 0 };
     let res = client
-        .get(STATUS_URL)
+        .get(url)
         .header("User-Agent", USER_AGENT)
         .timeout(Duration::from_millis(REQUEST_TIMEOUT_MS))
         .send()
@@ -173,7 +189,11 @@ pub async fn fetch_attempt(
 ) -> Outcome {
     let mut errors: Vec<String> = Vec::new();
     let mut answered = false;
-    for (i, url) in attempt_urls(attempt).iter().enumerate() {
+    let urls = attempt_urls(attempt);
+    if urls.is_empty() {
+        errors.push(format!("no Overpass server of our own ({URL_ENV} unset)"));
+    }
+    for (i, url) in urls.iter().enumerate() {
         // The first mirror gets the caller's budget; anything after it gets the
         // fallback's, which is what stops a hung mirror costing a minute and a
         // half per tile.
