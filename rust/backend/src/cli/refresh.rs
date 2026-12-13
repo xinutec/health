@@ -825,19 +825,21 @@ pub(crate) const RELATION_STOP_RADIUS_M: f64 = 500.0;
 pub(crate) const RELATION_MAX_CANDIDATES: usize = 3;
 /// Overpass budget per request (ms).
 pub(crate) const RELATION_TIMEOUT_MS: u64 = 120_000;
+/// The longest one request waits for an Overpass slot (s), as the drain's.
+const SLOT_WAIT_CAP_S: u64 = backend::fetch_drain::SLOT_WAIT_CAP_S;
 
 /// One Overpass request through the shared client and its mirror fallback,
 /// returning `elements` or an error ("leave it raw"). Asks for a slot first and
-/// retries a refusal once, as the tile mirror does.
+/// retries a refusal once.
 async fn overpass_elements(
     client: &reqwest::Client,
     query: &str,
 ) -> Result<Vec<serde_json::Value>> {
     use backend::overpass::{Outcome, fetch_attempt, wait_for_slot};
-    wait_for_slot(client, super::mirror::SLOT_WAIT_CAP_S).await;
+    wait_for_slot(client, SLOT_WAIT_CAP_S).await;
     let mut outcome = fetch_attempt(client, query, RELATION_TIMEOUT_MS, 0).await;
     if outcome.may_retry() {
-        wait_for_slot(client, super::mirror::SLOT_WAIT_CAP_S).await;
+        wait_for_slot(client, SLOT_WAIT_CAP_S).await;
         let again = fetch_attempt(client, query, RELATION_TIMEOUT_MS, 1).await;
         outcome = match (outcome, again) {
             (
@@ -1097,112 +1099,79 @@ pub(crate) async fn refresh_presence_log(
     Ok(())
 }
 
-/// Refresh `rail_stops_cache` from OSM: only the due tiles, each replaced if it
-/// answered; fails when most of the area has gone stale
-/// (`Verified.Geo.OsmMirrorRefresh`).
-pub(crate) async fn refresh_rail_stops(dry_run: bool) -> Result<()> {
+/// Refresh a route mirror (`bus` → `bus_route_cache`, `rail` →
+/// `rail_stops_cache`): queue its due tiles for the owner's devices to fetch
+/// (`backend::route_mirror`), as Overpass refuses this server. Fails when most
+/// of the area has gone stale (`Verified.Geo.OsmMirrorRefresh`), so a relay
+/// that stops answering still shows.
+pub(crate) async fn refresh_routes(mode: &str, dry_run: bool) -> Result<()> {
     let cfg = backend::config::Config::from_env().context("reading configuration")?;
     let pool = db::connect(&cfg.db.url())
         .await
         .context("connecting to the database")?;
-    backend::schema::migrate(&pool).await?;
+    // A dry run writes nothing, the schema included.
+    if !dry_run {
+        backend::schema::migrate(&pool).await?;
+    }
 
     let Some(plan) = mirror_plan(&pool).await? else {
         pool.close().await;
         return Ok(());
     };
 
-    // Before the fetch: a key the plan can no longer emit will never be
-    // refreshed, whatever the mirrors say tonight, so retiring it needs only
-    // the plan. Its own transaction, because it is its own decision.
+    // A key the plan can no longer emit will never be refreshed, so retiring
+    // it needs only the plan.
     if !dry_run {
-        retire_unplannable(&pool, &plan, "rail").await?;
+        retire_unplannable(&pool, &plan, mode).await?;
     }
 
-    let due = due_tiles(&pool, "rail", &plan).await?;
+    let due = due_tiles(&pool, mode, &plan).await?;
     eprintln!(
-        "rail: {} of {} tiles due (not answered in {REFRESH_DAYS} days)",
+        "{mode}: {} of {} tiles due (not answered in {REFRESH_DAYS} days)",
         due.len(),
         plan.tiles.len()
     );
-    let client = backend::http::client()?;
-    let h = mirror_fetch(&client, "rail", &due).await?;
-    eprintln!(
-        "refresh-rail-stops: {} relations, {}",
-        h.routes.len(),
-        mirror_coverage_line(h.succeeded.len(), due.len())
-    );
-
-    // The dry run stops here, before the transaction, having run everything a
-    // real run decides before it writes.
+    let kind = backend::route_mirror::queue_kind(mode);
+    let keys: Vec<String> = due.iter().map(backend::route_mirror::queue_key).collect();
     if dry_run {
+        // Every planned tile's key, so one can be asked for by hand.
+        for t in &plan.tiles {
+            let k = backend::route_mirror::queue_key(t);
+            println!("{k}\t{}", if keys.contains(&k) { "due" } else { "fresh" });
+        }
+        eprintln!("DRY RUN — would queue {} tile(s) under {kind}", keys.len());
+    } else {
+        // Today's due tiles are the whole question: a tile that left the plan
+        // or answered meanwhile is not asked for.
+        let dropped = backend::fetch_queue::forget_except(&pool, &kind, &keys).await?;
+        let notes: Vec<(String, String, bool)> = keys
+            .iter()
+            .map(|k| (kind.clone(), k.clone(), false))
+            .collect();
+        backend::fetch_queue::record_all(&pool, &notes).await;
         eprintln!(
-            "DRY RUN — this run would replace {} of {} due tiles with {} relation(s)",
-            h.succeeded.len(),
-            due.len(),
-            h.routes.len()
+            "{kind}: queued {} tile(s) for the devices' relay, dropped {dropped} no longer due",
+            keys.len()
         );
-        pool.close().await;
-        return Ok(());
     }
 
-    let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rail_stops_cache")
-        .fetch_one(&pool)
-        .await
-        .context("counting rail_stops_cache")?;
-    let mut tx = pool
-        .begin()
-        .await
-        .context("opening the merge transaction")?;
-    // A run is authoritative only for the tiles that answered. Every other tile
-    // keeps what it had, so the mirror cannot shrink because Overpass 502'd
-    // somewhere.
-    for key in &h.succeeded {
-        sqlx::query("DELETE FROM rail_stops_cache WHERE tile_key = ?")
-            .bind(key)
-            .execute(&mut *tx)
+    let rows: i64 = match mode {
+        "bus" => sqlx::query_scalar("SELECT COUNT(*) FROM bus_route_cache")
+            .fetch_one(&pool)
             .await
-            .with_context(|| format!("clearing tile {key}"))?;
-    }
-    for (tile, r) in h.routes.values() {
-        // Upsert: a relation crossing tiles can be held under a tile not
-        // fetched tonight and still come back from one that answered.
-        sqlx::query(
-            "INSERT INTO rail_stops_cache (osm_relation_id, route_type, line_ref, line_name, stops_json, tile_key) \
-             VALUES (?, ?, ?, ?, ?, ?) \
-             ON DUPLICATE KEY UPDATE route_type = VALUES(route_type), line_ref = VALUES(line_ref), \
-               line_name = VALUES(line_name), stops_json = VALUES(stops_json), \
-               tile_key = VALUES(tile_key), computed_at = CURRENT_TIMESTAMP",
-        )
-        .bind(r.osm_relation_id)
-        .bind(r.route_type.as_deref().unwrap_or(""))
-        .bind(r.route_ref.as_deref())
-        .bind(r.route_name.as_deref())
-        .bind(serde_json::to_string(&r.stops)?)
-        .bind(tile)
-        .execute(&mut *tx)
-        .await
-        .with_context(|| format!("writing relation {}", r.osm_relation_id))?;
-    }
-    mark_refreshed(&mut tx, "rail", &h.succeeded).await?;
-    tx.commit().await.context("committing the merge")?;
-    let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM rail_stops_cache")
-        .fetch_one(&pool)
-        .await
-        .unwrap_or(existing);
+            .context("counting bus_route_cache")?,
+        _ => sqlx::query_scalar("SELECT COUNT(*) FROM rail_stops_cache")
+            .fetch_one(&pool)
+            .await
+            .context("counting rail_stops_cache")?,
+    };
+    let stale = stale_tiles(&pool, mode, &plan).await?;
     eprintln!(
-        "rail_stops_cache merged: {}/{} due tiles replaced, {} kept their existing rows — {existing} -> {after} relations",
-        h.succeeded.len(),
-        due.len(),
-        h.failures
+        "{mode}: {rows} row(s); {stale} of {} tiles not answered in {STALE_DAYS} days",
+        plan.tiles.len()
     );
-
-    // Asked after the write: what answered is stored either way, and this
-    // decides only whether the run fails.
-    let stale = stale_tiles(&pool, "rail", &plan).await?;
     pool.close().await;
-    if let Some(why) = backend::lean::mirror_staleness(after, stale, plan.tiles.len(), STALE_DAYS)?
-    {
+    if let Some(why) = backend::lean::mirror_staleness(rows, stale, plan.tiles.len(), STALE_DAYS)? {
         anyhow::bail!("{why}");
     }
     Ok(())
@@ -1290,106 +1259,6 @@ pub(crate) async fn retire_unplannable(
         "{mode}: retired {retired} unplannable row(s) across {} planned tile(s)",
         planned.len()
     );
-    Ok(())
-}
-
-/// Refresh `bus_route_cache` from OSM, as the rail arm: due tiles only, each
-/// replaced if it answered, failing when most of the area is stale.
-pub(crate) async fn refresh_bus_routes(dry_run: bool) -> Result<()> {
-    let cfg = backend::config::Config::from_env().context("reading configuration")?;
-    let pool = db::connect(&cfg.db.url())
-        .await
-        .context("connecting to the database")?;
-    backend::schema::migrate(&pool).await?;
-
-    let Some(plan) = mirror_plan(&pool).await? else {
-        pool.close().await;
-        return Ok(());
-    };
-
-    // Before the fetch, as in the rail arm.
-    if !dry_run {
-        retire_unplannable(&pool, &plan, "bus").await?;
-    }
-
-    let due = due_tiles(&pool, "bus", &plan).await?;
-    eprintln!(
-        "bus: {} of {} tiles due (not answered in {REFRESH_DAYS} days)",
-        due.len(),
-        plan.tiles.len()
-    );
-    let client = backend::http::client()?;
-    let h = mirror_fetch(&client, "bus", &due).await?;
-    eprintln!(
-        "refresh-bus-routes: {} routes, {}",
-        h.routes.len(),
-        mirror_coverage_line(h.succeeded.len(), due.len())
-    );
-
-    // Same placement as the rail arm: before the write.
-    if dry_run {
-        eprintln!(
-            "DRY RUN — this run would replace {} of {} due tiles with {} route(s)",
-            h.succeeded.len(),
-            due.len(),
-            h.routes.len()
-        );
-        pool.close().await;
-        return Ok(());
-    }
-
-    let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bus_route_cache")
-        .fetch_one(&pool)
-        .await
-        .context("counting bus_route_cache")?;
-    let mut tx = pool
-        .begin()
-        .await
-        .context("opening the merge transaction")?;
-    for key in &h.succeeded {
-        sqlx::query("DELETE FROM bus_route_cache WHERE tile_key = ?")
-            .bind(key)
-            .execute(&mut *tx)
-            .await
-            .with_context(|| format!("clearing tile {key}"))?;
-    }
-    for (tile, r) in h.routes.values() {
-        // Upsert, as in the rail arm.
-        sqlx::query(
-            "INSERT INTO bus_route_cache (osm_relation_id, route_ref, route_name, stops_json, tile_key) \
-             VALUES (?, ?, ?, ?, ?) \
-             ON DUPLICATE KEY UPDATE route_ref = VALUES(route_ref), route_name = VALUES(route_name), \
-               stops_json = VALUES(stops_json), tile_key = VALUES(tile_key), computed_at = CURRENT_TIMESTAMP",
-        )
-        .bind(r.osm_relation_id)
-        .bind(r.route_ref.as_deref().unwrap_or(""))
-        .bind(r.route_name.as_deref())
-        .bind(serde_json::to_string(&r.stops)?)
-        .bind(tile)
-        .execute(&mut *tx)
-        .await
-        .with_context(|| format!("writing route {}", r.osm_relation_id))?;
-    }
-    mark_refreshed(&mut tx, "bus", &h.succeeded).await?;
-    tx.commit().await.context("committing the merge")?;
-
-    let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM bus_route_cache")
-        .fetch_one(&pool)
-        .await
-        .unwrap_or(existing);
-    eprintln!(
-        "bus_route_cache merged: {}/{} due tiles replaced, {} kept their existing rows — {existing} -> {after} routes",
-        h.succeeded.len(),
-        due.len(),
-        h.failures
-    );
-
-    let stale = stale_tiles(&pool, "bus", &plan).await?;
-    pool.close().await;
-    if let Some(why) = backend::lean::mirror_staleness(after, stale, plan.tiles.len(), STALE_DAYS)?
-    {
-        anyhow::bail!("{why}");
-    }
     Ok(())
 }
 

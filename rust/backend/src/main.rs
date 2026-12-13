@@ -153,8 +153,8 @@ async fn main() -> Result<()> {
         // Several days in one process, so the arena's high-water is visible;
         // `velocity` restarts the process each time.
         C::VelocityMany { user, dates } => velocity_many(&user, &dates).await,
-        C::RefreshRailStops { dry_run } => refresh_rail_stops(dry_run).await,
-        C::RefreshBusRoutes { dry_run } => refresh_bus_routes(dry_run).await,
+        C::RefreshRailStops { dry_run } => refresh_routes("rail", dry_run).await,
+        C::RefreshBusRoutes { dry_run } => refresh_routes("bus", dry_run).await,
         C::FillPhoneBattery { user, days, apply } => fill_phone_battery(&user, days, apply).await,
         C::RowsCheck { user, since, date } => {
             let cfg = Config::from_env().context("reading configuration")?;

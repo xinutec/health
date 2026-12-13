@@ -4,7 +4,8 @@
 //! `GET progress` says how much of the map queue is left. Three POSTs: `lease`
 //! hands out a question (204 when none is due);
 //! `{id}/answer` takes the gzipped answer and `{id}/failed` a `{"why": …}`, each
-//! refused with 410 once the lease is gone, answered or expired.
+//! refused with 410 once the lease is gone, answered or expired. An answer that
+//! is Overpass refusing the device is 422, so the device backs off.
 //!
 //! Owner only: a share recipient fetches nothing into the owner's mirror.
 
@@ -33,6 +34,12 @@ fn taken(t: osm_relay::Taken) -> Response {
     match t {
         osm_relay::Taken::Stored => StatusCode::NO_CONTENT.into_response(),
         osm_relay::Taken::NoLease => StatusCode::GONE.into_response(),
+        // The device's next look waits, as after any refused request.
+        osm_relay::Taken::Refused(why) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Overpass refused: {why}"),
+        )
+            .into_response(),
     }
 }
 

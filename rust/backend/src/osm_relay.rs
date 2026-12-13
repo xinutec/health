@@ -5,7 +5,8 @@
 //! answers a phone. So an open app leases one queued question ([`lease`]),
 //! sends the query to Overpass itself, and posts the gzipped answer back
 //! ([`answer`]); the fetch sidecar reads it into the mirror ([`ingest`]) by the
-//! same path its own fetches take. The serving process only stores bytes: an
+//! same path its own fetches take, or, for a bus or rail tile, into the route
+//! mirrors (`route_mirror`). The serving process only stores bytes: an
 //! answer is up to tens of megabytes of JSON, and the server's memory limit is
 //! why the sidecar exists.
 //!
@@ -19,7 +20,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use sqlx::{MySqlPool, Row};
 
-use crate::{fetch_queue, lean, osm_mirror, overpass};
+use crate::{fetch_queue, lean, osm_mirror, overpass, route_mirror};
 
 /// How long a device has to answer, seconds. An Overpass query is given 25 s
 /// to run and may wait minutes for a slot when the service is at capacity.
@@ -62,11 +63,17 @@ pub struct Progress {
     pub resting: i64,
 }
 
-/// The map queue's size: the `osm_` kinds, not the geocodes.
+/// Whether a queue kind is a map question: a mirror box or a route tile, not a
+/// geocode.
+fn is_map_kind(kind: &str) -> bool {
+    osm_mirror::bucket_of(kind).is_some() || route_mirror::mode_of(kind).is_some()
+}
+
+/// The map queue's size.
 pub async fn progress(pool: &MySqlPool) -> Result<Progress> {
     let mut p = Progress { due: 0, resting: 0 };
     for c in fetch_queue::census(pool).await? {
-        if osm_mirror::bucket_of(&c.kind).is_some() {
+        if is_map_kind(&c.kind) {
             p.due += c.due;
             p.resting += c.resting;
         }
@@ -74,14 +81,43 @@ pub async fn progress(pool: &MySqlPool) -> Result<Progress> {
     Ok(p)
 }
 
-/// Lease the next due map question, or `None` when nothing is due. A key the
-/// mirror already covers is cleared on the way, as the drain clears it.
+/// Lease the next due map question, or `None` when nothing is due. Route tiles
+/// go first: a few dozen a week against tens of thousands of boxes, and a
+/// tile left stale fails its daily job. A box the mirror already covers is
+/// cleared on the way, as the drain clears it.
 pub async fn lease(
     pool: &MySqlPool,
     venue_tags: &[(String, Vec<String>)],
 ) -> Result<Option<Lease>> {
+    let census = fetch_queue::census(pool).await?;
+    for c in &census {
+        let Some(mode) = route_mirror::mode_of(&c.kind) else {
+            continue;
+        };
+        if c.due == 0 {
+            continue;
+        }
+        for p in fetch_queue::due(pool, &c.kind, 8).await? {
+            let attempt = fetch_queue::claim(pool, &c.kind, &p.key).await?;
+            let Some(tile) = route_mirror::parse_queue_key(&p.key) else {
+                attempt.retire("unparseable tile key").await?;
+                continue;
+            };
+            let query = lean::overpass_query(mode, &tile)?;
+            let bbox = osm_mirror::Bbox {
+                min_lat: tile.min_lat,
+                max_lat: tile.max_lat,
+                min_lon: tile.min_lon,
+                max_lon: tile.max_lon,
+            };
+            let _ = attempt;
+            return Ok(Some(
+                record_lease(pool, &c.kind, &p.key, &bbox, query).await?,
+            ));
+        }
+    }
     let vocab = osm_mirror::venue_vocab(venue_tags);
-    for c in fetch_queue::census(pool).await? {
+    for c in &census {
         let Some(bucket) = osm_mirror::bucket_of(&c.kind) else {
             continue;
         };
@@ -110,48 +146,77 @@ pub async fn lease(
             };
             let bbox = osm_mirror::fetch_bbox_around(lat, lon, half_width_m);
             let query = osm_mirror::overpass_query(bucket, &bbox, venue_tags)?;
-            let id = sqlx::query(
-                "INSERT INTO osm_fetch_relay \
-                 (kind, fetch_key, min_lat, max_lat, min_lon, max_lon, expires_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, TIMESTAMPADD(SECOND, ?, NOW()))",
-            )
-            .bind(&c.kind)
-            .bind(&p.key)
-            .bind(bbox.min_lat)
-            .bind(bbox.max_lat)
-            .bind(bbox.min_lon)
-            .bind(bbox.max_lon)
-            .bind(LEASE_S)
-            .execute(pool)
-            .await
-            .context("recording a relay lease")?
-            .last_insert_id();
             // The claim stands as the attempt; its outcome comes with the answer.
             let _ = attempt;
-            return Ok(Some(Lease {
-                id: LeaseId(id),
-                query,
-                urls: overpass::attempt_urls(0)
-                    .iter()
-                    .map(|u| (*u).to_string())
-                    .collect(),
-                expires_in_s: LEASE_S,
-            }));
+            return Ok(Some(
+                record_lease(pool, &c.kind, &p.key, &bbox, query).await?,
+            ));
         }
     }
     Ok(None)
 }
 
+/// Hand a claimed key to a device: the lease row the answer comes back to.
+async fn record_lease(
+    pool: &MySqlPool,
+    kind: &str,
+    key: &str,
+    bbox: &osm_mirror::Bbox,
+    query: String,
+) -> Result<Lease> {
+    let id = sqlx::query(
+        "INSERT INTO osm_fetch_relay \
+         (kind, fetch_key, min_lat, max_lat, min_lon, max_lon, expires_at) \
+         VALUES (?, ?, ?, ?, ?, ?, TIMESTAMPADD(SECOND, ?, NOW()))",
+    )
+    .bind(kind)
+    .bind(key)
+    .bind(bbox.min_lat)
+    .bind(bbox.max_lat)
+    .bind(bbox.min_lon)
+    .bind(bbox.max_lon)
+    .bind(LEASE_S)
+    .execute(pool)
+    .await
+    .context("recording a relay lease")?
+    .last_insert_id();
+    Ok(Lease {
+        id: LeaseId(id),
+        query,
+        urls: overpass::attempt_urls(0)
+            .iter()
+            .map(|u| (*u).to_string())
+            .collect(),
+        expires_in_s: LEASE_S,
+    })
+}
+
 /// Whether an answer was taken.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Taken {
     Stored,
     /// No open lease by that id: answered already, expired, or never handed out.
     NoLease,
+    /// Overpass refused the device (a ban is a 200 with only an `error`): the
+    /// key rests as after a failure, and the device should back off.
+    Refused(String),
 }
 
-/// Store a device's gzipped answer for the sidecar.
+/// Answers up to this size, gzipped, are unpacked and read on arrival: a
+/// refusal is a few hundred bytes, and an area's data is far more.
+pub const PEEK_GZ_BYTES: usize = 64 * 1024;
+
+/// Store a device's gzipped answer for the sidecar, or turn a refusal into a
+/// failure there and then.
 pub async fn answer(pool: &MySqlPool, id: LeaseId, gzipped: &[u8]) -> Result<Taken> {
+    if gzipped.len() <= PEEK_GZ_BYTES
+        && let Some(why) = unpack(gzipped).ok().as_deref().and_then(overpass::refusal)
+    {
+        return Ok(match failed(pool, id, &why).await? {
+            Taken::Stored => Taken::Refused(why),
+            other => other,
+        });
+    }
     let n = sqlx::query(
         "UPDATE osm_fetch_relay SET answer = ?, answered_at = NOW() \
          WHERE id = ? AND answered_at IS NULL AND expires_at > NOW()",
@@ -273,11 +338,6 @@ pub async fn ingest(
             .await
             .context("removing a relayed answer")?;
         let attempt = fetch_queue::Attempt::resumed(pool, &kind, &key);
-        let Some(bucket) = osm_mirror::bucket_of(&kind) else {
-            attempt.retire("relayed for a kind with no bucket").await?;
-            out.failed += 1;
-            continue;
-        };
         let body = match unpack(&gz) {
             Ok(b) => b,
             Err(e) => {
@@ -294,6 +354,39 @@ pub async fn ingest(
             out.failed += 1;
             continue;
         }
+        // A route tile: its relations bring member nodes from anywhere, so
+        // there is no box to check them against.
+        if let Some(mode) = route_mirror::mode_of(&kind) {
+            let tile = lean::MirrorTile {
+                min_lat: bbox.min_lat,
+                max_lat: bbox.max_lat,
+                min_lon: bbox.min_lon,
+                max_lon: bbox.max_lon,
+            };
+            let routes = match lean::extract_routes(mode, &body) {
+                Ok(r) => r,
+                Err(e) => {
+                    attempt.failed(&format!("relayed answer: {e:#}")).await?;
+                    out.failed += 1;
+                    continue;
+                }
+            };
+            drop(body);
+            let written = route_mirror::merge_tile(pool, mode, &tile, &routes).await?;
+            attempt.done().await?;
+            out.fetched += 1;
+            out.rows_written += written;
+            tracing::info!(
+                "  relayed {mode} tile {} routes={written}",
+                lean::tile_key(&tile)
+            );
+            continue;
+        }
+        let Some(bucket) = osm_mirror::bucket_of(&kind) else {
+            attempt.retire("relayed for a kind with no bucket").await?;
+            out.failed += 1;
+            continue;
+        };
         match osm_mirror::elements_off_box(&body, &bbox) {
             Ok(0) => {}
             Ok(n) => {

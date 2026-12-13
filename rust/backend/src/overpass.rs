@@ -64,18 +64,6 @@ pub struct Slots {
     pub next_in_s: Option<u64>,
 }
 
-/// The day's turn through a run's tiles: `items` from position `day mod n`
-/// on, then the ones before. Every tile a run is given is overdue, and when its
-/// breaker opens part-way the tiles past that point go unasked; turning the
-/// start each day spreads that loss instead of leaving it on the same tiles.
-pub fn rotated_for_day<T>(mut items: Vec<T>, day: i64) -> Vec<T> {
-    let n = items.len() as i64;
-    if n > 0 {
-        items.rotate_left(day.rem_euclid(n) as usize);
-    }
-    items
-}
-
 /// Read `/api/status`; `None` when it does not parse, not an error, so a changed
 /// page cannot stop the refresh. The wait is taken from `in N seconds`, not the
 /// quoted timestamp, so a skewed local clock does not matter.
@@ -235,11 +223,23 @@ pub async fn fetch_attempt(
 
 /// Why a 2xx body is no answer, when it is none. A mirror whose database is
 /// down says so in an HTML page under a 200; that is the mirror failing, so
-/// the next one is asked.
+/// the next one is asked. A banned address gets a 200 whose JSON holds only
+/// an `error`, which would otherwise read as an empty area.
 #[must_use]
 pub fn refusal(body: &str) -> Option<String> {
-    if body.trim_start().starts_with('{') {
-        return None;
+    if let Some(rest) = body.trim_start().strip_prefix('{') {
+        // Only the first key is looked at: an answer leads with `version`.
+        if !rest.trim_start().starts_with("\"error\"") {
+            return None;
+        }
+        #[derive(serde::Deserialize)]
+        struct Refused {
+            error: String,
+        }
+        return Some(serde_json::from_str::<Refused>(body).map_or_else(
+            |_| "a JSON body led by `error`".to_string(),
+            |r| r.error.chars().take(200).collect(),
+        ));
     }
     // The page's own sentence: `<strong …>Error</strong>: … </p>`.
     let said = body
@@ -267,9 +267,14 @@ pub fn elements_as<T: serde::de::DeserializeOwned>(body: &str) -> Result<Vec<T>>
     struct Answer<T> {
         elements: Option<Vec<T>>,
         remark: Option<String>,
+        error: Option<String>,
     }
     let a: Answer<T> = serde_json::from_str(body)
         .context("the Overpass response is not JSON with an `elements` array")?;
+    // A banned address is answered 200 with only this.
+    if let Some(error) = a.error {
+        anyhow::bail!("Overpass refused the query: {error}");
+    }
     // A query that timed out or ran out of memory answers 200 with what it had
     // and says so here; kept, the area reads as fetched and empty.
     if let Some(remark) = a.remark.filter(|r| r.contains("runtime error")) {

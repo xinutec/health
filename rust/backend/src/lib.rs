@@ -39,6 +39,7 @@ pub mod osm_trace;
 pub mod overpass;
 pub mod rail_route;
 pub mod rest_hr;
+pub mod route_mirror;
 pub mod routes;
 pub mod row_json;
 pub mod rows_check;

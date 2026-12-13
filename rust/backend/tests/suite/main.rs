@@ -87,6 +87,7 @@ mod rail_snap;
 mod recovery_rules;
 mod render_segments;
 mod rest_hr;
+mod route_mirror;
 mod row_json;
 mod row_source;
 mod rowset_prefilter;

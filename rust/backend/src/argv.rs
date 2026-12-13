@@ -153,7 +153,7 @@ pub enum Command {
         #[arg(value_parser = clap::value_parser!(i64).range(1..))]
         window_days: Option<i64>,
     },
-    /// mirror rail relations from Overpass
+    /// queue the rail mirror's due tiles for the devices' relay; fails when most are stale
     RefreshRailStops {
         #[arg(long)]
         dry_run: bool,
@@ -167,7 +167,7 @@ pub enum Command {
         #[arg(long)]
         apply: bool,
     },
-    /// mirror bus routes from Overpass
+    /// queue the bus mirror's due tiles for the devices' relay; fails when most are stale
     RefreshBusRoutes {
         #[arg(long)]
         dry_run: bool,

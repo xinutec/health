@@ -121,6 +121,28 @@ pub async fn record_all(pool: &MySqlPool, notes: &[(String, String, bool)]) {
     }
 }
 
+/// Drop every key of `kind` but `keep`, for a kind whose whole question is
+/// set at once (the route tiles a refresh run finds due). Returns how many.
+pub async fn forget_except(pool: &MySqlPool, kind: &str, keep: &[String]) -> Result<u64> {
+    let mut qb =
+        sqlx::QueryBuilder::<sqlx::MySql>::new("DELETE FROM osm_fetch_queue WHERE kind = ");
+    qb.push_bind(kind);
+    if !keep.is_empty() {
+        qb.push(" AND fetch_key NOT IN (");
+        let mut keys = qb.separated(", ");
+        for k in keep {
+            keys.push_bind(k);
+        }
+        keys.push_unseparated(")");
+    }
+    Ok(qb
+        .build()
+        .execute(pool)
+        .await
+        .with_context(|| format!("dropping {kind} keys no longer asked for"))?
+        .rows_affected())
+}
+
 async fn record_as(pool: &MySqlPool, kind: &str, key: &str, refresh: bool) {
     let out = sqlx::query(
         "INSERT INTO osm_fetch_queue (kind, fetch_key, refresh) VALUES (?, ?, ?) \

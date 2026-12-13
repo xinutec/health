@@ -64,3 +64,24 @@ fn an_answer_past_the_cap_is_refused() {
     let big = vec![b' '; usize::try_from(MAX_UNPACKED_BYTES).expect("fits") + 2];
     assert!(unpack(&gz(&big)).is_err());
 }
+
+/// A banned address is answered 200 with only an `error`: a refusal, never an
+/// empty area. An answer leads with `version`, even one that holds `error` text.
+#[test]
+fn a_ban_is_a_refusal_not_an_empty_area() {
+    let ban = r#"{"error": "Your queries are permanently banned from overpass-api.de."}"#;
+    assert_eq!(
+        backend::overpass::refusal(ban).as_deref(),
+        Some("Your queries are permanently banned from overpass-api.de.")
+    );
+    assert!(backend::overpass::elements(ban).is_err());
+    assert!(elements_off_box(ban, &BOX).is_err());
+    let answer = json!({ "version": 0.6, "elements": [
+        { "type": "node", "id": 1, "lat": 51.505, "lon": -0.125, "tags": { "error": "x" } } ]})
+    .to_string();
+    assert_eq!(backend::overpass::refusal(&answer), None);
+    assert_eq!(
+        backend::overpass::elements(&answer).expect("reads").len(),
+        1
+    );
+}
