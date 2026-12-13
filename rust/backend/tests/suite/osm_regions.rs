@@ -67,6 +67,26 @@ fn a_box_is_held_by_the_finest_regions_that_contain_it() {
     assert_eq!(one(bbox(9.2, 9.2, 9.5, 9.5)), Some(vec!["around".into()]));
 }
 
+/// Two regions a few metres apart hold a box across the sliver between them;
+/// a gap of a kilometre does not.
+#[test]
+fn a_sliver_between_regions_is_no_gap() {
+    let index = json!({ "type": "FeatureCollection", "features": [
+        square("west", 0.0, 0.0, 1.0),
+        square("east", 1.000_05, 0.0, 1.0),
+        square("far", 3.0, 0.0, 1.0),
+        square("farther", 4.01, 0.0, 1.0),
+    ]})
+    .to_string();
+    let regions = parse_index(&index).expect("parses");
+    let one = |b: Bbox| ids(&regions, cover(&regions, &b));
+    assert_eq!(
+        one(bbox(0.9, 0.4, 1.1, 0.6)),
+        Some(vec!["east".into(), "west".into()])
+    );
+    assert_eq!(one(bbox(3.9, 0.4, 4.1, 0.6)), None);
+}
+
 /// A region without a file or a polygon is not one.
 #[test]
 fn an_index_entry_without_a_file_is_skipped() {

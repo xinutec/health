@@ -7,6 +7,11 @@
 //! out to sea) is not answered: from a partial file it would be stored half
 //! empty.
 //!
+//! Neighbouring regions' polygons do not quite meet: slivers a few metres wide
+//! lie between them. A box is held when what the union leaves of it is only
+//! such slivers ([`SLIVER_M`]); a gap wider than that (the Thames estuary,
+//! between Essex and Kent, is kilometres) leaves it unanswered.
+//!
 //! Only the finest regions are downloaded: not a parent (England, of its
 //! counties), and not a collection that spans several of them (the Alps,
 //! Britain and Ireland). A box in the gap between two counties (the Thames
@@ -21,6 +26,26 @@ use geo::{
 use serde_json::Value;
 
 use crate::osm_mirror::Bbox;
+
+/// The widest uncovered piece a held box may keep, in metres: the slivers
+/// between neighbouring polygons on London's west edge measured 5 by 10 m.
+pub const SLIVER_M: f64 = 25.0;
+
+/// Does `union` hold `target` but for slivers? A piece's width is its area
+/// over its length, so a strip along a whole border is as narrow as it is.
+fn holds(union: &MultiPolygon<f64>, target: &Polygon<f64>) -> bool {
+    let left = MultiPolygon(vec![target.clone()]).difference(union);
+    left.0.iter().all(|piece| {
+        piece.bounding_rect().is_none_or(|r| {
+            let k = ((r.min().y + r.max().y) / 2.0).to_radians().cos();
+            let h = (r.max().y - r.min().y) * 111_000.0;
+            let w = (r.max().x - r.min().x) * 111_000.0 * k;
+            let area_m2 = piece.unsigned_area() * 111_000.0 * 111_000.0 * k;
+            let length = h.hypot(w);
+            length == 0.0 || area_m2 / length < SLIVER_M
+        })
+    })
+}
 
 /// Where Geofabrik publishes its index of regions.
 pub const INDEX_URL: &str = "https://download.geofabrik.de/index-v1.json";
@@ -154,7 +179,7 @@ pub fn cover(regions: &[Region], b: &Bbox) -> Option<Vec<usize>> {
     for i in touching {
         chosen.push(i);
         acc = acc.union(&regions[i].shape);
-        if acc.contains(&target) {
+        if holds(&acc, &target) {
             // Drop what the rest already holds, trying the largest first: it is
             // the largest download, and once it is needed the small ones tried
             // before it may not be.
@@ -167,7 +192,7 @@ pub fn cover(regions: &[Region], b: &Bbox) -> Option<Vec<usize>> {
                     .filter(|(j, _)| *j != k)
                     .map(|(_, x)| *x)
                     .collect();
-                if !rest.is_empty() && union_of(&rest).contains(&target) {
+                if !rest.is_empty() && holds(&union_of(&rest), &target) {
                     chosen = rest;
                     k = chosen.len();
                 }
