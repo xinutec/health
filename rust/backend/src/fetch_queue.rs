@@ -241,9 +241,9 @@ pub async fn claim<'a>(pool: &'a MySqlPool, kind: &'a str, key: &'a str) -> Resu
 }
 
 impl<'a> Attempt<'a> {
-    /// The attempt [`claim`] counted for a key handed to a device
-    /// (`osm_relay`), resumed when its answer, or its failure, comes back.
-    /// Counts nothing: the claim did.
+    /// An outcome for a key with no attempt of its own to count: one a stored
+    /// box already answers, or one answered from an extract
+    /// (`extract_drain`), which asks no server.
     #[must_use = "record the outcome with done, failed or retire"]
     pub fn resumed(pool: &'a MySqlPool, kind: &'a str, key: &'a str) -> Self {
         Attempt { pool, kind, key }

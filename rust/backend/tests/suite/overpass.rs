@@ -134,3 +134,23 @@ fn a_query_overpass_gave_up_on_is_an_error_not_an_empty_area() {
         1
     );
 }
+
+/// A banned address is answered 200 with only an `error`: a refusal, never an
+/// empty area. An answer leads with `version`, even one that holds `error` text.
+#[test]
+fn a_ban_is_a_refusal_not_an_empty_area() {
+    let ban = r#"{"error": "Your queries are permanently banned from overpass-api.de."}"#;
+    assert_eq!(
+        backend::overpass::refusal(ban).as_deref(),
+        Some("Your queries are permanently banned from overpass-api.de.")
+    );
+    assert!(backend::overpass::elements(ban).is_err());
+    let answer = serde_json::json!({ "version": 0.6, "elements": [
+        { "type": "node", "id": 1, "lat": 51.505, "lon": -0.125, "tags": { "error": "x" } } ]})
+    .to_string();
+    assert_eq!(backend::overpass::refusal(&answer), None);
+    assert_eq!(
+        backend::overpass::elements(&answer).expect("reads").len(),
+        1
+    );
+}

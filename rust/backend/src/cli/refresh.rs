@@ -1100,10 +1100,9 @@ pub(crate) async fn refresh_presence_log(
 }
 
 /// Refresh a route mirror (`bus` → `bus_route_cache`, `rail` →
-/// `rail_stops_cache`): queue its due tiles for the owner's devices to fetch
-/// (`backend::route_mirror`), as Overpass refuses this server. Fails when most
-/// of the area has gone stale (`Verified.Geo.OsmMirrorRefresh`), so a relay
-/// that stops answering still shows.
+/// `rail_stops_cache`): queue its due tiles for `extract-osm`
+/// (`backend::route_mirror`). Fails when most of the area has gone stale
+/// (`Verified.Geo.OsmMirrorRefresh`), so tiles that stop being answered show.
 pub(crate) async fn refresh_routes(mode: &str, dry_run: bool) -> Result<()> {
     let cfg = backend::config::Config::from_env().context("reading configuration")?;
     let pool = db::connect(&cfg.db.url())
@@ -1150,7 +1149,7 @@ pub(crate) async fn refresh_routes(mode: &str, dry_run: bool) -> Result<()> {
             .collect();
         backend::fetch_queue::record_all(&pool, &notes).await;
         eprintln!(
-            "{kind}: queued {} tile(s) for the devices' relay, dropped {dropped} no longer due",
+            "{kind}: queued {} tile(s) for extract-osm, dropped {dropped} no longer due",
             keys.len()
         );
     }

@@ -71,7 +71,6 @@ mod osm_coverage;
 mod osm_extract;
 mod osm_mirror;
 mod osm_regions;
-mod osm_relay;
 mod osm_trace;
 mod overpass;
 mod overpass_extract;

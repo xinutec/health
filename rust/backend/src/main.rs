@@ -146,7 +146,6 @@ async fn main() -> Result<()> {
             since,
             limit,
         } => extract_check(&pbf, &bucket, &within, &since, limit).await,
-        C::RelayFetch { limit } => relay_fetch(limit).await,
         C::RefreshSuperseded { bucket, dry_run } => refresh_superseded(&bucket, dry_run).await,
         C::WatchFetchQueue {
             interval_s,

@@ -17,7 +17,6 @@ pub mod battery;
 pub mod internal_v1;
 pub mod locations;
 pub mod logging;
-pub mod map_relay;
 pub mod me;
 pub mod nextcloud_connect;
 pub mod oauth;
@@ -64,20 +63,6 @@ pub fn router(state: AppState) -> Router {
         // logs what a recipient saw. `Verified.Session.mayProceed` names it.
         .route("/telemetry", axum::routing::post(logging::telemetry))
         .route("/client-log", axum::routing::post(logging::client_log))
-        // The owner's open app asks Overpass for the mirror (`map_relay`). The
-        // answer route alone takes a body past axum's default 2 MB.
-        .route("/map-relay/progress", get(map_relay::progress))
-        .route("/map-relay/lease", axum::routing::post(map_relay::lease))
-        .route(
-            "/map-relay/{id}/answer",
-            axum::routing::post(map_relay::answer).layer(axum::extract::DefaultBodyLimit::max(
-                crate::osm_relay::MAX_ANSWER_BYTES,
-            )),
-        )
-        .route(
-            "/map-relay/{id}/failed",
-            axum::routing::post(map_relay::failed),
-        )
         .route(
             "/nextcloud/connect/init",
             axum::routing::post(nextcloud_connect::init),

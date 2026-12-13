@@ -59,8 +59,6 @@ tower-http = { version = "0.7", features = [
     "compression-br",
 ] }
 serde = { version = "1", features = ["derive"] }
-# A relayed Overpass answer arrives gzipped from the device (`osm_relay`).
-flate2 = "1"
 # The map mirror is answered from Geofabrik extracts (`osm_extract`): Overpass's
 # public servers banned us, and their policy is past our volume.
 osmpbf = "0.3"

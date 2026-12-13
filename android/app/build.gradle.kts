@@ -57,8 +57,6 @@ dependencies {
     // settings.gradle.kts. No version, ever: it resolves by path.
     implementation("org.xinutec:shell")
     // WebView is part of the framework. No Compose, no AppCompat: this app is a
-    // single WebView, and webkit is only for the page's origin-bound message
-    // listener (`NetworkBridge`).
+    // single WebView.
     implementation(libs.androidx.core.ktx)
-    implementation(libs.androidx.webkit)
 }

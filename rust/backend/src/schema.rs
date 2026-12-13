@@ -51,7 +51,7 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
     // A fn-local literal array, not a const: `DL-SQLX-SCHEMA-TRUTH` replays it
     // as the schema and type-checks the crate's queries against it. Oldest
     // first; the index is the version. Append only.
-    let migrations: [&str; 106] = [
+    let migrations: [&str; 107] = [
         r#"CREATE TABLE IF NOT EXISTS tokens (
     user_id VARCHAR(64) PRIMARY KEY,
     access_token TEXT NOT NULL,
@@ -686,10 +686,9 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
         // retired. The rows before it take the default and are due at once.
         r#"ALTER TABLE osm_fetch_queue ADD COLUMN IF NOT EXISTS retry_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP"#,
         r#"ALTER TABLE osm_fetch_queue ADD COLUMN IF NOT EXISTS refresh TINYINT(1) NOT NULL DEFAULT 0"#,
-        // A queued map question handed to a device, which asks Overpass itself
-        // and posts the answer back (`osm_relay`): an Overpass that refuses
-        // the server still answers the phone. The answer is the gzipped body,
-        // read by the fetch sidecar, not by the serving process.
+        // The device relay's leases, when the owner's devices asked Overpass
+        // for the server. Gone: Overpass banned their addresses too (dropped
+        // below).
         r#"CREATE TABLE IF NOT EXISTS osm_fetch_relay (
     id          BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     kind        VARCHAR(32) NOT NULL,
@@ -712,6 +711,8 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
         // The phone's battery level with each fix, as Owntracks reports it
         // (`batt`), for `battery_forecast`; NULL where none came.
         r#"ALTER TABLE motion_log ADD COLUMN IF NOT EXISTS batt TINYINT UNSIGNED NULL"#,
+        // The relay's leases: the map is answered from extracts now.
+        r#"DROP TABLE IF EXISTS osm_fetch_relay"#,
     ];
 
     sqlx::query(

@@ -1,9 +1,9 @@
 //! The bus and rail route mirrors (`bus_route_cache`, `rail_stops_cache`), one
 //! tile at a time.
 //!
-//! Overpass refuses the server, so the daily refresh jobs queue their due tiles
-//! ([`queue_kind`], [`queue_key`]) and the owner's devices ask for them through
-//! the relay (`osm_relay`); each answer is merged here ([`merge_tile`]).
+//! The daily refresh jobs queue their due tiles ([`queue_kind`], [`queue_key`]),
+//! the extract job answers them from Geofabrik extracts (`extract_drain`), and
+//! each answer is merged here ([`merge_tile`]).
 //!
 //! A tile's query fetches every member node of the relations it touches, so a
 //! relation reads the same from any tile: whichever tile answered last holds it.

@@ -253,7 +253,6 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
- "flate2",
  "futures-util",
  "geo",
  "getrandom 0.4.3",

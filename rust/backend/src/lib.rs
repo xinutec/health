@@ -37,7 +37,6 @@ pub mod nominatim;
 pub mod osm_extract;
 pub mod osm_mirror;
 pub mod osm_regions;
-pub mod osm_relay;
 pub mod osm_trace;
 pub mod overpass;
 pub mod rail_route;

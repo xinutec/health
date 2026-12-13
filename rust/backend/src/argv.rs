@@ -153,7 +153,7 @@ pub enum Command {
         #[arg(value_parser = clap::value_parser!(i64).range(1..))]
         window_days: Option<i64>,
     },
-    /// queue the rail mirror's due tiles for the devices' relay; fails when most are stale
+    /// queue the rail mirror's due tiles for extract-osm; fails when most are stale
     RefreshRailStops {
         #[arg(long)]
         dry_run: bool,
@@ -167,7 +167,7 @@ pub enum Command {
         #[arg(long)]
         apply: bool,
     },
-    /// queue the bus mirror's due tiles for the devices' relay; fails when most are stale
+    /// queue the bus mirror's due tiles for extract-osm; fails when most are stale
     RefreshBusRoutes {
         #[arg(long)]
         dry_run: bool,
@@ -230,13 +230,6 @@ pub enum Command {
         /// boxes to answer, newest first
         #[arg(long, default_value_t = 10)]
         limit: i64,
-    },
-    /// answer queued map questions from this host by the device relay's path
-    /// (lease, ask Overpass, post the answer, read it in), as the app does
-    RelayFetch {
-        /// questions to answer before stopping
-        #[arg(long, default_value_t = 20)]
-        limit: u32,
     },
     /// drain the fetch queue continuously: declined asks, and the ground around new fixes
     WatchFetchQueue {

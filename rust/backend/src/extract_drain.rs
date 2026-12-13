@@ -13,7 +13,7 @@
 //! trip's map stands as stored rather than costing a country's download), and a
 //! box no set of regions holds whole (it rests as a failure would).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -322,9 +322,37 @@ pub async fn run(
         }
     }
 
-    // Each region's file once, for every box and tile in it.
-    let mut features: HashMap<(String, i64), osm_mirror::Feature> = HashMap::new();
+    // A box or tile no set of regions holds whole rests as a failure would.
+    for (p, rs) in planned.iter().zip(&box_regions) {
+        if rs.is_none() {
+            out.unheld += 1;
+            if !dry_run {
+                for k in &p.keys {
+                    let a = fetch_queue::claim(pool, &p.kind, k).await?;
+                    a.failed("no Geofabrik region holds this box whole").await?;
+                }
+            }
+        }
+    }
+    for ((kind, key, _), rs) in tiles.iter().zip(&tile_regions) {
+        if rs.is_none() {
+            out.unheld += 1;
+            if !dry_run {
+                let a = fetch_queue::claim(pool, kind, key).await?;
+                a.failed("no Geofabrik region holds this tile whole")
+                    .await?;
+            }
+        }
+    }
+
+    // Each region's file once, for every box and tile in it. What a region
+    // answers is written as soon as it is read, so a run stopped part-way keeps
+    // it: the rows at once, and a box's coverage once every region it needs is
+    // in (a coverage row promises the rows).
+    let mut written: std::collections::HashSet<(String, i64)> = std::collections::HashSet::new();
     let mut read: BTreeSet<usize> = BTreeSet::new();
+    let mut box_done = vec![false; planned.len()];
+    let mut tile_done = vec![false; tiles.len()];
     let mut tile_bodies: Vec<Vec<String>> = vec![Vec::new(); tiles.len()];
     for (r, (bix, tix)) in &by_region {
         let region = &regions[*r];
@@ -357,88 +385,78 @@ pub async fn run(
             .context("the extract reader panicked")??;
         read.insert(*r);
         out.incomplete_ways += a.incomplete_ways;
+        let mut fresh: Vec<osm_mirror::Feature> = Vec::new();
         for ix in &a.boxes {
             for e in ix.iter().map(|i| &a.elements[*i as usize]) {
-                if let Some(f) = osm_mirror::parse_element(e, venue_tags) {
-                    features
-                        .entry((f.osm_type.clone(), f.osm_id.0))
-                        .or_insert(f);
+                if let Some(f) = osm_mirror::parse_element(e, venue_tags)
+                    && written.insert((f.osm_type.clone(), f.osm_id.0))
+                {
+                    fresh.push(f);
                 }
             }
         }
+        drop(a.elements);
         for (k, body) in tix.iter().zip(a.tiles) {
             tile_bodies[*k].push(body);
         }
-        tracing::info!(
-            "extract {}: {} box(es), {} tile(s){}",
-            region.id,
-            bix.len(),
-            tix.len(),
-            if got > 0 {
-                format!(", downloaded {got} bytes")
-            } else {
-                String::new()
-            }
-        );
-    }
+        if !dry_run {
+            out.rows += osm_mirror::upsert_features(pool, &fresh).await?;
+        }
+        drop(fresh);
 
-    // The rows, then each box's coverage: a coverage row promises the rows.
-    if !dry_run {
-        let all: Vec<osm_mirror::Feature> = features.into_values().collect();
-        out.rows = osm_mirror::upsert_features(pool, &all).await?;
-    }
-    for (p, rs) in planned.iter().zip(&box_regions) {
-        if rs.is_none() {
-            out.unheld += 1;
+        let complete = |rs: &Option<Vec<usize>>| rs.iter().flatten().all(|r| read.contains(r));
+        let mut boxes_now = 0usize;
+        for &i in bix {
+            if box_done[i] || !complete(&box_regions[i]) {
+                continue;
+            }
+            box_done[i] = true;
+            boxes_now += 1;
+            let p = &planned[i];
+            out.boxes += 1;
+            out.keys_answered += p.keys.len() as u64;
             if !dry_run {
+                osm_mirror::record_coverage(
+                    pool,
+                    &p.bucket,
+                    &p.bbox,
+                    osm_mirror::vocab_for(&p.bucket, &vocab),
+                )
+                .await?;
                 for k in &p.keys {
-                    let a = fetch_queue::claim(pool, &p.kind, k).await?;
-                    a.failed("no Geofabrik region holds this box whole").await?;
+                    fetch_queue::Attempt::resumed(pool, &p.kind, k)
+                        .done()
+                        .await?;
                 }
             }
-            continue;
         }
-        if rs.iter().flatten().any(|r| !read.contains(r)) {
-            continue;
-        }
-        out.boxes += 1;
-        out.keys_answered += p.keys.len() as u64;
-        if !dry_run {
-            osm_mirror::record_coverage(
-                pool,
-                &p.bucket,
-                &p.bbox,
-                osm_mirror::vocab_for(&p.bucket, &vocab),
-            )
-            .await?;
-            for k in &p.keys {
-                fetch_queue::Attempt::resumed(pool, &p.kind, k)
+        for &k in tix {
+            if tile_done[k] || !complete(&tile_regions[k]) {
+                continue;
+            }
+            tile_done[k] = true;
+            let (kind, key, t) = &tiles[k];
+            let routes = lean::extract_routes(&t.mode, &merge_bodies(&tile_bodies[k])?)?;
+            tile_bodies[k].clear();
+            out.tiles += 1;
+            if !dry_run {
+                out.rows += route_mirror::merge_tile(pool, &t.mode, &t.tile, &routes).await?;
+                fetch_queue::Attempt::resumed(pool, kind, key)
                     .done()
                     .await?;
             }
         }
-    }
-    for (((kind, key, t), rs), bodies) in tiles.iter().zip(&tile_regions).zip(&tile_bodies) {
-        if rs.is_none() {
-            out.unheld += 1;
-            if !dry_run {
-                let a = fetch_queue::claim(pool, kind, key).await?;
-                a.failed("no Geofabrik region holds this tile whole")
-                    .await?;
+        tracing::info!(
+            "extract {}: read for {} box(es), {} tile(s); {boxes_now} box(es) complete{}",
+            region.id,
+            bix.len(),
+            tix.len(),
+            if got > 0 {
+                format!("; downloaded {got} bytes")
+            } else {
+                String::new()
             }
-            continue;
-        }
-        if rs.iter().flatten().any(|r| !read.contains(r)) {
-            continue;
-        }
-        let routes = lean::extract_routes(&t.mode, &merge_bodies(bodies)?)?;
-        out.tiles += 1;
-        if !dry_run {
-            out.rows += route_mirror::merge_tile(pool, &t.mode, &t.tile, &routes).await?;
-            fetch_queue::Attempt::resumed(pool, kind, key)
-                .done()
-                .await?;
-        }
+        );
     }
     sweep(dir)?;
     Ok(out)
