@@ -64,6 +64,18 @@ pub struct Slots {
     pub next_in_s: Option<u64>,
 }
 
+/// The day's turn through a run's tiles: `items` from position `day mod n`
+/// on, then the ones before. Every tile a run is given is overdue, and when its
+/// breaker opens part-way the tiles past that point go unasked; turning the
+/// start each day spreads that loss instead of leaving it on the same tiles.
+pub fn rotated_for_day<T>(mut items: Vec<T>, day: i64) -> Vec<T> {
+    let n = items.len() as i64;
+    if n > 0 {
+        items.rotate_left(day.rem_euclid(n) as usize);
+    }
+    items
+}
+
 /// Read `/api/status`; `None` when it does not parse, not an error, so a changed
 /// page cannot stop the refresh. The wait is taken from `in N seconds`, not the
 /// quoted timestamp, so a skewed local clock does not matter.

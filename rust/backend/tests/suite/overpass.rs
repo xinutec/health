@@ -138,3 +138,18 @@ fn a_query_overpass_gave_up_on_is_an_error_not_an_empty_area() {
         1
     );
 }
+
+#[test]
+fn each_day_starts_the_tiles_one_further_on() {
+    use backend::overpass::rotated_for_day;
+    let tiles = vec!["a", "b", "c", "d"];
+    assert_eq!(rotated_for_day(tiles.clone(), 0), ["a", "b", "c", "d"]);
+    assert_eq!(rotated_for_day(tiles.clone(), 1), ["b", "c", "d", "a"]);
+    assert_eq!(rotated_for_day(tiles.clone(), 5), ["b", "c", "d", "a"]);
+    // Every tile leads once in as many days as there are tiles.
+    let firsts: Vec<&str> = (0..4)
+        .map(|d| rotated_for_day(tiles.clone(), d)[0])
+        .collect();
+    assert_eq!(firsts, ["a", "b", "c", "d"]);
+    assert!(rotated_for_day(Vec::<u8>::new(), 3).is_empty());
+}

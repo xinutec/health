@@ -97,7 +97,8 @@ async fn tile_ages(
 const DAY_S: i64 = 86_400;
 
 /// The planned tiles a run should fetch: those that never answered, then
-/// those last answered more than [`REFRESH_DAYS`] ago, oldest first.
+/// those last answered more than [`REFRESH_DAYS`] ago, oldest first, the start
+/// turned by the day ([`backend::overpass::rotated_for_day`]).
 pub(crate) async fn due_tiles(
     pool: &sqlx::MySqlPool,
     mode: &str,
@@ -116,9 +117,15 @@ pub(crate) async fn due_tiles(
         })
         .filter(|(age, _)| *age >= REFRESH_DAYS * DAY_S)
         .collect();
-    // Oldest first; a tile that never answered is the most overdue.
+    // Oldest first; a tile that never answered is the most overdue. Then
+    // turned by the day, so a breaker that opens part-way does not skip the
+    // same tiles every run.
     due.sort_by_key(|(age, _)| std::cmp::Reverse(*age));
-    Ok(due.into_iter().map(|(_, t)| t).collect())
+    let day = chrono::Utc::now().timestamp().div_euclid(DAY_S);
+    Ok(backend::overpass::rotated_for_day(
+        due.into_iter().map(|(_, t)| t).collect(),
+        day,
+    ))
 }
 
 /// How many planned tiles have not answered in [`STALE_DAYS`] days.
