@@ -492,7 +492,7 @@ pub(crate) async fn extract_check(
 /// `backend extract-osm`: the map queue answered from Geofabrik extracts
 /// (`backend::extract_drain`). The home region, whose expired boxes are
 /// refreshed, is the mirror plan's.
-pub(crate) async fn extract_osm(dir: &str, dry_run: bool) -> Result<()> {
+pub(crate) async fn extract_osm(dir: &str, dry_run: bool, fetch: &[String]) -> Result<()> {
     init_tracing();
     let cfg = backend::config::Config::from_env().context("reading configuration")?;
     let pool = db::connect(&cfg.db.url())
@@ -510,6 +510,14 @@ pub(crate) async fn extract_osm(dir: &str, dry_run: bool) -> Result<()> {
             max_lon: p.bbox.max_lon,
         });
     let client = backend::http::client()?;
+    if !fetch.is_empty() {
+        anyhow::ensure!(!dry_run, "--fetch downloads; a dry run downloads nothing");
+        for (id, b) in
+            backend::extract_drain::fetch_regions(&client, std::path::Path::new(dir), fetch).await?
+        {
+            println!("fetched {id}: {} MB", b / 1_000_000);
+        }
+    }
     let venue_tags = backend::lean::venue_tags()?;
     let r = backend::extract_drain::run(
         &pool,

@@ -9,9 +9,11 @@
 //! downloaded only when a question needs it and kept [`FILE_DAYS`] days, so a
 //! region is fetched at most once a week.
 //!
-//! What it leaves: a refresh of an expired box outside the home region (an old
-//! trip's map stands as stored rather than costing a country's download), and a
-//! box no set of regions holds whole (it rests as a failure would).
+//! What it leaves: a refresh of a box outside the home region that is merely
+//! old (an old trip's map stands as stored rather than costing a country's
+//! download; one filed under an older filter, missing whole kinds of road, is
+//! refreshed anywhere), and a box no set of regions holds whole (it rests as a
+//! failure would).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -44,7 +46,7 @@ pub struct Run {
     pub keys_answered: u64,
     pub tiles: u64,
     pub rows: u64,
-    /// Refreshes outside the home region, left as they are.
+    /// Refreshes of merely old boxes outside the home region, left as they are.
     pub refreshes_left: u64,
     /// Boxes and tiles no set of regions holds whole.
     pub unheld: u64,
@@ -62,6 +64,9 @@ struct Planned {
     bucket: String,
     bbox: Bbox,
     keys: Vec<String>,
+    /// Only refreshes of superseded boxes outside home ride on it: answered
+    /// from files already kept, never worth a download of its own.
+    held_files_only: bool,
 }
 
 fn is_fresh(path: &Path) -> bool {
@@ -121,6 +126,32 @@ fn sweep(dir: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Download the named regions into `dir` (each an id in Geofabrik's index,
+/// among those [`osm_regions::parse_index`] keeps), unless a kept file is
+/// fresh. Returns `(id, bytes)` for each, 0 where the kept file served.
+pub async fn fetch_regions(
+    client: &reqwest::Client,
+    dir: &Path,
+    ids: &[String],
+) -> Result<Vec<(String, u64)>> {
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let index_path = dir.join("index-v1.json");
+    fresh_file(client, osm_regions::INDEX_URL, &index_path).await?;
+    let regions: Vec<Region> = osm_regions::parse_index(
+        &std::fs::read_to_string(&index_path).context("reading the Geofabrik index")?,
+    )?;
+    let mut out = Vec::new();
+    for id in ids {
+        let r = regions
+            .iter()
+            .find(|r| &r.id == id)
+            .with_context(|| format!("no downloadable Geofabrik region {id:?}"))?;
+        let path = dir.join(format!("{}.osm.pbf", r.id));
+        out.push((id.clone(), fresh_file(client, &r.pbf_url, &path).await?));
+    }
+    Ok(out)
 }
 
 /// Merge tile bodies read from several files: each element once.
@@ -217,10 +248,24 @@ pub async fn run(
                 }
                 continue;
             };
+            // Outside home a refresh is answered only where the box it
+            // refreshes was filed under an older filter (`fetched_at` 0, as
+            // `coverage_rows` marks it): that box lacks whole kinds of road.
+            // A box that is merely old stands as stored.
             if p.refresh && !in_home(lat, lon) {
-                out.refreshes_left += 1;
-                continue;
+                let holding = boxes[..stored].iter().filter(|b| {
+                    lat >= b.min_lat && lat <= b.max_lat && lon >= b.min_lon && lon <= b.max_lon
+                });
+                let superseded = holding
+                    .map(|b| b.fetched_at == Some(0))
+                    .reduce(|a, b| a && b)
+                    .unwrap_or(false);
+                if !superseded {
+                    out.refreshes_left += 1;
+                    continue;
+                }
             }
+            let held_files_only = p.refresh && !in_home(lat, lon);
             // Covered by a stored box: cleared. By one planned here: it rides
             // on that box. Only a box holding the disc's centre can hold the
             // disc, so only those go to the coverage rule.
@@ -253,7 +298,9 @@ pub async fn run(
                 }
             }
             if let Some(j) = rides {
-                planned[first + (j - stored)].keys.push(p.key);
+                let box_ = &mut planned[first + (j - stored)];
+                box_.keys.push(p.key);
+                box_.held_files_only &= held_files_only;
                 continue;
             }
             let half_width_m = match osm_mirror::half_width_for(&bucket, radius_m) {
@@ -280,6 +327,7 @@ pub async fn run(
                 bucket: bucket.clone(),
                 bbox,
                 keys: vec![p.key],
+                held_files_only,
             });
         }
     }
@@ -310,8 +358,15 @@ pub async fn run(
         .iter()
         .map(|(_, _, t)| osm_regions::cover(&regions, &tile_bbox(t)))
         .collect();
+    // A box only old-filter refreshes abroad want is answered from files
+    // already kept; one that needs a download waits for a real question there.
+    let kept = |r: &usize| is_fresh(&dir.join(format!("{}.osm.pbf", regions[*r].id)));
     let mut by_region: BTreeMap<usize, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
     for (i, rs) in box_regions.iter().enumerate() {
+        if planned[i].held_files_only && rs.as_ref().is_some_and(|v| !v.iter().all(kept)) {
+            out.refreshes_left += planned[i].keys.len() as u64;
+            continue;
+        }
         for r in rs.iter().flatten() {
             by_region.entry(*r).or_default().0.push(i);
         }

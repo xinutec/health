@@ -209,9 +209,13 @@ pub enum Command {
         /// where the region files are kept (a week each)
         #[arg(long, default_value = "/data/osm")]
         dir: String,
-        /// download and read, but write nothing to the database
+        /// write nothing, download nothing: read the files kept, name the rest
         #[arg(long)]
         dry_run: bool,
+        /// download this Geofabrik region first (an id from its index), so the
+        /// old-filter refreshes in it are answered; repeatable
+        #[arg(long = "fetch")]
+        fetch: Vec<String>,
     },
     /// answer stored mirror boxes from an extract and compare with their rows
     ExtractCheck {
