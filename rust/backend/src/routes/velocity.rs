@@ -326,7 +326,7 @@ pub async fn compute_with(
     crate::rowset_answerer::take_lean_nanos();
     crate::fold::LEDGER.take();
     let folded =
-        mirror_source::fold_from_mirror(st.pool.clone(), cap, inputs.clone(), now_ms).await?;
+        mirror_source::fold_from_mirror(st.pool.clone(), cap, inputs.clone(), now_ms, true).await?;
     let mirror_queries = mirror_source::take_queries();
     let db_ms = mirror_source::take_db_nanos() / 1_000_000;
     let lean_ms = crate::rowset_answerer::take_lean_nanos() / 1_000_000;

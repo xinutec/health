@@ -460,8 +460,15 @@ pub(crate) async fn day_live(
             .duration_since(std::time::UNIX_EPOCH)
             .context("the system clock is before the epoch")?
             .as_millis() as i64;
-        backend::mirror_source::fold_from_mirror(pool.clone(), cap.clone(), inputs.clone(), now_ms)
-            .await?
+        // A measurement: it queues nothing for the drain.
+        backend::mirror_source::fold_from_mirror(
+            pool.clone(),
+            cap.clone(),
+            inputs.clone(),
+            now_ms,
+            false,
+        )
+        .await?
     } else {
         // Nothing answers, so every ask is a key a live answerer must supply —
         // which is the measurement this arm exists to take.

@@ -1208,14 +1208,16 @@ pub async fn rerecord_unanswered(
 }
 
 /// Fold a day against the live mirror. See [`with_mirror_answerer`] for why
-/// this hop exists.
+/// this hop exists. `record_declines`: queue each unanswered lookup for the
+/// drain, as a served day does; a measurement queues nothing.
 pub async fn fold_from_mirror(
     pool: MySqlPool,
     cap: Value,
     inputs: Value,
     now_ms: i64,
+    record_declines: bool,
 ) -> Result<crate::fold::Folded> {
-    with_mirror_answerer(pool, now_ms, move |answerer| {
+    with_mirror(pool, now_ms, record_declines, move |answerer| {
         crate::fold::run_day(&cap, &inputs, answerer)
     })
     .await
