@@ -765,6 +765,9 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
 
     let mut routes: Vec<(String, serde_json::Value)> = Vec::new();
     for (key, acc) in &by_route {
+        // Named, so a ride left unresolved can be found: station names, no
+        // coordinates.
+        eprintln!("route {key}:");
         let snapped =
             match backend::rail_route::geometry(&pool, key, acc.start_ts, acc.end_ts, &acc.fixes)
                 .await?
@@ -781,10 +784,26 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
                 );
                 routes.push((key.clone(), serde_json::Value::Array(geom)));
             }
-            _ => eprintln!(
-                "  route left un-snapped ({} historic fixes — thin or disconnected)",
-                acc.fixes.len()
-            ),
+            _ => {
+                // What the day draws meanwhile: an earlier night's track, which
+                // the upsert keeps, or none (the ride is drawn as its fixes).
+                let kept: Option<String> = sqlx::query_scalar(
+                    "SELECT DATE_FORMAT(computed_at, '%Y-%m-%d') FROM rail_route_cache \
+                     WHERE route_key = ?",
+                )
+                .bind(key)
+                .fetch_optional(&pool)
+                .await
+                .with_context(|| format!("reading rail_route_cache for {key}"))?;
+                eprintln!(
+                    "  route left un-snapped ({} historic fixes — thin or disconnected); {}",
+                    acc.fixes.len(),
+                    kept.map_or_else(
+                        || "no earlier track, drawn as its fixes".to_string(),
+                        |d| format!("the track of {d} stands")
+                    )
+                );
+            }
         }
     }
 
