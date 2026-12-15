@@ -38,3 +38,31 @@ fn a_fill_clears_an_earlier_refusal() {
     a.finish("A → B", false, later);
     assert!(a.admit("A → B", later));
 }
+
+/// A ride's corridor: a narrow band where fixes are half a minute apart, a
+/// wide one across a gap, the boxes overlapping all along it.
+#[test]
+fn a_gap_widens_the_corridor() {
+    use backend::rail_route::{
+        RAIL_CORRIDOR_MARGIN_M, RAIL_CORRIDOR_MAX_M, band_for, corridor_boxes,
+    };
+    assert_eq!(band_for(2_000.0), RAIL_CORRIDOR_MARGIN_M);
+    assert_eq!(band_for(100_000.0), 10_000.0);
+    assert_eq!(band_for(335_000.0), RAIL_CORRIDOR_MAX_M);
+    // 2 km between the first two fixes, then a 1° (111 km) gap north.
+    let ride = vec![(48.0, 2.0), (48.018, 2.0), (49.018, 2.0)];
+    let boxes = corridor_boxes(&[ride]);
+    let gap: Vec<_> = boxes.iter().filter(|b| b.0 > 48.018 + 1e-9).collect();
+    assert!(gap.iter().all(|b| (b.2 - 11_132.0).abs() < 1.0), "{gap:?}");
+    // Neighbouring centres on the gap no further apart than 1.5 band widths.
+    let lats: Vec<f64> = boxes
+        .iter()
+        .filter(|b| b.2 > 10_000.0)
+        .map(|b| b.0)
+        .collect();
+    assert!(
+        lats.windows(2)
+            .all(|w| (w[1] - w[0]) * 111_320.0 <= 1.5 * 11_132.0 + 1.0)
+    );
+    assert!(corridor_boxes(&[vec![(48.0, 2.0)]]).len() == 1);
+}

@@ -62,99 +62,152 @@ pub fn parse_point_wkt(wkt: &str) -> Option<(f64, f64)> {
     Some((lat, lon))
 }
 
-/// The corridor around a fix cloud, snapped: corridor-weighted first, then, if
-/// the key names a line, between the stations over that line's ways (Lean's
-/// `snapTrainSegmentOnLine` filters the same list). `None` leaves it raw.
+/// The widest band (m) a corridor box reaches either side of a stretch: a
+/// gap's band grows with its length up to this, which keeps a corridor read
+/// box under the mirror's cap ([`crate::osm_mirror::MAX_HALF_WIDTH_M`]).
+pub const RAIL_CORRIDOR_MAX_M: f64 = 18_000.0;
+
+/// How far either side of a stretch between two fixes the rails may run: a
+/// tenth of its length, between [`RAIL_CORRIDOR_MARGIN_M`] and
+/// [`RAIL_CORRIDOR_MAX_M`]. Fixes half a minute apart keep the narrow margin; a
+/// gap of an hour on a TGV (335 km) reads 18 km either side, where a line
+/// between two cities runs.
+#[must_use]
+pub fn band_for(stretch_m: f64) -> f64 {
+    (stretch_m / 10.0).clamp(RAIL_CORRIDOR_MARGIN_M, RAIL_CORRIDOR_MAX_M)
+}
+
+fn meters(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let k = ((a.0 + b.0) / 2.0).to_radians().cos();
+    ((b.0 - a.0) * 111_320.0).hypot((b.1 - a.1) * 111_320.0 * k)
+}
+
+/// The corridor of each ride, as boxes: `(lat, lon, half_width_m)` centres
+/// along every stretch between consecutive fixes, each band [`band_for`] its
+/// stretch, spaced so neighbouring boxes overlap. A ride is its fixes in time
+/// order.
+#[must_use]
+pub fn corridor_boxes(rides: &[Vec<(f64, f64)>]) -> Vec<(f64, f64, f64)> {
+    let mut out = Vec::new();
+    for ride in rides {
+        if let [only] = ride.as_slice() {
+            out.push((only.0, only.1, RAIL_CORRIDOR_MARGIN_M));
+        }
+        for w in ride.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let len = meters(a, b);
+            let h = band_for(len);
+            // Centres at most 1.5 h apart: boxes 2 h wide overlap.
+            let n = (len / (1.5 * h)).ceil().max(1.0) as usize;
+            for k in 0..=n {
+                let t = k as f64 / n as f64;
+                out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, h));
+            }
+        }
+    }
+    out
+}
+
+/// A box of half-width `h` metres round a point, as WKT.
+fn box_wkt(lat: f64, lon: f64, h: f64) -> String {
+    let d_lat = h / 111_320.0;
+    let d_lon = h / (111_320.0 * lat.to_radians().cos());
+    let (s, n, w, e) = (lat - d_lat, lat + d_lat, lon - d_lon, lon + d_lon);
+    format!("POLYGON(({w} {s},{e} {s},{e} {n},{w} {n},{w} {s}))")
+}
+
+/// The rail network along some rides of one route, snapped: corridor-weighted
+/// first, then, if the key names a line, between the stations over that line's
+/// ways (Lean's `snapTrainSegmentOnLine` filters the same list). The network is
+/// read along each ride's corridor ([`corridor_boxes`]), not one box round all
+/// of them: on a long ride that box held half a country and its row cap kept an
+/// arbitrary part of it. `None` leaves it raw.
 pub async fn geometry(
     pool: &MySqlPool,
     key: &str,
     start_ts: f64,
     end_ts: f64,
-    fixes: &[(f64, f64)],
+    rides: &[Vec<(f64, f64)>],
 ) -> Result<Option<Vec<Value>>> {
     use sqlx::Row as _;
 
+    let fixes: Vec<(f64, f64)> = rides.iter().flatten().copied().collect();
     if fixes.is_empty() {
         return Ok(None);
     }
-    // The bbox the corridor is scanned over, padded like `corridorBox`.
-    let (mut min_lat, mut max_lat) = (f64::INFINITY, f64::NEG_INFINITY);
-    let (mut min_lon, mut max_lon) = (f64::INFINITY, f64::NEG_INFINITY);
-    for (la, lo) in fixes {
-        min_lat = min_lat.min(*la);
-        max_lat = max_lat.max(*la);
-        min_lon = min_lon.min(*lo);
-        max_lon = max_lon.max(*lo);
-    }
-    // A metres margin in degrees, longitude corrected for latitude, as
-    // `corridorBox` does: a fixed degree pad narrows the corridor northward.
-    let d_lat = RAIL_CORRIDOR_MARGIN_M / 111_320.0;
-    let mid_lat = (min_lat + max_lat) / 2.0;
-    let d_lon =
-        RAIL_CORRIDOR_MARGIN_M / (111_320.0 * (mid_lat * std::f64::consts::PI / 180.0).cos());
-    let (min_lat, max_lat) = (min_lat - d_lat, max_lat + d_lat);
-    let (min_lon, max_lon) = (min_lon - d_lon, max_lon + d_lon);
-    let poly = format!(
-        "POLYGON(({min_lon} {min_lat},{max_lon} {min_lat},{max_lon} {max_lat},\
-         {min_lon} {max_lat},{min_lon} {min_lat}))"
-    );
-
-    // `feature_type = 'railway'`, the mirror's bucket. `subtype` carries the
-    // OSM value (rail, subway, station, …); filtering on subtype here would
-    // drop the ways `isRailSubtype` is meant to judge.
-    let line_rows = sqlx::query(
-        "SELECT name, subtype, ST_AsText(geom) AS wkt FROM osm_lines \
-         WHERE feature_type = 'railway' \
-           AND MBRIntersects(geom, ST_GeomFromText(?, 4326)) LIMIT ?",
-    )
-    .bind(&poly)
-    .bind(RAIL_CORRIDOR_LINE_LIMIT)
-    .fetch_all(pool)
-    .await
-    .context("querying the rail corridor")?;
-
-    let mut lines: Vec<Value> = Vec::with_capacity(line_rows.len());
-    for r in &line_rows {
-        let wkt: String = r.try_get("wkt")?;
-        let coords = line_bits(&wkt);
-        if coords.len() < 2 {
-            continue;
+    let mut lines: Vec<Value> = Vec::new();
+    let mut stations: Vec<Value> = Vec::new();
+    let mut seen_lines: HashSet<i64> = HashSet::new();
+    let mut seen_stations: HashSet<i64> = HashSet::new();
+    let mut truncated = 0usize;
+    for (lat, lon, h) in corridor_boxes(rides) {
+        let poly = box_wkt(lat, lon, h);
+        // `feature_type = 'railway'`, the mirror's bucket. `subtype` carries the
+        // OSM value (rail, subway, station, …); filtering on subtype here would
+        // drop the ways `isRailSubtype` is meant to judge.
+        let line_rows = sqlx::query(
+            "SELECT osm_id, name, subtype, ST_AsText(geom) AS wkt FROM osm_lines \
+             WHERE feature_type = 'railway' \
+               AND MBRIntersects(geom, ST_GeomFromText(?, 4326)) LIMIT ?",
+        )
+        .bind(&poly)
+        .bind(RAIL_CORRIDOR_LINE_LIMIT)
+        .fetch_all(pool)
+        .await
+        .context("querying the rail corridor")?;
+        if line_rows.len() as i64 >= RAIL_CORRIDOR_LINE_LIMIT {
+            truncated += 1;
         }
-        lines.push(serde_json::json!({
-            "name": r.try_get::<Option<String>, _>("name")?,
-            "subtype": r.try_get::<Option<String>, _>("subtype")?,
-            "coords": coords,
-        }));
+        for r in &line_rows {
+            if !seen_lines.insert(r.try_get("osm_id")?) {
+                continue;
+            }
+            let wkt: String = r.try_get("wkt")?;
+            let coords = line_bits(&wkt);
+            if coords.len() < 2 {
+                continue;
+            }
+            lines.push(serde_json::json!({
+                "name": r.try_get::<Option<String>, _>("name")?,
+                "subtype": r.try_get::<Option<String>, _>("subtype")?,
+                "coords": coords,
+            }));
+        }
+        drop(line_rows);
+
+        let station_rows = sqlx::query(
+            "SELECT osm_id, name, subtype, ST_AsText(geom) AS wkt FROM osm_points \
+             WHERE feature_type = 'railway' \
+               AND subtype IN ('station','halt','stop','subway_entrance','tram_stop') \
+               AND MBRIntersects(geom, ST_GeomFromText(?, 4326))",
+        )
+        .bind(&poly)
+        .fetch_all(pool)
+        .await
+        .context("querying rail stations")?;
+        for r in &station_rows {
+            if !seen_stations.insert(r.try_get("osm_id")?) {
+                continue;
+            }
+            let wkt: String = r.try_get("wkt")?;
+            let Some((lat, lon)) = parse_point_wkt(&wkt) else {
+                continue;
+            };
+            stations.push(serde_json::json!({
+                "name": r.try_get::<Option<String>, _>("name")?,
+                "subtype": r.try_get::<Option<String>, _>("subtype")?,
+                "latBits": crate::fold_payload::bits(lat),
+                "lonBits": crate::fold_payload::bits(lon),
+            }));
+        }
     }
-    drop(line_rows);
-
-    let station_rows = sqlx::query(
-        "SELECT name, subtype, ST_AsText(geom) AS wkt FROM osm_points \
-         WHERE feature_type = 'railway' \
-           AND subtype IN ('station','halt','stop','subway_entrance','tram_stop') \
-           AND MBRIntersects(geom, ST_GeomFromText(?, 4326))",
-    )
-    .bind(&poly)
-    .fetch_all(pool)
-    .await
-    .context("querying rail stations")?;
-
-    let mut stations: Vec<Value> = Vec::with_capacity(station_rows.len());
-    for r in &station_rows {
-        let wkt: String = r.try_get("wkt")?;
-        let Some((lat, lon)) = parse_point_wkt(&wkt) else {
-            continue;
-        };
-        stations.push(serde_json::json!({
-            "name": r.try_get::<Option<String>, _>("name")?,
-            "subtype": r.try_get::<Option<String>, _>("subtype")?,
-            "latBits": crate::fold_payload::bits(lat),
-            "lonBits": crate::fold_payload::bits(lon),
-        }));
+    if truncated > 0 {
+        // Loud: a box past the cap holds an arbitrary part of its rails.
+        tracing::warn!(key, truncated, "rail corridor boxes hit the row cap");
     }
 
     // The snap is seconds of Lean on a blocking pipe: off the async threads.
-    let (key, fixes) = (key.to_string(), fixes.to_vec());
+    let key = key.to_string();
     tokio::task::spawn_blocking(move || {
         for on_line in [false, true] {
             if let Some(path) =
@@ -284,7 +337,16 @@ async fn fill_one(pool: &MySqlPool, c: &FillCandidate) -> Result<Option<usize>> 
             ))
         })
         .collect();
-    let Some(geom) = geometry(pool, &c.key, c.start_ts as f64, c.end_ts as f64, &fixes).await?
+    // The day's legs on this key, pooled in order: one ride's corridor, whose
+    // stretch from one leg's end to the next's start runs along the route.
+    let Some(geom) = geometry(
+        pool,
+        &c.key,
+        c.start_ts as f64,
+        c.end_ts as f64,
+        std::slice::from_ref(&fixes),
+    )
+    .await?
     else {
         return Ok(None);
     };

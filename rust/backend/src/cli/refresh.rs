@@ -655,7 +655,8 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
     /// representative window. The stored geometry carries no timestamps, so any
     /// instance's window will do for the interpolation.
     struct RouteAcc {
-        fixes: Vec<(f64, f64)>,
+        /// Each ride on the key, its fixes in time order.
+        rides: Vec<Vec<(f64, f64)>>,
         start_ts: f64,
         end_ts: f64,
     }
@@ -730,9 +731,9 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
                 }
                 by_route
                     .entry(way_name.to_string())
-                    .and_modify(|a| a.fixes.extend_from_slice(&in_win))
+                    .and_modify(|a| a.rides.push(in_win.clone()))
                     .or_insert(RouteAcc {
-                        fixes: in_win,
+                        rides: vec![in_win],
                         start_ts: s,
                         end_ts: e,
                     });
@@ -764,23 +765,28 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
     }
 
     let mut routes: Vec<(String, serde_json::Value)> = Vec::new();
+    // The rail areas along the corridors of rides left unresolved, queued for
+    // `extract-osm`: the mirror holds rails near fixes, and a ride through a
+    // tunnel or an hour without a fix has none in its gap.
+    let mut corridor_notes: Vec<(String, String, bool)> = Vec::new();
     for (key, acc) in &by_route {
+        let fixes: Vec<(f64, f64)> = acc.rides.iter().flatten().copied().collect();
         // Named, so a ride left unresolved can be found: station names, no
         // coordinates.
         eprintln!("route {key}:");
         let snapped =
-            match backend::rail_route::geometry(&pool, key, acc.start_ts, acc.end_ts, &acc.fixes)
+            match backend::rail_route::geometry(&pool, key, acc.start_ts, acc.end_ts, &acc.rides)
                 .await?
             {
                 Some(g) => Some(g),
-                None => relation_route_geometry(key, acc.start_ts, acc.end_ts, &acc.fixes).await?,
+                None => relation_route_geometry(key, acc.start_ts, acc.end_ts, &fixes).await?,
             };
         match snapped {
             Some(geom) if geom.len() >= 2 => {
                 eprintln!(
                     "  resolved route → {} pts ({} historic fixes)",
                     geom.len(),
-                    acc.fixes.len()
+                    fixes.len()
                 );
                 routes.push((key.clone(), serde_json::Value::Array(geom)));
             }
@@ -795,9 +801,20 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
                 .fetch_optional(&pool)
                 .await
                 .with_context(|| format!("reading rail_route_cache for {key}"))?;
+                let kind = backend::osm_mirror::queue_kind("railway");
+                for (lat, lon, h) in backend::rail_route::corridor_boxes(&acc.rides) {
+                    // The radius whose box is `h` either side
+                    // (`osm_mirror::half_width_for`).
+                    let radius = h / 1.1;
+                    corridor_notes.push((
+                        kind.clone(),
+                        backend::osm_mirror::queue_key(lat, lon, radius),
+                        false,
+                    ));
+                }
                 eprintln!(
                     "  route left un-snapped ({} historic fixes — thin or disconnected); {}",
-                    acc.fixes.len(),
+                    fixes.len(),
                     kept.map_or_else(
                         || "no earlier track, drawn as its fixes".to_string(),
                         |d| format!("the track of {d} stands")
@@ -807,6 +824,13 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
         }
     }
 
+    if !corridor_notes.is_empty() {
+        backend::fetch_queue::record_all(&pool, &corridor_notes).await;
+        eprintln!(
+            "queued {} rail area(s) along the unresolved rides' corridors",
+            corridor_notes.len()
+        );
+    }
     eprintln!(
         "Computed {} route geometries; upserting into rail_route_cache",
         routes.len()
