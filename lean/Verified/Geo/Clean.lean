@@ -11,7 +11,8 @@ The small display passes, metric-parametric like `Simplify.lean`:
   trim rebuild's `≤`).
 - `removeSpurs`: drop dead-end out-and-backs: from an anchor, a return within
   `retM` within `maxSpan` steps of the already-spliced array, farthest return
-  winning, the near-duplicate return vertex dropped too.
+  winning, the near-duplicate return vertex dropped too. A return `held` from
+  its anchor (a fix lies in the excursion's time) is no spur.
 - `despike`: drop a vertex whose apex juts off the chord of its original
   neighbours further than any raw fix in its time window, while nearly doubling
   back. Each verdict depends only on original neighbours: an indexed filter.
@@ -110,17 +111,19 @@ theorem dedupe_sublist (near : π → π → Bool) (pts : Nat → π) (n : Nat) 
     exact List.Sublist.refl _
 
 /-- Downward spur scan: the largest `k ∈ [1, k₀]` with
-`pd x rest[k] ≤ retM` (`k₀` is already clamped to the array by the caller). -/
-def spurScan (pd : π → π → Nat) (retM : Nat) (x : π) (rest : List π) :
-    Nat → Option Nat
+`pd x rest[k] ≤ retM` and the excursion not `held` (`k₀` is already clamped to
+the array by the caller). -/
+def spurScan (pd : π → π → Nat) (retM : Nat) (held : π → π → Bool) (x : π)
+    (rest : List π) : Nat → Option Nat
   | 0 => none
   | k + 1 =>
-    if pd x (rest.getD (k + 1) x) ≤ retM then some (k + 1)
-    else spurScan pd retM x rest k
+    if pd x (rest.getD (k + 1) x) ≤ retM && !held x (rest.getD (k + 1) x) then some (k + 1)
+    else spurScan pd retM held x rest k
 
 /-- A found return index is a real interior index. -/
-theorem spurScan_le (pd : π → π → Nat) (retM : Nat) (x : π) (rest : List π) :
-    ∀ (k : Nat) {j : Nat}, spurScan pd retM x rest k = some j →
+theorem spurScan_le (pd : π → π → Nat) (retM : Nat) (held : π → π → Bool) (x : π)
+    (rest : List π) :
+    ∀ (k : Nat) {j : Nat}, spurScan pd retM held x rest k = some j →
       1 ≤ j ∧ j ≤ k
   | 0, j, h => nomatch h
   | k + 1, j, h => by
@@ -128,28 +131,29 @@ theorem spurScan_le (pd : π → π → Nat) (retM : Nat) (x : π) (rest : List 
     split at h
     next => exact (Option.some.inj h) ▸ ⟨by omega, Nat.le_refl _⟩
     next =>
-      have := spurScan_le pd retM x rest k h
+      have := spurScan_le pd retM held x rest k h
       omega
 
 /-- The `removeSpurs` splice loop, as recursion over the current (post-splice)
 list. An anchor with fewer than two successors ends the pass
 (`i < out.length - 2`). -/
-def spurGo (pd : π → π → Nat) (retM maxSpan : Nat) : List π → List π
+def spurGo (pd : π → π → Nat) (retM maxSpan : Nat) (held : π → π → Bool) :
+    List π → List π
   | [] => []
   | x :: rest =>
     if rest.length < 2 then x :: rest
     else
-      match spurScan pd retM x rest (min (maxSpan - 1) (rest.length - 1)) with
-      | some k => x :: spurGo pd retM maxSpan (rest.drop (k + 1))
-      | none => x :: spurGo pd retM maxSpan rest
+      match spurScan pd retM held x rest (min (maxSpan - 1) (rest.length - 1)) with
+      | some k => x :: spurGo pd retM maxSpan held (rest.drop (k + 1))
+      | none => x :: spurGo pd retM maxSpan held rest
 termination_by l => l.length
 decreasing_by
   · simp only [List.length_drop, List.length_cons]; omega
   · simp only [List.length_cons]; omega
 
 /-- Spur removal only drops. -/
-theorem spurGo_sublist (pd : π → π → Nat) (retM maxSpan : Nat) :
-    ∀ l : List π, (spurGo pd retM maxSpan l).Sublist l
+theorem spurGo_sublist (pd : π → π → Nat) (retM maxSpan : Nat) (held : π → π → Bool) :
+    ∀ l : List π, (spurGo pd retM maxSpan held l).Sublist l
   | [] => by
     unfold spurGo
     exact List.Sublist.refl _
@@ -161,9 +165,9 @@ theorem spurGo_sublist (pd : π → π → Nat) (retM maxSpan : Nat) :
       split
       next k _ =>
         exact List.Sublist.cons_cons _
-          (List.Sublist.trans (spurGo_sublist pd retM maxSpan (rest.drop (k + 1)))
+          (List.Sublist.trans (spurGo_sublist pd retM maxSpan held (rest.drop (k + 1)))
             (List.drop_sublist _ _))
-      next => exact List.Sublist.cons_cons _ (spurGo_sublist pd retM maxSpan rest)
+      next => exact List.Sublist.cons_cons _ (spurGo_sublist pd retM maxSpan held rest)
   termination_by l => l.length
   decreasing_by
     · simp only [List.length_drop, List.length_cons]; omega
@@ -249,9 +253,11 @@ private def spurPts : List (Int × Int) :=
 
 -- The out-and-back to (4,9) returns to (4,1) within 1 of anchor (4,0):
 -- excursion and return vertex both dropped.
-#guard spurGo toyPd 1 5 spurPts == [(0, 0), (2, 0), (4, 0), (6, 0), (8, 0)]
+#guard spurGo toyPd 1 5 (fun _ _ => false) spurPts == [(0, 0), (2, 0), (4, 0), (6, 0), (8, 0)]
+-- A held excursion stays: nothing is dropped.
+#guard spurGo toyPd 1 5 (fun _ _ => true) spurPts == spurPts
 -- With a span too short to see the return, nothing is dropped.
-#guard spurGo toyPd 1 1 spurPts == spurPts
+#guard spurGo toyPd 1 1 (fun _ _ => false) spurPts == spurPts
 
 private def dedupePts (i : Nat) : Int × Int :=
   match i with

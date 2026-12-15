@@ -593,9 +593,10 @@ def qHoldSpeed (cap : Nat) (fixes : Nat → QPt) (n : Nat) : List QPt :=
 def qDedupe (pts : Nat → QPt) (n : Nat) : List QPt :=
   dedupe (fun a b => qDist a b < 500000) pts n
 
-/-- `removeSpurs` over the pinned metric (thresholds in µm / steps). -/
-def qRemoveSpurs (retUm maxSpan : Nat) (l : List QPt) : List QPt :=
-  spurGo qDist retUm maxSpan l
+/-- `removeSpurs` over the pinned metric (thresholds in µm / steps). `held`
+keeps an excursion its caller vouches for. -/
+def qRemoveSpurs (retUm maxSpan : Nat) (held : QPt → QPt → Bool) (l : List QPt) : List QPt :=
+  spurGo qDist retUm maxSpan held l
 
 /-- `despikeUnsupportedApexes` over the pinned metric (µm thresholds;
 the 140° turn is baked into `qTurnOk`). -/
@@ -667,9 +668,9 @@ theorem qDedupe_sublist (pts : Nat → QPt) (n : Nat) :
     (qDedupe pts n).Sublist ((List.range n).map pts) :=
   dedupe_sublist _ pts n
 
-theorem qRemoveSpurs_sublist (retUm maxSpan : Nat) (l : List QPt) :
-    (qRemoveSpurs retUm maxSpan l).Sublist l :=
-  spurGo_sublist qDist retUm maxSpan l
+theorem qRemoveSpurs_sublist (retUm maxSpan : Nat) (held : QPt → QPt → Bool) (l : List QPt) :
+    (qRemoveSpurs retUm maxSpan held l).Sublist l :=
+  spurGo_sublist qDist retUm maxSpan held l
 
 theorem qDespike_sublist (minApexUm excessUm : Nat) (raw : List QPt)
     (path : Nat → QPt) (n : Nat) :

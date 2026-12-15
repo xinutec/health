@@ -1505,6 +1505,12 @@ structure QMatchProfile where
   routed detour — out to the next junction and back, 1,963 m between two
   fixes 17 s apart — which no fix reported. -/
   boundBySpeed : Bool := false
+  /-- The spur clean-up keeps an excursion a fix lies in: a vehicle's turnaround
+  is travel the fixes recorded (12-04, a U-turn at a junction, cut, left a line
+  87 m off). Not for a walk, whose fixes wander as far as the walker moves: there
+  the excursion is the noise the clean-up exists for (the corpus: 27 walks worse,
+  15 better). -/
+  keepHeldSpurs : Bool := false
 
 def WALK_QPROFILE : QMatchProfile :=
   { minFixes := 3, radiusUm := 20000000, maxCandidatesPerFix := 6
@@ -1533,7 +1539,7 @@ def ROAD_QPROFILE : QMatchProfile :=
     corridorNearUm := 25000000, corridorFarUm := 80000000, corridorMaxPenalty := 40
     wayContinuityNats := 5, spurReturnUm := 25000000, spurMaxSpanVerts := 4
     simplifyTolUm := 5000000, buildingCrossFactor := 1, buildingSupportUm := 0
-    bridgeDeadSteps := true, boundBySpeed := true }
+    bridgeDeadSteps := true, boundBySpeed := true, keepHeldSpurs := true }
 
 /-- The corridor grid's entry budget: thirty-five times the corpus's largest
 (2,845, a 195-fix drive), and near 10 MB of grid. A mislabelled train stretch
@@ -1815,7 +1821,12 @@ def qMatchTrajectory (fixes : Array QPt) (ways : Array QWay)
 
   let simplified := ((qSimplify (fun i => out.getD i default) out.size P.simplifyTolUm).map
     (fun i => out.getD i default))
-  let cleaned := qRemoveSpurs P.spurReturnUm P.spurMaxSpanVerts simplified
+  -- An excursion a fix lies in is travel the fix recorded (a turnaround at a
+  -- junction), not a routing artefact: kept. Vertices carry the time
+  -- interpolated between the fixes they join.
+  let fixTs : Array Int := obs.map (·.fix.ts)
+  let held := fun (a b : QPt) => P.keepHeldSpurs && fixTs.any fun t => a.ts < t && t < b.ts
+  let cleaned := qRemoveSpurs P.spurReturnUm P.spurMaxSpanVerts held simplified
   if cleaned.length < 2 then return none
   let cleanedArr := cleaned.toArray
   let rawLen := qPathLength fixes
