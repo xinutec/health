@@ -1935,6 +1935,35 @@ pub fn rail_snap(
     Ok(if geom.is_empty() { None } else { Some(geom) })
 }
 
+/// One train ride matched on the rail network (`Verified.Geo.RailMatch`):
+/// `fixes` are `(lat, lon, ts)` in time order. `None` when it is not matched
+/// whole (too few fixes, no rails near them, a hole in the network).
+pub fn rail_match(
+    lines: &[serde_json::Value],
+    fixes: &[(f64, f64, f64)],
+) -> Result<Option<Vec<serde_json::Value>>> {
+    let req = serde_json::json!({
+        "mode": "railmatch",
+        "ways": lines,
+        "fixes": fixes.iter().map(|(la, lo, ts)| serde_json::json!([
+            crate::fold_payload::bits(*la),
+            crate::fold_payload::bits(*lo),
+            crate::fold_payload::bits(*ts)
+        ])).collect::<Vec<_>>(),
+    });
+    let out = serve(&serde_json::to_string(&req)?)?;
+    let v: serde_json::Value =
+        serde_json::from_str(&out).context("railmatch answer is not JSON")?;
+    if let Some(e) = v.get("error") {
+        anyhow::bail!("railmatch: {e}");
+    }
+    let Some(path) = v.get("path").filter(|p| !p.is_null()) else {
+        return Ok(None);
+    };
+    let geom = path_lat_lon(path, "railmatch")?;
+    Ok(if geom.is_empty() { None } else { Some(geom) })
+}
+
 /// One day's HSMM decode, as segments: the `assemblesegments` mode. The model
 /// is built in Lean from raw `edges`/`nodes`/`obs`/`places`, and the state
 /// table never crosses: grouping into segments happens there.

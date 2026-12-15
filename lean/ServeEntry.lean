@@ -3175,6 +3175,24 @@ private def railSnapResult (j : Json) : Json :=
   | .error e => Json.mkObj [("error", Json.str e)]
   | .ok out => out
 
+/-- `railmatch`: one ride matched on the rail network (`RailMatch.matchRide`).
+
+  { "ways": [ <railsnap way> ], "fixes": [[latBits, lonBits, tsBits], …] }
+→ { "path": [[latBits, lonBits, tsBits], …] | null } -/
+private def railMatchResult (j : Json) : Json :=
+  let parsed : Except String Json := do
+    let ways ← (← optArr j "ways").mapM parseRailWay
+    let fixes ← (← optArr j "fixes").mapM fun f => do
+      let a ← f.getArr?
+      return (← jBits (← nth a 0), ← jBits (← nth a 1), ← jBits (← nth a 2))
+    return match Verified.Geo.RailMatch.matchRide fixes ways with
+      | none => Json.mkObj [("path", Json.null)]
+      | some path => Json.mkObj [("path", Json.arr (path.map fun (la, lo, ts) =>
+          Json.arr #[fBits la, fBits lo, fBits ts]))]
+  match parsed with
+  | .error e => Json.mkObj [("error", Json.str e)]
+  | .ok out => out
+
 /-- `relationroute`: a route relation's own track between two points
 (`RailSnap.snapOnRelation`).
 
@@ -3467,6 +3485,7 @@ def dispatch (j : Json) : Json :=
   | .ok "osmcoverage" => osmCoverageResult j
   | .ok "venuetags" => venueTagsResult j
   | .ok "railsnap" => railSnapResult j
+  | .ok "railmatch" => railMatchResult j
   | .ok "relationroute" => relationRouteResult j
   | .ok "railfill" => railFillResult j
   | .ok "clipfuture" => clipFutureResult j

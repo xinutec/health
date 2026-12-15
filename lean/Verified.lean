@@ -97,6 +97,7 @@ import Verified.Geo.WalkBacked
 import Verified.Geo.WalkSmooth
 import Verified.Geo.CorridorStall
 import Verified.Geo.DisplayGate
+import Verified.Geo.RailMatch
 import Verified.Geo.RailSnap
 import Verified.JsNum
 import Verified.FloatConst

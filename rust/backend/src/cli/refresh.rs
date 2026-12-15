@@ -655,8 +655,8 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
     /// representative window. The stored geometry carries no timestamps, so any
     /// instance's window will do for the interpolation.
     struct RouteAcc {
-        /// Each ride on the key, its fixes in time order.
-        rides: Vec<Vec<(f64, f64)>>,
+        /// Each ride on the key, its fixes `(lat, lon, ts)` in time order.
+        rides: Vec<Vec<(f64, f64, f64)>>,
         start_ts: f64,
         end_ts: f64,
     }
@@ -717,14 +717,13 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
                 ) else {
                     continue;
                 };
-                let in_win: Vec<(f64, f64)> = points
+                let in_win: Vec<(f64, f64, f64)> = points
                     .iter()
-                    .filter(|p| {
-                        p.get("ts")
-                            .and_then(serde_json::Value::as_f64)
-                            .is_some_and(|t| t >= s && t <= e)
+                    .filter_map(|p| {
+                        let t = p.get("ts")?.as_f64()?;
+                        (t >= s && t <= e)
+                            .then(|| Some((p.get("lat")?.as_f64()?, p.get("lon")?.as_f64()?, t)))?
                     })
-                    .filter_map(|p| Some((p.get("lat")?.as_f64()?, p.get("lon")?.as_f64()?)))
                     .collect();
                 if in_win.is_empty() {
                     continue;
@@ -769,18 +768,43 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
     // `extract-osm`: the mirror holds rails near fixes, and a ride through a
     // tunnel or an hour without a fix has none in its gap.
     let mut corridor_notes: Vec<(String, String, bool)> = Vec::new();
+    type Shadow = (
+        String,
+        std::sync::Arc<backend::rail_route::Network>,
+        Option<Vec<serde_json::Value>>,
+        Option<Vec<(f64, f64, f64)>>,
+    );
+    let mut shadows: Vec<Shadow> = Vec::new();
     for (key, acc) in &by_route {
-        let fixes: Vec<(f64, f64)> = acc.rides.iter().flatten().copied().collect();
+        let rides: Vec<Vec<(f64, f64)>> = acc
+            .rides
+            .iter()
+            .map(|r| r.iter().map(|(la, lo, _)| (*la, *lo)).collect())
+            .collect();
+        let fixes: Vec<(f64, f64)> = rides.iter().flatten().copied().collect();
         // Named, so a ride left unresolved can be found: station names, no
         // coordinates.
         eprintln!("route {key}:");
-        let snapped =
-            match backend::rail_route::geometry(&pool, key, acc.start_ts, acc.end_ts, &acc.rides)
-                .await?
-            {
-                Some(g) => Some(g),
-                None => relation_route_geometry(key, acc.start_ts, acc.end_ts, &fixes).await?,
-            };
+        let net = std::sync::Arc::new(backend::rail_route::network(&pool, key, &rides).await?);
+        let snapped = match backend::rail_route::snap(
+            key,
+            acc.start_ts,
+            acc.end_ts,
+            net.clone(),
+            fixes.clone(),
+        )
+        .await?
+        {
+            Some(g) => Some(g),
+            None => relation_route_geometry(key, acc.start_ts, acc.end_ts, &fixes).await?,
+        };
+        // In shadow, after the write: see below.
+        shadows.push((
+            key.clone(),
+            net.clone(),
+            snapped.clone(),
+            acc.rides.iter().max_by_key(|r| r.len()).cloned(),
+        ));
         match snapped {
             Some(geom) if geom.len() >= 2 => {
                 eprintln!(
@@ -802,7 +826,7 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
                 .await
                 .with_context(|| format!("reading rail_route_cache for {key}"))?;
                 let kind = backend::osm_mirror::queue_kind("railway");
-                for (lat, lon, h) in backend::rail_route::corridor_boxes(&acc.rides) {
+                for (lat, lon, h) in backend::rail_route::corridor_boxes(&rides) {
                     // The radius whose box is `h` either side
                     // (`osm_mirror::half_width_for`).
                     let radius = h / 1.1;
@@ -855,6 +879,35 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
         tx.commit().await.context("committing rail_route_cache")?;
     }
     eprintln!("rail_route_cache upserted: {} routes", routes.len());
+
+    // In shadow: each route's ride with the most fixes matched by likelihood
+    // (`RailMatch`), logged beside the snap and not stored, until the log shows
+    // which explains the rides better. After the write, so a slow match costs
+    // nothing already decided.
+    for (key, net, snapped, ride) in shadows {
+        let Some(ride) = ride else { continue };
+        let ride_pts: Vec<(f64, f64)> = ride.iter().map(|(la, lo, _)| (*la, *lo)).collect();
+        let fmt = |d: Option<f64>| d.map_or_else(|| "-".to_string(), |d| format!("{d:.0} m"));
+        let started = std::time::Instant::now();
+        match backend::rail_route::match_ride(net, ride.clone()).await {
+            Ok(Some(m)) => eprintln!(
+                "shadow {key}: match {} pts in {:.1} s; its ride's fixes ({}) lie a median {} from the match, {} from the snap",
+                m.len(),
+                started.elapsed().as_secs_f64(),
+                ride.len(),
+                fmt(backend::rail_route::median_distance_m(&m, &ride_pts)),
+                fmt(snapped
+                    .as_ref()
+                    .and_then(|g| backend::rail_route::median_distance_m(g, &ride_pts))),
+            ),
+            Ok(None) => eprintln!(
+                "shadow {key}: no match ({} fixes, {:.1} s)",
+                ride.len(),
+                started.elapsed().as_secs_f64()
+            ),
+            Err(e) => eprintln!("shadow {key}: match failed: {e:#}"),
+        }
+    }
     pool.close().await;
     Ok(())
 }

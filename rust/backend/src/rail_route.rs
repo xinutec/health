@@ -129,12 +129,24 @@ pub async fn geometry(
     end_ts: f64,
     rides: &[Vec<(f64, f64)>],
 ) -> Result<Option<Vec<Value>>> {
-    use sqlx::Row as _;
-
     let fixes: Vec<(f64, f64)> = rides.iter().flatten().copied().collect();
     if fixes.is_empty() {
         return Ok(None);
     }
+    let net = std::sync::Arc::new(network(pool, key, rides).await?);
+    snap(key, start_ts, end_ts, net, fixes).await
+}
+
+/// The rail network along some rides' corridors ([`corridor_boxes`]): the
+/// mirror's railway ways and stations, as the rail modes read them.
+pub struct Network {
+    pub lines: Vec<Value>,
+    pub stations: Vec<Value>,
+}
+
+/// Read the [`Network`] along `rides`' corridors.
+pub async fn network(pool: &MySqlPool, key: &str, rides: &[Vec<(f64, f64)>]) -> Result<Network> {
+    use sqlx::Row as _;
     let mut lines: Vec<Value> = Vec::new();
     let mut stations: Vec<Value> = Vec::new();
     let mut seen_lines: HashSet<i64> = HashSet::new();
@@ -206,13 +218,32 @@ pub async fn geometry(
         tracing::warn!(key, truncated, "rail corridor boxes hit the row cap");
     }
 
+    Ok(Network { lines, stations })
+}
+
+/// The route between the key's two stations over `net`, weighted to follow the
+/// pooled `fixes` (`RailSnap`), then over the named line alone. `None` leaves
+/// it raw.
+pub async fn snap(
+    key: &str,
+    start_ts: f64,
+    end_ts: f64,
+    net: std::sync::Arc<Network>,
+    fixes: Vec<(f64, f64)>,
+) -> Result<Option<Vec<Value>>> {
     // The snap is seconds of Lean on a blocking pipe: off the async threads.
     let key = key.to_string();
     tokio::task::spawn_blocking(move || {
         for on_line in [false, true] {
-            if let Some(path) =
-                crate::lean::rail_snap(&key, start_ts, end_ts, &lines, &stations, &fixes, on_line)?
-            {
+            if let Some(path) = crate::lean::rail_snap(
+                &key,
+                start_ts,
+                end_ts,
+                &net.lines,
+                &net.stations,
+                &fixes,
+                on_line,
+            )? {
                 return Ok(Some(path));
             }
         }
@@ -220,6 +251,55 @@ pub async fn geometry(
     })
     .await
     .context("the rail snap task")?
+}
+
+/// One ride, its fixes `(lat, lon, ts)` in time order, matched on `net`
+/// (`RailMatch`). `None` when not matched whole.
+pub async fn match_ride(
+    net: std::sync::Arc<Network>,
+    ride: Vec<(f64, f64, f64)>,
+) -> Result<Option<Vec<Value>>> {
+    tokio::task::spawn_blocking(move || crate::lean::rail_match(&net.lines, &ride))
+        .await
+        .context("the rail match task")?
+}
+
+/// The median over `fixes` of each one's distance (m) to the polyline `path`
+/// (`{lat, lon}` points, as the cache stores them): how well a line explains
+/// a ride. Read only to compare two lines in the rail job's log.
+#[must_use]
+pub fn median_distance_m(path: &[Value], fixes: &[(f64, f64)]) -> Option<f64> {
+    let pts: Vec<(f64, f64)> = path
+        .iter()
+        .filter_map(|p| Some((p.get("lat")?.as_f64()?, p.get("lon")?.as_f64()?)))
+        .collect();
+    if pts.len() < 2 || fixes.is_empty() {
+        return None;
+    }
+    let seg = |p: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        let k = p.0.to_radians().cos();
+        let xy = |q: (f64, f64)| ((q.1 - p.1) * 111_320.0 * k, (q.0 - p.0) * 111_320.0);
+        let (ax, ay) = xy(a);
+        let (bx, by) = xy(b);
+        let (dx, dy) = (bx - ax, by - ay);
+        let l = dx * dx + dy * dy;
+        let t = if l == 0.0 {
+            0.0
+        } else {
+            (-(ax * dx + ay * dy) / l).clamp(0.0, 1.0)
+        };
+        (ax + t * dx).hypot(ay + t * dy)
+    };
+    let mut ds: Vec<f64> = fixes
+        .iter()
+        .map(|f| {
+            pts.windows(2)
+                .map(|w| seg(*f, w[0], w[1]))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    ds.sort_by(f64::total_cmp);
+    Some(ds[ds.len() / 2])
 }
 
 /// Which offered labels the fill takes: not one already queued or being

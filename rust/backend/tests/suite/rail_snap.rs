@@ -1,4 +1,5 @@
-//! `lean::rail_snap`, the `railsnap` mode, as `rail_route.rs`'s fill calls it.
+//! `lean::rail_snap` and `lean::rail_match`, the `railsnap` and `railmatch`
+//! modes, as `rail_route.rs` calls them.
 //!
 //! The corridor is synthetic: no tracked test carries real places, and a
 //! straight corridor makes the refusals unambiguous. One `#[test]`, since
@@ -136,4 +137,26 @@ fn rail_snap_routes_a_leg_and_refuses_the_two_ways_it_should() {
     )
     .expect("board == alight is a refusal, never an error");
     assert!(same.is_none(), "board and alight are the same station");
+
+    // ── 5. `railmatch`: one ride, in time order, matched onto the line ───────
+    let ride: Vec<(f64, f64, f64)> = (0..6)
+        .map(|i| (f64::from(i) * 0.002, 0.00015, 1_000.0 + 30.0 * f64::from(i)))
+        .collect();
+    let matched = backend::lean::rail_match(&lines, &ride)
+        .expect("a well-formed ride is an answer")
+        .expect("a ride along the line is matched");
+    assert!(matched.len() >= 2);
+    assert!(
+        matched
+            .iter()
+            .all(|p| p["lon"].as_f64().is_some_and(|lo| lo.abs() < 1e-6)),
+        "every matched vertex lies on the line: {matched:?}"
+    );
+    // A tram line is not a train's track.
+    let tram = vec![json!({ "name": "Test Line", "subtype": "tram", "coords": corridor() })];
+    assert!(
+        backend::lean::rail_match(&tram, &ride)
+            .expect("an answer")
+            .is_none()
+    );
 }
