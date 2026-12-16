@@ -60,12 +60,34 @@ pub async fn fold_day(
     tz: Option<&str>,
     walk_match: bool,
 ) -> Result<Value> {
-    let _slot = fold_slot().await;
-    let out = compute_with(st, user_id, date, tz, walk_match).await;
-    // The fold's working set — inputs, OSM answers, the Lean payload — is
-    // dropped by now; only the day's answer is still held. See `trim_heap`.
-    crate::fold::trim_heap();
-    out
+    let (st, user_id, date) = (st.clone(), user_id.to_owned(), date.to_owned());
+    let tz = tz.map(str::to_owned);
+    in_fold_slot(async move {
+        let out = compute_with(&st, &user_id, &date, tz.as_deref(), walk_match).await;
+        // The fold's working set — inputs, OSM answers, the Lean payload — is
+        // dropped by now; only the day's answer is still held. See `trim_heap`.
+        crate::fold::trim_heap();
+        out
+    })
+    .await
+}
+
+/// Run `work` holding the fold slot, as a task of its own. The fold's Lean call
+/// runs on a blocking thread that a dropped request cannot stop, so the slot
+/// must stay held until the work ends, not until its caller gives up (a request
+/// past `routes::REQUEST_LIMIT` is dropped): a slot freed early lets a second
+/// fold in beside the first, and two exceed the pod.
+pub async fn in_fold_slot<T, F>(work: F) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    tokio::spawn(async move {
+        let _slot = fold_slot().await;
+        work.await
+    })
+    .await
+    .context("the fold task")?
 }
 
 /// `YYYY-MM-DD`, and nothing else.

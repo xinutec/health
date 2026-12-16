@@ -30,3 +30,26 @@ async fn a_second_fold_waits_for_the_first() {
         .expect("the queued fold ran once the slot freed")
         .expect("the queued fold did not panic");
 }
+
+/// A request dropped mid-fold leaves the slot held until the fold's work ends:
+/// that work runs on a thread the drop cannot stop, and a slot freed early
+/// lets a second fold in beside it.
+#[tokio::test]
+async fn a_dropped_request_leaves_the_slot_held_until_the_work_ends() {
+    use backend::routes::velocity::in_fold_slot;
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    let request = tokio::spawn(in_fold_slot(async move {
+        // A dropped sender ends the work too; either way it is over.
+        let _ = finished.await;
+        Ok::<_, anyhow::Error>(())
+    }));
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    request.abort();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!fold_slot_free(), "the work still holds the slot");
+    finish.send(()).unwrap();
+    let again = tokio::time::timeout(std::time::Duration::from_secs(5), fold_slot())
+        .await
+        .expect("the slot returns once the work ends");
+    drop(again);
+}

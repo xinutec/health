@@ -6,6 +6,7 @@
 //! `shareableDateRange` does.
 
 use axum::extract::State;
+use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -142,11 +143,47 @@ pub fn router(state: AppState) -> Router {
         // Runs over everything, including the API — see the note on why it
         // only ever touches text/html.
         .layer(axum::middleware::from_fn(site::html_must_revalidate))
-        // Outermost (layers apply bottom-up), so it compresses every body.
         // Intraday heart rate is megabytes of repeated `user_id` and `tz`.
         // Content-negotiated, so a client without `Accept-Encoding` gets the
         // identity body.
         .layer(tower_http::compression::CompressionLayer::new())
+        // Outermost (layers apply bottom-up): no request, signed in or not,
+        // outlives the limit.
+        .layer(axum::middleware::from_fn(|req, next| {
+            bounded(REQUEST_LIMIT, req, next)
+        }))
+}
+
+/// The longest any request may run. Past it the request is dropped, and with it
+/// every database connection it holds: requests suspended for good once held
+/// all eight, and every later request, the phone's location posts included,
+/// waited for a connection until it failed. Above a Lean call's own limit
+/// (`LEAN_CALL_TIMEOUT_S`, 600 s), so a request waiting on one gets its answer
+/// or its error first.
+pub const REQUEST_LIMIT: std::time::Duration = std::time::Duration::from_secs(660);
+
+/// Drop a request that outlives `limit`, naming it: a request held that long is
+/// waiting on something that will not come, and what it holds is wanted.
+pub async fn bounded(
+    limit: std::time::Duration,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_owned();
+    match tokio::time::timeout(limit, next.run(req)).await {
+        Ok(res) => res,
+        Err(_) => {
+            // Debug-quoted: the path is request text.
+            tracing::error!(
+                %method,
+                ?path,
+                limit_s = limit.as_secs(),
+                "request dropped at the limit"
+            );
+            axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
 }
 
 /// One log line per `/api` request: what was asked, its status and how long
