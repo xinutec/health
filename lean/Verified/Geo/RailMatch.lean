@@ -20,7 +20,8 @@ whole or not at all, and a chord in it would read as track.
 
 namespace Verified.Geo.RailMatch
 
-open Verified.Geo (QPt QWay QMatchProfile ROAD_QPROFILE qMatchTrajectory)
+open Verified.Geo (QPt QWay QMatchProfile ROAD_QPROFILE qMatchTrajectory corridorEntries
+  CORRIDOR_MAX_ENTRIES mkQCorridor buildQGraphFast mkQSegIndex qCandidatesForFixFast)
 open Verified.Geo.WalkMatchAdapt (toQ fromQ)
 open Verified.Geo.RailSnap (RailWay isRailSubtype)
 
@@ -35,18 +36,49 @@ def railWaysToQ (ways : Array RailWay) : Array QWay :=
   (ways.filter (fun w => isRailSubtype w.subtype)).map fun w =>
     { coords := w.coords.map fun p => toQ p.lat p.lon, name := w.name }
 
-/-- One ride matched: its path as `(lat, lon, ts)`, or `none` (too few fixes,
+/-- Why `qMatchTrajectory` answers `none` for these fixes: its early refusals,
+checked in its own order, else the chain itself (no run of routes joins the
+fixes at the ride's speed, or the path is longer than the fixes allow). Read
+only for the rail job's log. -/
+def refusal (fixes : Array QPt) (ways : Array QWay) : String := Id.run do
+  let P := RAIL_QPROFILE
+  if fixes.size < P.minFixes then
+    return s!"{fixes.size} fix(es); the match needs {P.minFixes}"
+  let entries := corridorEntries fixes P.corridorFarUm
+  if entries > CORRIDOR_MAX_ENTRIES then
+    return s!"fixes too far apart: the corridor grid would hold {entries} entries, over {CORRIDOR_MAX_ENTRIES}"
+  let co := mkQCorridor fixes P.corridorNearUm P.corridorFarUm P.corridorMaxPenalty
+  let graph := buildQGraphFast ways co none P.gapBridgeUm
+  if graph.segments.size == 0 then return "no track in the fixes' corridor"
+  let idx := mkQSegIndex graph P.radiusUm co.cmin
+  let near := fixes.foldl (init := 0) fun n f =>
+    if (qCandidatesForFixFast f graph idx P.radiusUm P.maxCandidatesPerFix).isEmpty then n else n + 1
+  let far := fixes.size - near
+  if far * P.maxRoadlessDen > fixes.size * P.maxRoadlessNum || near < P.minFixes then
+    return s!"{far} of {fixes.size} fixes lie over {P.radiusUm / 1000000} m from any track"
+  return s!"no run of routes joins the fixes at the ride's speed, or the path is over {P.maxLenNum}/{P.maxLenDen} of the fixes' length"
+
+/-- One ride matched: its path as `(lat, lon, ts)`, or why not (too few fixes,
 no rails near them, or a hole the match would cross by a chord). -/
+def matchRideWhy (fixes : Array (Float × Float × Float)) (ways : Array RailWay) :
+    Except String (Array (Float × Float × Float)) :=
+  let qWays := railWaysToQ ways
+  if qWays.isEmpty then .error "no train-carrying ways near the ride"
+  else
+    let q := fixes.map fun (la, lo, ts) => toQ la lo ts
+    match qMatchTrajectory q qWays #[] RAIL_QPROFILE with
+    | none => .error (refusal q qWays)
+    | some r =>
+      if !r.unbacked.isEmpty then
+        let secs := r.unbacked.foldl (init := (0 : Int)) fun s (a, b) => s + (b - a)
+        .error s!"{r.unbacked.size} step(s) cross a hole in the network ({secs} s)"
+      else if r.path.size < 2 then .error "the matched path is a single point"
+      else .ok (r.path.map fun q => let p := fromQ q; (p.lat, p.lon, p.ts))
+
+/-- `matchRideWhy` without the reason. -/
 def matchRide (fixes : Array (Float × Float × Float)) (ways : Array RailWay) :
     Option (Array (Float × Float × Float)) :=
-  let qWays := railWaysToQ ways
-  if qWays.isEmpty then none
-  else
-    match qMatchTrajectory (fixes.map fun (la, lo, ts) => toQ la lo ts) qWays #[] RAIL_QPROFILE with
-    | none => none
-    | some r =>
-      if !r.unbacked.isEmpty || r.path.size < 2 then none
-      else some (r.path.map fun q => let p := fromQ q; (p.lat, p.lon, p.ts))
+  (matchRideWhy fixes ways).toOption
 
 /-! ## Specs -/
 
@@ -73,5 +105,19 @@ private def ride : Array (Float × Float × Float) :=
 
 -- No rails, no line.
 #guard matchRide ride #[] == none
+
+-- A refusal says why.
+private def whyOf (e : Except String α) : String :=
+  match e with
+  | .error w => w
+  | .ok _ => ""
+/-- 1 km east of the line, in degrees of longitude at 51.5 N. -/
+private def KM_EAST : Float := 0.0145
+-- Fixes 1 km off the line: none within the match's reach of a track.
+#guard whyOf (matchRideWhy (ride.map fun (la, _, ts) => (la, LINE_LON + KM_EAST, ts)) #[lineNS])
+  == "4 of 4 fixes lie over 50 m from any track"
+#guard whyOf (matchRideWhy ride #[]) == "no train-carrying ways near the ride"
+#guard whyOf (matchRideWhy (ride.extract 0 2) #[lineNS]) == "2 fix(es); the match needs 3"
+#guard whyOf (matchRideWhy ride #[lineNS]) == ""
 
 end Verified.Geo.RailMatch

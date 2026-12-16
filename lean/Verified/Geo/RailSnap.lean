@@ -492,57 +492,6 @@ def snapTrainSegmentOnLine (seg : TrainSegment) (lines : Array RailWay)
         return routeBetweenStations seg lineLines (FixCloud.ofFixes #[]) board alight (some line)
       | _, _ => return none
 
-/-! ## A route relation's own track
-
-A long mainline ride has no connected track in the mirror, which is fetched
-around fixes kilometres apart, so the path is searched over the route
-relation's own ways. Those are unordered and can meet without sharing a node,
-so they are bridged wider than the open network: every way is the same route.
-On TGV 406 (1,931 ways) 50 m fails to connect, 200 m connects 770 km, and 1 km
-changes nothing. -/
-
-def relationBridgeM : Float := 200
-
-/-- The track between two points over one relation's ways, time-interpolated
-    over `[startTs, endTs]`; `none` when either end is off the track or no path
-    joins them — draw the raw fixes, never a guess. -/
-def snapOnRelation (ways : Array RailWay) (board alight : Pt) (startTs endTs : Float) :
-    Option (Array SnappedPoint) := Id.run do
-  let graph := buildRailGraph ways (FixCloud.ofFixes #[]) relationBridgeM
-  if graph.vertices.isEmpty then return none
-  match nearestVertex graph board, nearestVertex graph alight with
-  | some (fromId, fromD), some (toId, toD) =>
-    if fromD > maxStationToRailM || toD > maxStationToRailM || fromId == toId then return none
-    match shortestPath graph fromId toId with
-    | none => return none
-    | some idPath =>
-      if idPath.size < 2 then return none
-      return some (interpolateTimes (idPath.filterMap (fun i => graph.vertices[i]?)) startTs endTs)
-  | _, _ => return none
-
-private def FAR_M : Float := 1.0 / 0.0
-
-/-- The median over `fixes` of each one's distance to the nearest path vertex:
-    how well a candidate route explains the ride. `0` without fixes. -/
-def medianDistanceToPath (path : Array SnappedPoint) (fixes : Array Pt) : Float := Id.run do
-  if fixes.isEmpty || path.isEmpty then return 0
-  let ds := fixes.map fun f =>
-    path.foldl (fun m p => min m (metersBetween f ⟨p.lat, p.lon⟩)) FAR_M
-  let sorted := ds.qsort (· < ·)
-  return sorted[sorted.size / 2]!
-
-#guard medianDistanceToPath #[⟨50.0, 0.0, 0⟩, ⟨50.01, 0.0, 1⟩] #[⟨50.0, 0.0⟩, ⟨50.01, 0.0⟩, ⟨50.0, 0.001⟩] == 0
-
--- Two ways along one meridian that do not share a node: a 100 m gap is bridged
--- (0.0009° of latitude ≈ 100 m), a 1 km one is not; an end 5 km off the track
--- is refused.
-private def relW (a b : Float) : RailWay := ⟨none, some "rail", #[⟨a, 0.0⟩, ⟨b, 0.0⟩]⟩
-#guard (snapOnRelation #[relW 50.0 50.01, relW 50.0109 50.02] ⟨50.0, 0.0⟩ ⟨50.02, 0.0⟩ 0 600).map (·.size) == some 4
-#guard (snapOnRelation #[relW 50.0 50.01, relW 50.0109 50.02] ⟨50.0, 0.0⟩ ⟨50.02, 0.0⟩ 0 600).map
-  (fun p => (p[0]!.ts, p[3]!.ts)) == some (0, 600)
-#guard (snapOnRelation #[relW 50.0 50.01, relW 50.019 50.03] ⟨50.0, 0.0⟩ ⟨50.03, 0.0⟩ 0 600).isNone
-#guard (snapOnRelation #[relW 50.0 50.01, relW 50.0109 50.02] ⟨50.0, 0.0⟩ ⟨50.02, 0.07⟩ 0 600).isNone
-
 /-! ## Guards
 
 Reference values match to 1e-9: they were measured with an overflow-careful

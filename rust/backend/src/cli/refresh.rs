@@ -627,9 +627,10 @@ pub(crate) const FOCUS_FETCH_CHUNK_DAYS: i64 = 7;
 /// Days of history mined when the cron passes none.
 pub(crate) const FOCUS_DEFAULT_LOOKBACK_DAYS: i64 = 180;
 
-/// Pool each rail route's historic GPS corridor and snap it into
-/// `rail_route_cache`: one pass pooling every train leg's fixes per route key,
-/// then one snap per cloud, all in Lean (`Verified.Geo.RailSnap`).
+/// Each rail route's track into `rail_route_cache`: one pass pooling every
+/// train leg's fixes per route key, then per route its fullest ride matched by
+/// likelihood on the network along it (`Verified.Geo.RailMatch`), else the
+/// pooled fixes snapped between its stations (`Verified.Geo.RailSnap`).
 pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
     // This pod sets DB_* and NC_* and nothing else. A config that demanded
     // more is what failed `refresh-presence-log` and `refresh-focus-places` in
@@ -768,13 +769,6 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
     // `extract-osm`: the mirror holds rails near fixes, and a ride through a
     // tunnel or an hour without a fix has none in its gap.
     let mut corridor_notes: Vec<(String, String, bool)> = Vec::new();
-    type Shadow = (
-        String,
-        std::sync::Arc<backend::rail_route::Network>,
-        Option<Vec<serde_json::Value>>,
-        Option<Vec<(f64, f64, f64)>>,
-    );
-    let mut shadows: Vec<Shadow> = Vec::new();
     for (key, acc) in &by_route {
         let rides: Vec<Vec<(f64, f64)>> = acc
             .rides
@@ -786,29 +780,29 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
         // coordinates.
         eprintln!("route {key}:");
         let net = std::sync::Arc::new(backend::rail_route::network(&pool, key, &rides).await?);
-        let snapped = match backend::rail_route::snap(
-            key,
-            acc.start_ts,
-            acc.end_ts,
-            net.clone(),
-            fixes.clone(),
-        )
-        .await?
-        {
-            Some(g) => Some(g),
-            None => relation_route_geometry(key, acc.start_ts, acc.end_ts, &fixes).await?,
+        // The fullest ride, matched by likelihood: each fix weighs where the
+        // track goes, where the snap only routes between the two stations.
+        let matched = match acc.rides.iter().max_by_key(|r| r.len()) {
+            Some(ride) => backend::rail_route::match_ride(net.clone(), ride.clone()).await?,
+            None => backend::lean::RailMatch::Refused("no ride".to_string()),
         };
-        // In shadow, after the write: see below.
-        shadows.push((
-            key.clone(),
-            net.clone(),
-            snapped.clone(),
-            acc.rides.iter().max_by_key(|r| r.len()).cloned(),
-        ));
+        let snapped = match matched {
+            backend::lean::RailMatch::Path(g) => {
+                eprintln!("  matched its fullest ride");
+                Some(g)
+            }
+            backend::lean::RailMatch::Refused(why) => {
+                eprintln!("  match refused ({why}); snapped instead");
+                backend::rail_route::snap(key, acc.start_ts, acc.end_ts, net.clone(), fixes.clone())
+                    .await?
+            }
+        };
         match snapped {
             Some(geom) if geom.len() >= 2 => {
+                let median = backend::rail_route::median_distance_m(&geom, &fixes)
+                    .map_or_else(|| "-".to_string(), |d| format!("{d:.0} m"));
                 eprintln!(
-                    "  resolved route → {} pts ({} historic fixes)",
+                    "  resolved route → {} pts; its {} historic fixes lie a median {median} from it",
                     geom.len(),
                     fixes.len()
                 );
@@ -880,209 +874,8 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
     }
     eprintln!("rail_route_cache upserted: {} routes", routes.len());
 
-    // In shadow: each route's ride with the most fixes matched by likelihood
-    // (`RailMatch`), logged beside the snap and not stored, until the log shows
-    // which explains the rides better. After the write, so a slow match costs
-    // nothing already decided.
-    for (key, net, snapped, ride) in shadows {
-        let Some(ride) = ride else { continue };
-        let ride_pts: Vec<(f64, f64)> = ride.iter().map(|(la, lo, _)| (*la, *lo)).collect();
-        let fmt = |d: Option<f64>| d.map_or_else(|| "-".to_string(), |d| format!("{d:.0} m"));
-        let started = std::time::Instant::now();
-        match backend::rail_route::match_ride(net, ride.clone()).await {
-            Ok(Some(m)) => eprintln!(
-                "shadow {key}: match {} pts in {:.1} s; its ride's fixes ({}) lie a median {} from the match, {} from the snap",
-                m.len(),
-                started.elapsed().as_secs_f64(),
-                ride.len(),
-                fmt(backend::rail_route::median_distance_m(&m, &ride_pts)),
-                fmt(snapped
-                    .as_ref()
-                    .and_then(|g| backend::rail_route::median_distance_m(g, &ride_pts))),
-            ),
-            Ok(None) => eprintln!(
-                "shadow {key}: no match ({} fixes, {:.1} s)",
-                ride.len(),
-                started.elapsed().as_secs_f64()
-            ),
-            Err(e) => eprintln!("shadow {key}: match failed: {e:#}"),
-        }
-    }
     pool.close().await;
     Ok(())
-}
-
-/// How far around a ride's fixes its two stations are looked for (m): a TGV's
-/// fixes can be kilometres off the track and miss a terminus.
-pub(crate) const RELATION_STATION_MARGIN_M: f64 = 5000.0;
-/// A train relation serves a station when one of its stops is within this (m).
-pub(crate) const RELATION_STOP_RADIUS_M: f64 = 500.0;
-/// The candidate relations whose track is fetched, at most.
-pub(crate) const RELATION_MAX_CANDIDATES: usize = 3;
-/// Overpass budget per request (ms).
-pub(crate) const RELATION_TIMEOUT_MS: u64 = 120_000;
-/// The longest one request waits for an Overpass slot (s), as the drain's.
-const SLOT_WAIT_CAP_S: u64 = backend::fetch_drain::SLOT_WAIT_CAP_S;
-
-/// One Overpass request through the shared client and its mirror fallback,
-/// returning `elements` or an error ("leave it raw"). Asks for a slot first and
-/// retries a refusal once.
-async fn overpass_elements(
-    client: &reqwest::Client,
-    query: &str,
-) -> Result<Vec<serde_json::Value>> {
-    use backend::overpass::{Outcome, fetch_attempt, wait_for_slot};
-    wait_for_slot(client, SLOT_WAIT_CAP_S).await;
-    let mut outcome = fetch_attempt(client, query, RELATION_TIMEOUT_MS, 0).await;
-    if outcome.may_retry() {
-        wait_for_slot(client, SLOT_WAIT_CAP_S).await;
-        let again = fetch_attempt(client, query, RELATION_TIMEOUT_MS, 1).await;
-        outcome = match (outcome, again) {
-            (
-                Outcome::AllFailed {
-                    errors: mut first, ..
-                },
-                Outcome::AllFailed { errors, answered },
-            ) => {
-                first.extend(errors.into_iter().map(|e| format!("retry: {e}")));
-                Outcome::AllFailed {
-                    errors: first,
-                    answered,
-                }
-            }
-            (_, other) => other,
-        };
-    }
-    match outcome {
-        backend::overpass::Outcome::Ok(body) => backend::overpass::elements(&body),
-        backend::overpass::Outcome::Permanent { status } => {
-            anyhow::bail!("Overpass refused the query ({status})")
-        }
-        backend::overpass::Outcome::AllFailed { errors, .. } => {
-            anyhow::bail!("Overpass unreachable: {}", errors.join("; "))
-        }
-    }
-}
-
-/// A long mainline ride's track from the OSM route relation of the service
-/// ridden, for rides longer than the mirror's area (a TGV across France). One
-/// request finds both stations near the fixes and the relations stopping at
-/// each; each shared service is routed (`RailSnap.snapOnRelation`) and the
-/// path nearest the fixes kept. `None`: leave it raw.
-pub(crate) async fn relation_route_geometry(
-    key: &str,
-    start_ts: f64,
-    end_ts: f64,
-    fixes: &[(f64, f64)],
-) -> Result<Option<Vec<serde_json::Value>>> {
-    let label = key.split(" · ").next().unwrap_or(key);
-    let Some((board, alight)) = label.split_once(" → ") else {
-        return Ok(None);
-    };
-    if fixes.is_empty() || board == alight {
-        return Ok(None);
-    }
-    let (mut s, mut w, mut n, mut e) = (90.0f64, 180.0f64, -90.0f64, -180.0f64);
-    for (la, lo) in fixes {
-        s = s.min(*la);
-        n = n.max(*la);
-        w = w.min(*lo);
-        e = e.max(*lo);
-    }
-    let d_lat = RELATION_STATION_MARGIN_M / 111_320.0;
-    let d_lon = RELATION_STATION_MARGIN_M
-        / (111_320.0 * (((s + n) / 2.0) * std::f64::consts::PI / 180.0).cos());
-    let bbox = format!("{},{},{},{}", s - d_lat, w - d_lon, n + d_lat, e + d_lon);
-    let esc = |t: &str| t.replace('\\', "\\\\").replace('"', "\\\"");
-    let kinds = r#"[~"^(railway|public_transport)$"~"^(station|halt|stop|stop_position)$"]"#;
-    let r = RELATION_STOP_RADIUS_M;
-    let query = format!(
-        "[out:json][timeout:90];\
-         node[\"name\"=\"{b}\"]{kinds}({bbox})->.b;\
-         node[\"name\"=\"{a}\"]{kinds}({bbox})->.a;\
-         .b out;.a out;\
-         (node(around.b:{r})[\"public_transport\"=\"stop_position\"];.b;)->.bs;\
-         rel(bn.bs)[\"route\"=\"train\"]->.rb;\
-         (node(around.a:{r})[\"public_transport\"=\"stop_position\"];.a;)->.as;\
-         rel(bn.as)[\"route\"=\"train\"]->.ra;\
-         rel.rb.ra;out ids;",
-        b = esc(board),
-        a = esc(alight),
-    );
-    let client = backend::http::client()?;
-    let els = match overpass_elements(&client, &query).await {
-        Ok(els) => els,
-        Err(err) => {
-            eprintln!("  relation lookup for the route failed, left raw: {err:#}");
-            return Ok(None);
-        }
-    };
-    let at = |name: &str| {
-        els.iter().find_map(|el| {
-            (el.get("type")?.as_str()? == "node" && el.pointer("/tags/name")?.as_str()? == name)
-                .then(|| Some((el.get("lat")?.as_f64()?, el.get("lon")?.as_f64()?)))?
-        })
-    };
-    let (Some(board_pt), Some(alight_pt)) = (at(board), at(alight)) else {
-        eprintln!("  a station of the route is not in OSM by its name near the fixes, left raw");
-        return Ok(None);
-    };
-    let rel_ids: Vec<u64> = els
-        .iter()
-        .filter(|el| el.get("type").and_then(serde_json::Value::as_str) == Some("relation"))
-        .filter_map(|el| el.get("id")?.as_u64())
-        .take(RELATION_MAX_CANDIDATES)
-        .collect();
-    eprintln!("  {} train relation(s) serve both stations", rel_ids.len());
-
-    let mut best: Option<(f64, Vec<serde_json::Value>)> = None;
-    for id in rel_ids {
-        let q = format!("[out:json][timeout:120];rel({id});way(r);out geom;");
-        let ways_el = match overpass_elements(&client, &q).await {
-            Ok(v) => v,
-            Err(err) => {
-                eprintln!("  relation {id}: track fetch failed: {err:#}");
-                continue;
-            }
-        };
-        let ways: Vec<serde_json::Value> = ways_el
-            .iter()
-            .filter_map(|wy| {
-                let coords: Vec<serde_json::Value> = wy
-                    .get("geometry")?
-                    .as_array()?
-                    .iter()
-                    .filter_map(|p| {
-                        Some(serde_json::json!([
-                            backend::fold_payload::bits(p.get("lat")?.as_f64()?),
-                            backend::fold_payload::bits(p.get("lon")?.as_f64()?)
-                        ]))
-                    })
-                    .collect();
-                (coords.len() >= 2).then(|| {
-                    serde_json::json!({
-                        "name": wy.pointer("/tags/name"),
-                        "subtype": wy.pointer("/tags/railway"),
-                        "coords": coords,
-                    })
-                })
-            })
-            .collect();
-        let Some((score, path)) =
-            backend::lean::relation_route(start_ts, end_ts, &ways, board_pt, alight_pt, fixes)?
-        else {
-            eprintln!("  relation {id}: no path joins the two stations");
-            continue;
-        };
-        eprintln!(
-            "  relation {id}: {} pts, fixes' median distance {score:.0} m",
-            path.len()
-        );
-        if best.as_ref().is_none_or(|(b, _)| score < *b) {
-            best = Some((score, path));
-        }
-    }
-    Ok(best.map(|(_, p)| p))
 }
 
 /// Days of history the rail pass pools by default.

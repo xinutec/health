@@ -12,6 +12,17 @@ taken; the paths are not a map of the code today. `docs/design/timezone.md`
 shows the convention: a "Where these things live now" section mapping each name
 to the Rust or Lean symbol that does the work (#919).
 
+## Likelihood match first
+
+`refresh-rail-routes` first matches the route's fullest ride on the rail ways
+along it (`lean/Verified/Geo/RailMatch.lean`, the road matcher's Viterbi with
+no way-switch prior): each fix weighs where the track goes, so of two parallel
+lines the one the fixes follow is drawn, where the station-anchored snap below
+takes the shortest path between the stations. The match refuses a ride rather
+than guess: under three fixes, over two fifths of them more than 50 m from any
+track (the scatter below), or a step no route joins. A refused ride, with its
+reason in the job's log, falls back to the snap.
+
 ## Station-anchored algorithm
 
 The snapper never looks at fix positions. Real train-run GPS cannot

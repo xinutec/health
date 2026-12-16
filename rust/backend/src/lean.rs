@@ -1848,51 +1848,6 @@ pub fn focus_places(
     })
 }
 
-/// A route relation's own track between two points (`RailSnap.snapOnRelation`),
-/// as the `{lat, lon}` list `rail_route_cache` stores, with the fixes' median
-/// distance to it (m); `None` when the relation does not join them.
-pub fn relation_route(
-    start_ts: f64,
-    end_ts: f64,
-    ways: &[serde_json::Value],
-    board: (f64, f64),
-    alight: (f64, f64),
-    fixes: &[(f64, f64)],
-) -> Result<Option<(f64, Vec<serde_json::Value>)>> {
-    let pt = |(la, lo): (f64, f64)| {
-        serde_json::json!([crate::fold_payload::bits(la), crate::fold_payload::bits(lo)])
-    };
-    let req = serde_json::json!({
-        "mode": "relationroute",
-        "ways": ways,
-        "board": pt(board),
-        "alight": pt(alight),
-        "startTsBits": crate::fold_payload::bits(start_ts),
-        "endTsBits": crate::fold_payload::bits(end_ts),
-        "fixes": fixes.iter().map(|&f| pt(f)).collect::<Vec<_>>(),
-    });
-    let out = serve(&serde_json::to_string(&req)?)?;
-    let v: serde_json::Value =
-        serde_json::from_str(&out).context("relationroute answer is not JSON")?;
-    if let Some(e) = v.get("error") {
-        anyhow::bail!("relationroute: {e}");
-    }
-    let Some(path) = v.get("path").filter(|p| !p.is_null()) else {
-        return Ok(None);
-    };
-    let geom = path_lat_lon(path, "relationroute")?;
-    let median = f64_from_bits_str(
-        v.get("medianM")
-            .and_then(|m| m.as_str())
-            .context("relationroute: a path without its medianM")?,
-    )?;
-    Ok(if geom.is_empty() {
-        None
-    } else {
-        Some((median, geom))
-    })
-}
-
 /// One train leg snapped onto its rail corridor (`Verified.Geo.RailSnap`, which
 /// builds the graph from the raw ways). `on_line` routes over only the named
 /// line's ways; the corridor form declines below 12 fixes. `Ok(None)` means
@@ -1935,13 +1890,18 @@ pub fn rail_snap(
     Ok(if geom.is_empty() { None } else { Some(geom) })
 }
 
-/// One train ride matched on the rail network (`Verified.Geo.RailMatch`):
-/// `fixes` are `(lat, lon, ts)` in time order. `None` when it is not matched
-/// whole (too few fixes, no rails near them, a hole in the network).
-pub fn rail_match(
-    lines: &[serde_json::Value],
-    fixes: &[(f64, f64, f64)],
-) -> Result<Option<Vec<serde_json::Value>>> {
+/// One train ride matched on the rail network (`Verified.Geo.RailMatch`).
+pub enum RailMatch {
+    /// The `{lat, lon}` path, as `rail_route_cache` stores it.
+    Path(Vec<serde_json::Value>),
+    /// Why it is not matched whole (too few fixes, no rails near them, a hole
+    /// in the network), for the log.
+    Refused(String),
+}
+
+/// One train ride matched on the rail network: `fixes` are `(lat, lon, ts)` in
+/// time order.
+pub fn rail_match(lines: &[serde_json::Value], fixes: &[(f64, f64, f64)]) -> Result<RailMatch> {
     let req = serde_json::json!({
         "mode": "railmatch",
         "ways": lines,
@@ -1958,10 +1918,18 @@ pub fn rail_match(
         anyhow::bail!("railmatch: {e}");
     }
     let Some(path) = v.get("path").filter(|p| !p.is_null()) else {
-        return Ok(None);
+        let why = v
+            .get("why")
+            .and_then(serde_json::Value::as_str)
+            .context("railmatch: a refusal without its reason")?;
+        return Ok(RailMatch::Refused(why.to_string()));
     };
     let geom = path_lat_lon(path, "railmatch")?;
-    Ok(if geom.is_empty() { None } else { Some(geom) })
+    Ok(if geom.is_empty() {
+        RailMatch::Refused("the matched path is empty".to_string())
+    } else {
+        RailMatch::Path(geom)
+    })
 }
 
 /// One day's HSMM decode, as segments: the `assemblesegments` mode. The model

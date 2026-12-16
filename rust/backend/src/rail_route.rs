@@ -254,11 +254,11 @@ pub async fn snap(
 }
 
 /// One ride, its fixes `(lat, lon, ts)` in time order, matched on `net`
-/// (`RailMatch`). `None` when not matched whole.
+/// (`RailMatch`).
 pub async fn match_ride(
     net: std::sync::Arc<Network>,
     ride: Vec<(f64, f64, f64)>,
-) -> Result<Option<Vec<Value>>> {
+) -> Result<crate::lean::RailMatch> {
     tokio::task::spawn_blocking(move || crate::lean::rail_match(&net.lines, &ride))
         .await
         .context("the rail match task")?
@@ -266,7 +266,7 @@ pub async fn match_ride(
 
 /// The median over `fixes` of each one's distance (m) to the polyline `path`
 /// (`{lat, lon}` points, as the cache stores them): how well a line explains
-/// a ride. Read only to compare two lines in the rail job's log.
+/// a ride. Read only for the rail job's log.
 #[must_use]
 pub fn median_distance_m(path: &[Value], fixes: &[(f64, f64)]) -> Option<f64> {
     let pts: Vec<(f64, f64)> = path

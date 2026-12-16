@@ -142,9 +142,11 @@ fn rail_snap_routes_a_leg_and_refuses_the_two_ways_it_should() {
     let ride: Vec<(f64, f64, f64)> = (0..6)
         .map(|i| (f64::from(i) * 0.002, 0.00015, 1_000.0 + 30.0 * f64::from(i)))
         .collect();
-    let matched = backend::lean::rail_match(&lines, &ride)
-        .expect("a well-formed ride is an answer")
-        .expect("a ride along the line is matched");
+    let backend::lean::RailMatch::Path(matched) =
+        backend::lean::rail_match(&lines, &ride).expect("a well-formed ride is an answer")
+    else {
+        panic!("a ride along the line is matched");
+    };
     assert!(matched.len() >= 2);
     assert!(
         matched
@@ -152,11 +154,11 @@ fn rail_snap_routes_a_leg_and_refuses_the_two_ways_it_should() {
             .all(|p| p["lon"].as_f64().is_some_and(|lo| lo.abs() < 1e-6)),
         "every matched vertex lies on the line: {matched:?}"
     );
-    // A tram line is not a train's track.
+    // A tram line is not a train's track, and the refusal says so.
     let tram = vec![json!({ "name": "Test Line", "subtype": "tram", "coords": corridor() })];
+    let refused = backend::lean::rail_match(&tram, &ride).expect("an answer");
     assert!(
-        backend::lean::rail_match(&tram, &ride)
-            .expect("an answer")
-            .is_none()
+        matches!(&refused, backend::lean::RailMatch::Refused(why) if why == "no train-carrying ways near the ride"),
+        "a tram line is refused with its reason"
     );
 }
