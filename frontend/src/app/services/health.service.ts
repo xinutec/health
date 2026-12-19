@@ -216,9 +216,10 @@ export interface EpisodeGeometry {
   // frontend_unions.rs fails the gate when this list and the backend's
   // disagree (#337).
   kind: "snapped" | "raw" | "anchor" | "tentative" | "matched" | "smoothed";
-  /** `inferred`: the edge arriving at this point is backed by neither a mapped
-   *  path nor a sharp GPS fix, and draws dashed. */
-  points: { lat: number; lon: number; ts?: number; inferred?: boolean }[];
+  /** `inferred`: the edge arriving at this point draws dashed: backed by
+   *  neither a mapped path nor a sharp GPS fix, or (`walled`) entering a
+   *  building no fix places him in and no mapped walkway crosses. */
+  points: { lat: number; lon: number; ts?: number; inferred?: boolean; walled?: boolean }[];
   /** Stay label for an `anchor` episode — drives the marker popup. */
   place?: string;
 }

@@ -661,7 +661,7 @@ private def parseEnv (j : Json) : Except String Env := do
     -- `/api/velocity?walkMatch=0`, the raw baseline the map compares against.
     -- Absent means match, as every other caller expects. It must reach the
     -- fold, not only the cache key, or the A/B compares a value with itself.
-    walkFlags := { matchDisable := !(← optBool j "walkMatch" true) }
+    walkFlags := { matchDisable := !(← optBool j "walkMatch" true), stages := ← optBool j "walkStages" false }
   }
 
 /-! ### Encoding -/
@@ -689,7 +689,7 @@ private def biomJson (b : Verified.Geo.SegmentMerge.BiometricEnrichment) : Json 
     ("stepsTotal", jOptF b.stepsTotal)]
 
 private def segJson (s : Seg) : Json :=
-  Json.mkObj [
+  Json.mkObj ([
     ("startTs", Lean.toJson s.startTs), ("endTs", Lean.toJson s.endTs),
     ("mode", Json.str s.mode), ("refinedMode", jOptS s.refinedMode),
     ("confidence", fBits s.confidence), ("confidenceMargin", fBits s.confidenceMargin),
@@ -718,6 +718,12 @@ private def segJson (s : Seg) : Json :=
       Json.arr #[Json.str n, Lean.toJson um])),
     ("roads", Json.arr (s.roads.map Json.str)),
     ("biometrics", match s.biometrics with | none => Json.null | some b => biomJson b)]
+    -- An instrument's surface (`walkStages`): only when asked, with the walls
+    -- the stages are judged against.
+    ++ (if s.walkStages.isEmpty then [] else [
+      ("walkStages", Json.arr (s.walkStages.map fun (n, p) => Json.arr #[Json.str n, pathJson p])),
+      ("walkWalls", Json.arr (s.walkWalls.map fun r =>
+        Json.arr (r.map fun q => Json.arr #[Lean.toJson q.la, Lean.toJson q.lo])))]))
 
 /-- One `DayState` on the wire. Public (`Day.stateJson`) because `clipfuture`
 re-emits states with it: two encoders would drift. -/
@@ -764,10 +770,12 @@ private def episodeJson (e : Verified.Geo.EpisodeGeometry.Episode) : Json :=
     ("mode", Json.str e.mode), ("kind", Json.str e.kind), ("place", jOptS e.place),
     -- `ts` rides as bits like `lat`/`lon`: a derived vertex's is fractional. No
     -- consumer decodes this yet; one must read `ts` as bits.
-    -- `inferred` only where true: the edge arriving at the point is unbacked.
+    -- `inferred` only where true: the edge arriving at the point is dashed;
+    -- `walled` where that is because it enters a building he was not shown in.
     ("points", Json.arr (e.points.map fun p =>
       Json.mkObj ([("lat", fBits p.lat), ("lon", fBits p.lon), ("ts", jOptF p.ts)]
-        ++ (if p.inferred then [("inferred", Json.bool true)] else []))))]
+        ++ (if p.inferred then [("inferred", Json.bool true)] else [])
+        ++ (if p.walled then [("walled", Json.bool true)] else []))))]
 
 def MS_TO_KMH : Float := 3.6
 

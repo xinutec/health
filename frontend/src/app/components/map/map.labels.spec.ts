@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { INFERRED_NOTE, SOURCE_LABEL, sourceLabel } from "./map.labels";
+import { INFERRED_NOTE, SOURCE_LABEL, WALLED_NOTE, sourceLabel } from "./map.labels";
 
 describe("map tap-inspector source labels", () => {
 	it("calls an unmatched moving leg's points raw, because they are", () => {
@@ -32,6 +32,8 @@ describe("map tap-inspector source labels", () => {
 		// its last word onto a line of its own.
 		expect(INFERRED_NOTE.length).toBeLessThanOrEqual(44);
 		expect(INFERRED_NOTE).toContain("dashed");
+		expect(WALLED_NOTE.length).toBeLessThanOrEqual(44);
+		expect(WALLED_NOTE).toContain("dashed");
 	});
 
 	it("falls back to the slug for a kind this build has never heard of", () => {

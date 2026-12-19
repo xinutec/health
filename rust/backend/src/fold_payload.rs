@@ -941,6 +941,10 @@ pub fn build_day_request(cap: &Value, inputs: &Value) -> Result<Value> {
     if let Some(wm) = i.get("walkMatch") {
         env.insert("walkMatch".into(), wm.clone());
     }
+    // An instrument's switch (`WalkAnnotate.Flags.stages`), likewise only when set.
+    if let Some(ws) = i.get("walkStages") {
+        env.insert("walkStages".into(), ws.clone());
+    }
 
     // The watch's last sync, when known: steps past it are unknown, not zero.
     if let Some(t) = inputs

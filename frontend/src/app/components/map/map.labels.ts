@@ -30,6 +30,11 @@ export const SOURCE_LABEL: Record<PointKind, string> = {
  *  line there is dashed (`EpisodeGeometry.points[].inferred`). */
 export const INFERRED_NOTE = "dashed: no mapped path, no sharp GPS fix";
 
+/** The popup's reason at a vertex of a dashed edge that enters a building
+ *  none of his fixes place him in and no mapped walkway crosses
+ *  (`EpisodeGeometry.points[].walled`). */
+export const WALLED_NOTE = "dashed: through a building, no fix inside";
+
 /**
  * `raw` is the one kind whose provenance is not decided by the kind alone.
  *

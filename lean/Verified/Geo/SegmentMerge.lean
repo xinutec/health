@@ -4,6 +4,7 @@ import Verified.JsNum
 import Verified.FloatConst
 import Verified.Fix
 import Verified.PlaceSource
+import Verified.Geo.Metric
 /-!
 # The segment record, and the list rewrites the tail shares
 
@@ -120,6 +121,12 @@ structure Seg where
   `buildingsNear` answered (maybe with none), `some false` when declined, `none`
   when not asked. The wall metric means something only for `some true`. -/
   walkBuildingsMeasured : Option Bool := none
+  /-- The building outlines this walking leg's line may not enter
+  (`WalkWalls.walls`): read only by the episode geometry, never serialised. -/
+  walkWalls : Array (Array Verified.Geo.QPt) := #[]
+  /-- The walk's line after each drawing stage (`WalkAnnotate.Flags.stages`):
+  an instrument's surface, empty in production. -/
+  walkStages : Array (String × Array PathPt) := #[]
   /-- HR, sleep and step aggregates over this segment's window, attached by the
   `biomEnrich` pass. `none` until it runs — distinct from an enrichment whose
   own fields are empty because Fitbit had nothing for the day. -/

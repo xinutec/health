@@ -309,6 +309,33 @@ leaves more of a walk unbacked is seen. `tests/golden/fits/instruments/walk/
 unbacked.py` measures the same definition independently of the fold and reports
 what is unbacked yet solid.
 
+### Walls: no solid line through a building he was not in (`walkWalls`)
+
+A walk's line may run through a building only when a stay at either end of the
+walk lies inside it (the `WalkEvidence` anchors: a stay's centroid, a station's
+track end) or a mapped walkable way enters it (a concourse, an arcade). Every
+other outline the leg's buildings read returned is a **wall**
+(`Verified/Geo/WalkWalls.lean`). Fixes during the walk are not evidence: along
+a pavement they land inside the buildings beside it (corpus 12-19: 3–6 m from
+the street line typically, one in ten 10–45 m, whatever accuracy the phone
+reports).
+
+The walls are computed per leg from the whole buildings disc and ride the
+segment, unserialised. `resolveEpisode` ends every walking episode with
+`guardWalls`: an edge that enters a wall (touches one of its sides, or an end
+lies inside, exact on the 1e-7° grid) is marked `inferred` and `walled`, and
+the map draws it dashed with its own reason. **`resolveEpisode_walls` proves**
+that every edge of a walking episode not marked `inferred` enters no wall of
+the legs the state covers. The proof is about the outlines OSM holds: a
+building with no outline, or a leg whose buildings read was declined, has no
+walls.
+
+The guard runs on whatever line ships and moves no vertex. The drawing itself
+still judges buildings by its own sampled rule (inside a footprint and more
+than the way tolerance from every way), which is finer than walls inside the
+drawing's decisions: handing the walls to the matcher, corrector and display
+gate instead lost 2.1 km of on-path drawing on the corpus (12-19).
+
 ### Bounding the `unknown` connector
 
 An `unknown` (no-GPS) state between two anchors gets a `tentative`
@@ -390,7 +417,8 @@ explicit `tentative` episodes backend-side so provenance stays visible.
    backed by real structure (a cached route, a resolved station). When
    the backing is missing the episode resolves to `tentative` or empty,
    never a confident-looking guess. Inside a walk the same holds per edge:
-   one backed by neither a mapped way nor a sharp fix is marked `inferred`.
+   one backed by neither a mapped way nor a sharp fix is marked `inferred`,
+   and so is one that enters a wall (proved: `resolveEpisode_walls`).
 3. **No mis-attributed trace.** No episode draws geometry that belongs to
    a different mode — the speed filter is the walk-side enforcement (a
    60 km/h fix is never drawn as walking). On the train side, a cached

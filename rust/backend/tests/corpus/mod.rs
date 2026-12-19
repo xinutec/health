@@ -234,6 +234,12 @@ pub fn replay(name: &str, mut fx: Value, trace: Option<&TraceAnswerer>) -> Resul
         .map_err(|e| format!("{name}: {e:#}"))?
         .ok_or_else(|| format!("{name}: no frozen decode twin in tests/golden/decoded_days"))?;
     fx["inputs"]["hsmmDecode"] = stored;
+    // An instrument's switch: each walk's line after every drawing stage, with
+    // its walls, written beside the day (`WalkAnnotate.Flags.stages`).
+    let stages_out = std::env::var("WALK_STAGES_OUT").ok();
+    if stages_out.is_some() {
+        fx["inputs"]["walkStages"] = Value::Bool(true);
+    }
     let inputs = &fx["inputs"];
     let rowset = inputs
         .get("osmRowSet")
@@ -263,6 +269,17 @@ pub fn replay(name: &str, mut fx: Value, trace: Option<&TraceAnswerer>) -> Resul
     .map_err(|e| format!("{name}: fold: {e:#}"))?;
     let out: Value =
         serde_json::from_str(&r.out).map_err(|e| format!("{name}: the fold reply: {e}"))?;
+    if let Some(dir) = stages_out {
+        let walks: Vec<&Value> = out["segs"]
+            .as_array()
+            .map(|s| s.iter().filter(|g| g.get("walkStages").is_some()).collect())
+            .unwrap_or_default();
+        std::fs::write(
+            format!("{dir}/{name}"),
+            serde_json::to_string(&walks).map_err(|e| format!("{name}: stages: {e}"))?,
+        )
+        .map_err(|e| format!("{name}: WALK_STAGES_OUT is a writable directory: {e}"))?;
+    }
     Ok(Replay {
         fx,
         out,

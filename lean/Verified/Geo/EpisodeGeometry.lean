@@ -2,6 +2,7 @@ import Verified.Geo.Prefilter
 import Verified.Geo.Segments
 import Verified.FloatConst
 import Verified.Fix
+import Verified.Geo.WalkWalls
 /-!
 # Episode geometry
 
@@ -58,8 +59,11 @@ structure LatLon where
   the emitted value for about a sixth of the corpus's drawn vertices. -/
   ts : Option Float := none
   /-- The edge arriving at this vertex is backed by neither the map nor a sharp
-  fix: the map draws it dashed. -/
+  fix, or enters a wall (`walled`): the map draws it dashed. -/
   inferred : Bool := false
+  /-- The edge arriving at this vertex enters a building he was not shown to be
+  in and no walkway crosses (`WalkWalls.walls`): the reason it is dashed. -/
+  walled : Bool := false
   deriving Inhabited, BEq, Repr
 
 /-- A vertex of a derived path. `ts` is `Float`: the snapped path is integral,
@@ -99,6 +103,9 @@ structure Seg where
   /-- The time spans over which the road leg's matched line is a chord across
   a hole in the network. -/
   roadUnbacked : Array (Float × Float) := #[]
+  /-- The building outlines the walking leg's line may not enter, on the grid
+  (`WalkWalls.walls`). -/
+  walkWalls : Array (Array Verified.Geo.QPt) := #[]
   deriving Inhabited, BEq
 
 /-- The `DayState` fields this module reads. -/
@@ -296,10 +303,69 @@ def markUnbacked (covering : Array Seg) (pts : Array LatLon) : Array LatLon :=
 def capForMode (mode : Mode) : Option Float :=
   (Verified.Geo.Segments.MAX_SPEED_FOR_MODE.find? (fun p => p.1 == mode)).map (·.2)
 
+/-! ## Walls
+
+A walking line's last step: an edge that enters one of the leg's walls is drawn
+dashed, whatever drew it. -/
+
+/-- A drawn vertex on the grid. -/
+def qOf (p : LatLon) : Verified.Geo.QPt := Verified.Geo.QPt.ofLatLon p.lat p.lon
+
+/-- The edge `a → b` enters one of `walls`. -/
+def entersWall (walls : Array (Array Verified.Geo.QPt)) (a b : LatLon) : Bool :=
+  walls.any fun r => Verified.Geo.WalkWalls.edgeEnters (qOf a) (qOf b) r
+
+/-- `pts` with each edge that enters a wall marked dashed, and why. Positions
+and moments stand. -/
+def guardWalls (walls : Array (Array Verified.Geo.QPt)) (pts : Array LatLon) : Array LatLon :=
+  pts.mapIdx fun i p =>
+    if 0 < i && entersWall walls (pts.getD (i - 1) default) p then
+      { p with inferred := true, walled := true }
+    else p
+
+theorem guardWalls_size (walls : Array (Array Verified.Geo.QPt)) (pts : Array LatLon) :
+    (guardWalls walls pts).size = pts.size := by
+  simp [guardWalls]
+
+/-- The guard moves no vertex. -/
+theorem guardWalls_qOf (walls : Array (Array Verified.Geo.QPt)) (pts : Array LatLon) (i : Nat)
+    (hi : i < (guardWalls walls pts).size) :
+    qOf (guardWalls walls pts)[i] = qOf (pts[i]'(by simpa [guardWalls_size] using hi)) := by
+  simp only [guardWalls, Array.getElem_mapIdx]
+  split <;> rfl
+
+/-- **Every solid edge of a guarded line enters no wall.** An edge is solid when
+the vertex it arrives at is not `inferred`. -/
+theorem guardWalls_solid (walls : Array (Array Verified.Geo.QPt)) (pts : Array LatLon) (i : Nat)
+    (hi : i < (guardWalls walls pts).size) (h0 : 0 < i)
+    (hs : ((guardWalls walls pts)[i]).inferred = false) :
+    ∀ r ∈ walls, Verified.Geo.WalkWalls.edgeEnters
+      (qOf ((guardWalls walls pts)[i - 1]'(by omega))) (qOf (guardWalls walls pts)[i]) r = false := by
+  intro r hr
+  have hp : i < pts.size := by simpa [guardWalls_size] using hi
+  rw [guardWalls_qOf, guardWalls_qOf]
+  have hcond : entersWall walls (pts.getD (i - 1) default) pts[i] = false := by
+    simp only [guardWalls, Array.getElem_mapIdx] at hs
+    by_cases hc : (0 < i && entersWall walls (pts.getD (i - 1) default) pts[i]) = true
+    · rw [if_pos hc] at hs; simp at hs
+    · simp only [Bool.and_eq_true, decide_eq_true_eq, not_and] at hc
+      cases h : entersWall walls (pts.getD (i - 1) default) pts[i]
+      · rfl
+      · exact absurd h (by simpa using hc h0)
+  have hget : pts.getD (i - 1) default = pts[i - 1]'(by omega) := by
+    simp [Array.getD, show i - 1 < pts.size by omega]
+  rw [hget] at hcond
+  cases h : Verified.Geo.WalkWalls.edgeEnters (qOf (pts[i - 1]'(by omega))) (qOf pts[i]) r
+  · rfl
+  · have : entersWall walls (pts[i - 1]'(by omega)) pts[i] = true :=
+      Array.any_eq_true'.mpr ⟨r, hr, h⟩
+    rw [this] at hcond; exact absurd hcond (by simp)
+
 /-- Resolve one state's display geometry. Sequence-aware: the train and
 `unknown` connectors read the previous resolved episode and the next state's
-entry point, so this must be folded in order. -/
-def resolveEpisode (st : State) (index : Nat) (states : Array State) (segments : Array Seg)
+entry point, so this must be folded in order.
+Before the walls (`resolveEpisode`). -/
+def resolveEpisodeLine (st : State) (index : Nat) (states : Array State) (segments : Array Seg)
     (points : Array Fix) (resolved : Array Episode) (rawFixes : Option (Array RawFix))
     : Episode := Id.run do
   let mode := st.mode
@@ -401,6 +467,34 @@ def resolveEpisode (st : State) (index : Nat) (states : Array State) (segments :
     return base #[] "tentative" none
 
   return base (despike (windowFixes.map toLatLon)) "raw" none
+
+/-- The walls of the legs a state covers. -/
+def wallsOf (segments : Array Seg) (st : State) : Array (Array Verified.Geo.QPt) :=
+  (coveringSegs segments st).flatMap (·.walkWalls)
+
+/-- Resolve one state's display geometry (`resolveEpisodeLine`); a walk's line
+then goes through its legs' walls (`guardWalls`). -/
+def resolveEpisode (st : State) (index : Nat) (states : Array State) (segments : Array Seg)
+    (points : Array Fix) (resolved : Array Episode) (rawFixes : Option (Array RawFix))
+    : Episode :=
+  let ep := resolveEpisodeLine st index states segments points resolved rawFixes
+  if st.mode == "walking" then { ep with points := guardWalls (wallsOf segments st) ep.points }
+  else ep
+
+/-- **A walk's drawn line enters a wall only where it is dashed**: every edge of
+a walking episode that arrives at a vertex not marked `inferred` enters none of
+the walls of the legs the state covers. -/
+theorem resolveEpisode_walls (st : State) (index : Nat) (states : Array State)
+    (segments : Array Seg) (points : Array Fix) (resolved : Array Episode)
+    (rawFixes : Option (Array RawFix)) (hw : st.mode = "walking") (i : Nat)
+    (hi : i < (resolveEpisode st index states segments points resolved rawFixes).points.size)
+    (h0 : 0 < i)
+    (hs : ((resolveEpisode st index states segments points resolved rawFixes).points[i]).inferred = false) :
+    ∀ r ∈ wallsOf segments st, Verified.Geo.WalkWalls.edgeEnters
+      (qOf ((resolveEpisode st index states segments points resolved rawFixes).points[i - 1]'(by omega)))
+      (qOf (resolveEpisode st index states segments points resolved rawFixes).points[i]) r = false := by
+  simp only [resolveEpisode, hw] at hi hs ⊢
+  exact guardWalls_solid _ _ i hi h0 hs
 
 /-- Resolve a display geometry for every state, in order. -/
 def buildEpisodes (states : Array State) (segments : Array Seg) (points : Array Fix)

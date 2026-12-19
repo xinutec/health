@@ -17,7 +17,7 @@ import { MatCheckboxModule } from "@angular/material/checkbox";
 import * as L from "leaflet";
 import { modeStyle } from "../../modes";
 import { displayTzAt, type EpisodeGeometry, type LatestFix, type VelocityData } from "../../services/health.service";
-import { INFERRED_NOTE, sourceLabel } from "./map.labels";
+import { INFERRED_NOTE, WALLED_NOTE, sourceLabel } from "./map.labels";
 import { lineRuns } from "./map.lines";
 
 /** Longest gap (m) between two episodes' drawn ends that still joins the next
@@ -133,6 +133,7 @@ export class MapComponent implements OnDestroy {
 		kind: EpisodeGeometry["kind"] | "live";
 		place?: string;
 		inferred?: boolean;
+		walled?: boolean;
 	}[] = [];
 	/** The day key the view was last fitted to. Keyed on the DAY (not the data
 	 *  object), so refetching the same day — toggling walk-snap, pull-to-refresh,
@@ -225,6 +226,7 @@ export class MapComponent implements OnDestroy {
 					place: ep.place,
 					// A vertex at either end of a dashed edge explains the dashes.
 					inferred: p.inferred === true || ep.points[i + 1]?.inferred === true,
+					walled: p.walled === true || ep.points[i + 1]?.walled === true,
 				});
 			}
 			if (ep.kind === "anchor") {
@@ -427,7 +429,11 @@ export class MapComponent implements OnDestroy {
 		// here at runtime even though the compiler thinks the lookup is total.
 		const source = sourceLabel(best.kind, best.mode);
 		const placeLine = best.place ? `<br><i>${best.place}</i>` : "";
-		const inferredLine = best.inferred ? `${INFERRED_NOTE}<br>` : "";
+		const inferredLine = best.walled
+			? `${WALLED_NOTE}<br>`
+			: best.inferred
+				? `${INFERRED_NOTE}<br>`
+				: "";
 		const html =
 			`<div style="font:13px/1.5 system-ui">` +
 			`<b>${coord}</b>${placeLine}<br>` +

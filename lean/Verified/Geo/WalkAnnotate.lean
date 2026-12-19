@@ -80,6 +80,9 @@ structure Flags where
   recon : Bool := true
   refine : Bool := true
   buildingEscape : Bool := true
+  /-- Record the line after each drawing stage on the segment (`walkStages`),
+  drawing afresh rather than from memory. An instrument's switch. -/
+  stages : Bool := false
   deriving Inhabited, BEq, Repr
 
 /-- Which line the leg draws. `matcher` is production; `recon` is the
@@ -658,14 +661,27 @@ def walkMemoKey (draw : Draw) (flags : Flags) (inWin : Array PedFix) (ways : Arr
   let k := k.arr (fun k (r : Int × Float) => (k.int r.1).float r.2) stepRows
   k.render
 
+/-- The places that show he was in a building: the stays at the walk's ends
+(`WalkEvidence`'s anchors). -/
+def wallStays (ev : WalkEvidence) : Array (Float × Float) :=
+  #[ev.start, ev.finish].filterMap (·.map fun a => (a.lat, a.lon))
+
 /-- One walk's drawing, from exactly the inputs `walkMemoKey` hashes: a new
     input must become an argument here and so a field of the key. `env`
     contributes code only, which the host versions by the binary. -/
-def drawWalk (env : Env) (draw : Draw) (flags : Flags) (inWin : Array PedFix) (ways : Array Way)
+def drawWalkStaged (env : Env) (draw : Draw) (flags : Flags) (inWin : Array PedFix) (ways : Array Way)
     (buildings : Array Ring) (stepsWalked : Option Float) (ev : WalkEvidence)
-    (cascadeName : Option String) (stepRows : Array (Int × Float) := #[]) : WalkPatch := Id.run do
+    (cascadeName : Option String) (stepRows : Array (Int × Float) := #[]) :
+    WalkPatch × Array (String × Array TPt) := Id.run do
   let clean := dropUncertain (despike inWin)
   let held := hold clean
+  -- The line after each stage, for `Flags.stages`; the matcher's own two lines
+  -- cost a second match, so only then.
+  let mut stages : Array (String × Array TPt) := #[]
+  if flags.stages then
+    match env.matcher ((holdUnwalkable clean).map PedFix.pathPt) ways buildings with
+    | some r => stages := (stages.push ("matcher.path", r.path)).push ("matcher.coarse", r.coarsePath)
+    | none => pure ()
   -- The walk's one badness context (way grid and footprint grid), for the
   -- display gate, the corrector and the passage snap alike. A thunk, so the
   -- recon arm without building escape never builds it.
@@ -678,18 +694,22 @@ def drawWalk (env : Env) (draw : Draw) (flags : Flags) (inWin : Array PedFix) (w
       (d, false, s, none, #[], s)
     | .matcher => drawMatcher env flags ways buildings badCtx.get clean held ev cascadeName
   let mut drawn := drawn0
+  stages := stages.push ((if smoothed0 then "drawn.smoothed" else if useMatch then "drawn.matched" else "drawn.raw"), drawn0)
   let mut corrected := false
   if flags.buildingEscape && !buildings.isEmpty then
     let budget := stepsWalked.map (· * STEP_STRIDE_M * STEP_SLACK_RATIO)
     let fixed := env.correct drawn badCtx.get budget
     corrected := changed drawn fixed
-    if corrected then drawn := fixed
+    if corrected then
+      drawn := fixed
+      stages := stages.push ("correct", drawn)
     -- The passage snap runs last, on the final line, so it cannot
     -- perturb the gate's or the corrector's accept/reject decisions.
     let snapped := env.snapPassages drawn badCtx.get
     if changed drawn snapped then
       drawn := snapped
       corrected := true
+      stages := stages.push ("passages", drawn)
   -- The matched line's unbacked edges go round by the map: last of all, so no
   -- decision above reads the result. A raw line is left alone: repaired, it
   -- would ship as matched and take the vetoed route's road names.
@@ -701,6 +721,7 @@ def drawWalk (env : Env) (draw : Draw) (flags : Flags) (inWin : Array PedFix) (w
     if changed drawn backed then
       drawn := backed
       corrected := true
+      stages := stages.push ("backEdges", drawn)
   -- What is still unbacked is drawn dashed. A leg that ships no line is drawn
   -- from its fixes, so its spans are read off those.
   let ships := smoothed0 || useMatch || corrected
@@ -721,14 +742,20 @@ def drawWalk (env : Env) (draw : Draw) (flags : Flags) (inWin : Array PedFix) (w
   -- the matcher's line, so it can show what the matcher wanted where it was
   -- overridden.
   if smoothed0 then
-    return WalkPatch.smoothed drawn wayUm unbacked
+    return (WalkPatch.smoothed drawn wayUm unbacked, stages)
   else if useMatch || corrected then
     -- When the full match ships, its own route names the leg; the corrector
     -- only escapes buildings locally. A route on no named way keeps the
     -- cascade's name.
-    return WalkPatch.matched drawn matchName wayUm unbacked
+    return (WalkPatch.matched drawn matchName wayUm unbacked, stages)
   else
-    return WalkPatch.plain matchName wayUm unbacked
+    return (WalkPatch.plain matchName wayUm unbacked, stages)
+
+/-- `drawWalkStaged` without its stages: what the memo holds. -/
+def drawWalk (env : Env) (draw : Draw) (flags : Flags) (inWin : Array PedFix) (ways : Array Way)
+    (buildings : Array Ring) (stepsWalked : Option Float) (ev : WalkEvidence)
+    (cascadeName : Option String) (stepRows : Array (Int × Float) := #[]) : WalkPatch :=
+  (drawWalkStaged env draw flags inWin ways buildings stepsWalked ev cascadeName stepRows).1
 
 /--
 Attach `walkMatchedPath` / `walkSmoothedPath` to every walking leg the evidence
@@ -766,7 +793,12 @@ def annotateWalkMatches (segments : Array Seg) (displayFixes : Array PedFix)
       else
         -- From here on a buildings read was made for this ground, and every
         -- branch below says so — including the ones that keep the raw line.
-        let seg := { seg with walkBuildingsMeasured := some measured }
+        -- The outlines the leg's line may not enter, from the whole disc: the
+        -- episode may draw the raw fixes, beyond the matcher's band.
+        let walls := Verified.Geo.WalkWalls.walls (buildings.map (·.map fun b => (b.lat, b.lon)))
+          (ways.map fun w => w.coords.map fun c => (c.lat, c.lon))
+          (wallStays (evidenceFor segments si none))
+        let seg := { seg with walkBuildingsMeasured := some measured, walkWalls := walls }
         let clean := dropUncertain (despike p.inWin)
         if clean.size < MIN_LEG_FIXES then
           out := out.push seg
@@ -788,11 +820,16 @@ def annotateWalkMatches (segments : Array Seg) (displayFixes : Array PedFix)
             decide (sp.ts > seg.startTs - 60) && decide (sp.ts ≤ seg.endTs)).toArray.map
               fun sp => (sp.ts, sp.steps)
           let key := walkMemoKey draw flags p.inWin ways buildings stepsWalked ev seg.wayName stepRows
-          let patch : WalkPatch := match env.memoGet key with
-            | some pt => pt
-            | none => env.memoPut key
-                (drawWalk env draw flags p.inWin ways buildings stepsWalked ev seg.wayName stepRows)
-          out := out.push (patch.apply seg)
+          if flags.stages then
+            let (patch, stages) :=
+              drawWalkStaged env draw flags p.inWin ways buildings stepsWalked ev seg.wayName stepRows
+            out := out.push { patch.apply seg with walkStages := stages }
+          else
+            let patch : WalkPatch := match env.memoGet key with
+              | some pt => pt
+              | none => env.memoPut key
+                  (drawWalk env draw flags p.inWin ways buildings stepsWalked ev seg.wayName stepRows)
+            out := out.push (patch.apply seg)
     | _, _, _ => out := out.push seg
   return out
 

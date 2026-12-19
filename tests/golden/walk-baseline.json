@@ -14,7 +14,7 @@
     {
       "startTs": 1777458660,
       "budgetM": 1352.25,
-      "inferredM": 969.4675210091553,
+      "inferredM": 1193.4070485668717,
       "lenM": 1708.6755416153403,
       "offPathM": 425.7022485320429,
       "p90M": null,
@@ -25,7 +25,7 @@
     {
       "startTs": 1777472280,
       "budgetM": 1619.25,
-      "inferredM": 0.0,
+      "inferredM": 131.6134156734579,
       "lenM": 557.9934065338035,
       "offPathM": 0.0,
       "p90M": null,
@@ -47,7 +47,7 @@
     {
       "startTs": 1777477860,
       "budgetM": 1499.25,
-      "inferredM": 0.0,
+      "inferredM": 75.84542114852688,
       "lenM": 1551.9289101758764,
       "offPathM": 0.0,
       "p90M": null,
@@ -106,7 +106,7 @@
     {
       "startTs": 1778429700,
       "budgetM": 2317.5,
-      "inferredM": 351.41799700393057,
+      "inferredM": 386.26390921655275,
       "lenM": 2376.5980120388876,
       "offPathM": 43.02523973966084,
       "p90M": null,
@@ -266,7 +266,7 @@
     {
       "startTs": 1778782494,
       "budgetM": 792.75,
-      "inferredM": 0.0,
+      "inferredM": 55.5837817379413,
       "lenM": 850.5711338683358,
       "offPathM": 0.0,
       "p90M": null,
@@ -424,7 +424,7 @@
     {
       "startTs": 1778948362,
       "budgetM": 622.5,
-      "inferredM": 0.0,
+      "inferredM": 18.335938947344115,
       "lenM": 328.11198546939573,
       "offPathM": 0.0,
       "p90M": null,
@@ -435,7 +435,7 @@
     {
       "startTs": 1778957520,
       "budgetM": 359.25,
-      "inferredM": 0.0,
+      "inferredM": 18.230822063143503,
       "lenM": 363.967689613716,
       "offPathM": 0.0,
       "p90M": null,
@@ -536,7 +536,7 @@
     {
       "startTs": 1779021540,
       "budgetM": 388.5,
-      "inferredM": 0.0,
+      "inferredM": 10.816155940444528,
       "lenM": 156.58357943468798,
       "offPathM": 0.0,
       "p90M": null,
@@ -582,7 +582,7 @@
     {
       "startTs": 1779101565,
       "budgetM": 1407.0,
-      "inferredM": 0.0,
+      "inferredM": 52.9609625311644,
       "lenM": 1461.7681447985872,
       "offPathM": 0.0,
       "p90M": null,
@@ -593,7 +593,7 @@
     {
       "startTs": 1779111540,
       "budgetM": 1640.25,
-      "inferredM": 0.0,
+      "inferredM": 28.49816811349286,
       "lenM": 1491.3740918943327,
       "offPathM": 0.0,
       "p90M": null,
@@ -604,7 +604,7 @@
     {
       "startTs": 1779115020,
       "budgetM": 1347.0,
-      "inferredM": 0.0,
+      "inferredM": 23.499358674269846,
       "lenM": 1423.3170768324296,
       "offPathM": 0.0,
       "p90M": null,
@@ -661,7 +661,7 @@
     {
       "startTs": 1779295800,
       "budgetM": 1104.0,
-      "inferredM": 124.79364751660938,
+      "inferredM": 191.49551601578747,
       "lenM": 894.7108995255551,
       "offPathM": 1.9680207311364917,
       "p90M": null,
@@ -716,7 +716,7 @@
     {
       "startTs": 1779307020,
       "budgetM": 912.0,
-      "inferredM": 206.62416160731962,
+      "inferredM": 216.9142717838745,
       "lenM": 1127.2296694820545,
       "offPathM": 1.7150183627591427,
       "p90M": null,
@@ -817,7 +817,7 @@
     {
       "startTs": 1779478500,
       "budgetM": 99.75,
-      "inferredM": 0.0,
+      "inferredM": 21.88424389672634,
       "lenM": 157.93469928610375,
       "offPathM": 0.0,
       "p90M": null,
@@ -1047,7 +1047,7 @@
     {
       "startTs": 1781525258,
       "budgetM": 246.75,
-      "inferredM": 0.0,
+      "inferredM": 87.59438004675184,
       "lenM": 257.28707153075095,
       "offPathM": 56.67173416103084,
       "p90M": null,
@@ -1137,7 +1137,7 @@
     {
       "startTs": 1781608418,
       "budgetM": 199.5,
-      "inferredM": 0.0,
+      "inferredM": 24.689098028392912,
       "lenM": 239.67576215088823,
       "offPathM": 19.751277571268606,
       "p90M": null,
@@ -1159,7 +1159,7 @@
     {
       "startTs": 1781623020,
       "budgetM": 723.0,
-      "inferredM": 0.0,
+      "inferredM": 6.511987238355344,
       "lenM": 698.1745796304162,
       "offPathM": 0.0,
       "p90M": null,
@@ -1420,7 +1420,7 @@
     {
       "startTs": 1782202440,
       "budgetM": 876.75,
-      "inferredM": 0.0,
+      "inferredM": 49.70243851888553,
       "lenM": 468.9902906077063,
       "offPathM": 33.797658192842164,
       "p90M": null,
@@ -1466,7 +1466,7 @@
     {
       "startTs": 1782292785,
       "budgetM": 139.5,
-      "inferredM": 0.0,
+      "inferredM": 10.281670931770105,
       "lenM": 221.42100823163,
       "offPathM": 0.0,
       "p90M": null,
@@ -1578,7 +1578,7 @@
     {
       "startTs": 1782642900,
       "budgetM": 339.75,
-      "inferredM": 0.0,
+      "inferredM": 15.256895772774367,
       "lenM": 353.23160415623346,
       "offPathM": 0.0,
       "p90M": null,
@@ -1905,7 +1905,7 @@
     {
       "startTs": 1783351560,
       "budgetM": 323.25,
-      "inferredM": 0.0,
+      "inferredM": 61.55853531205248,
       "lenM": 284.199532090487,
       "offPathM": 0.0,
       "p90M": null,
@@ -2017,7 +2017,7 @@
     {
       "startTs": 1783442820,
       "budgetM": 794.25,
-      "inferredM": 34.609855639166796,
+      "inferredM": 51.75890451068284,
       "lenM": 763.6783287928072,
       "offPathM": 27.02058180369817,
       "p90M": null,
@@ -2096,7 +2096,7 @@
     {
       "startTs": 1783685901,
       "budgetM": 762.0,
-      "inferredM": 0.0,
+      "inferredM": 51.34030344397432,
       "lenM": 787.5260947326802,
       "offPathM": 0.0,
       "p90M": null,
@@ -2107,7 +2107,7 @@
     {
       "startTs": 1783696560,
       "budgetM": 795.75,
-      "inferredM": 0.0,
+      "inferredM": 36.807118511452565,
       "lenM": 649.4930800896932,
       "offPathM": 0.0,
       "p90M": null,
@@ -2186,7 +2186,7 @@
     {
       "startTs": 1783852574,
       "budgetM": 153.75,
-      "inferredM": 0.0,
+      "inferredM": 17.22038158401434,
       "lenM": 245.1985027777823,
       "offPathM": 0.0,
       "p90M": null,
@@ -2480,7 +2480,7 @@
     {
       "startTs": 1784280662,
       "budgetM": 637.5,
-      "inferredM": 67.20680609337123,
+      "inferredM": 123.09631625058262,
       "lenM": 842.129376871324,
       "offPathM": 0.0,
       "p90M": null,
@@ -2491,7 +2491,7 @@
     {
       "startTs": 1784298780,
       "budgetM": 717.0,
-      "inferredM": 0.0,
+      "inferredM": 31.327028878604427,
       "lenM": 694.3776398871216,
       "offPathM": 0.0,
       "p90M": null,
@@ -2537,7 +2537,7 @@
     {
       "startTs": 1784452869,
       "budgetM": 729.0,
-      "inferredM": 0.0,
+      "inferredM": 47.64020129505967,
       "lenM": 817.845029321331,
       "offPathM": 0.0,
       "p90M": null,
@@ -2695,7 +2695,7 @@
     {
       "startTs": 1785487380,
       "budgetM": 392.25,
-      "inferredM": 0.0,
+      "inferredM": 10.966170640123263,
       "lenM": 351.2300170657555,
       "offPathM": 0.0,
       "p90M": null,
@@ -2978,7 +2978,7 @@
     {
       "startTs": 1786187448,
       "budgetM": 275.25,
-      "inferredM": 0.0,
+      "inferredM": 140.65673786081464,
       "lenM": 262.35149621918566,
       "offPathM": 0.0,
       "p90M": null,
@@ -2989,7 +2989,7 @@
     {
       "startTs": 1786201920,
       "budgetM": 350.25,
-      "inferredM": 0.0,
+      "inferredM": 33.694055601191714,
       "lenM": 302.6564515491737,
       "offPathM": 1.9820032706583361,
       "p90M": null,
@@ -3068,7 +3068,7 @@
     {
       "startTs": 1786283596,
       "budgetM": 292.5,
-      "inferredM": 0.0,
+      "inferredM": 48.62970313175667,
       "lenM": 259.38724663513455,
       "offPathM": 0.0,
       "p90M": null,
@@ -3079,7 +3079,7 @@
     {
       "startTs": 1786291440,
       "budgetM": 4444.5,
-      "inferredM": 0.0,
+      "inferredM": 37.58556346230405,
       "lenM": 4010.966749579974,
       "offPathM": 0.0,
       "p90M": null,
@@ -3411,7 +3411,7 @@
     {
       "startTs": 1788699308,
       "budgetM": 1691.25,
-      "inferredM": 0.0,
+      "inferredM": 30.66626337755017,
       "lenM": 1677.8520009144954,
       "offPathM": 1.9888876878727972,
       "p90M": null,
@@ -3501,7 +3501,7 @@
     {
       "startTs": 1789408500,
       "budgetM": 744.0,
-      "inferredM": 0.0,
+      "inferredM": 43.53809583417381,
       "lenM": 653.5271502856116,
       "offPathM": 0.0,
       "p90M": null,
@@ -3615,7 +3615,7 @@
     {
       "startTs": 1790510170,
       "budgetM": 573.0,
-      "inferredM": 0.0,
+      "inferredM": 5.47322152299833,
       "lenM": 639.1535485206855,
       "offPathM": 0.0,
       "p90M": null,
@@ -3626,7 +3626,7 @@
     {
       "startTs": 1790520540,
       "budgetM": 616.5,
-      "inferredM": 0.0,
+      "inferredM": 25.589759104528937,
       "lenM": 718.4410005153321,
       "offPathM": 0.0,
       "p90M": null,
@@ -3694,7 +3694,7 @@
     {
       "startTs": 1790776200,
       "budgetM": 902.25,
-      "inferredM": 0.0,
+      "inferredM": 41.667098251113714,
       "lenM": 948.4326122288171,
       "offPathM": 0.0,
       "p90M": null,
@@ -3740,7 +3740,7 @@
     {
       "startTs": 1790844840,
       "budgetM": 258.0,
-      "inferredM": 0.0,
+      "inferredM": 42.89283518329806,
       "lenM": 282.01029440193014,
       "offPathM": 0.0,
       "p90M": null,
@@ -3841,7 +3841,7 @@
     {
       "startTs": 1790944080,
       "budgetM": 345.0,
-      "inferredM": 0.0,
+      "inferredM": 32.806743974938726,
       "lenM": 308.55746610413144,
       "offPathM": 0.0,
       "p90M": null,
@@ -3988,7 +3988,7 @@
     {
       "startTs": 1791115980,
       "budgetM": 4772.25,
-      "inferredM": 0.0,
+      "inferredM": 5.132811166552822,
       "lenM": 5051.123782507164,
       "offPathM": 0.0,
       "p90M": null,
@@ -4227,7 +4227,7 @@
     {
       "startTs": 1791443580,
       "budgetM": 268.5,
-      "inferredM": 0.0,
+      "inferredM": 28.15746065873136,
       "lenM": 254.5849913540906,
       "offPathM": 0.0,
       "p90M": null,
@@ -4249,7 +4249,7 @@
     {
       "startTs": 1791463380,
       "budgetM": 810.0,
-      "inferredM": 0.0,
+      "inferredM": 76.66604336842298,
       "lenM": 715.0792869460154,
       "offPathM": 0.0,
       "p90M": null,
@@ -4315,7 +4315,7 @@
     {
       "startTs": 1791485748,
       "budgetM": 59.25,
-      "inferredM": 0.0,
+      "inferredM": 19.72292549376109,
       "lenM": 94.63484012816693,
       "offPathM": 0.0,
       "p90M": null,
@@ -4372,7 +4372,7 @@
     {
       "startTs": 1791731985,
       "budgetM": 380.25,
-      "inferredM": 0.0,
+      "inferredM": 50.312256568335336,
       "lenM": 567.1904760724813,
       "offPathM": 0.0,
       "p90M": null,
@@ -4534,7 +4534,7 @@
     {
       "startTs": 1792927500,
       "budgetM": 316.5,
-      "inferredM": 0.0,
+      "inferredM": 5.0946129252424655,
       "lenM": 132.48978907801265,
       "offPathM": 0.0,
       "p90M": null,
@@ -4545,7 +4545,7 @@
     {
       "startTs": 1792938900,
       "budgetM": 326.25,
-      "inferredM": 0.0,
+      "inferredM": 29.00820645912784,
       "lenM": 305.71655989631483,
       "offPathM": 0.0,
       "p90M": null,
@@ -4659,7 +4659,7 @@
     {
       "startTs": 1793533620,
       "budgetM": 2766.0,
-      "inferredM": 230.27382298779952,
+      "inferredM": 339.54007006730933,
       "lenM": 3110.6675101579476,
       "offPathM": 15.021170167497733,
       "p90M": null,
@@ -4681,7 +4681,7 @@
     {
       "startTs": 1793542500,
       "budgetM": 744.75,
-      "inferredM": 0.0,
+      "inferredM": 142.55487479510683,
       "lenM": 846.0262613527731,
       "offPathM": 1.9447437316157439,
       "p90M": null,
@@ -4839,7 +4839,7 @@
     {
       "startTs": 1794148500,
       "budgetM": 284.25,
-      "inferredM": 0.0,
+      "inferredM": 36.26342984736364,
       "lenM": 257.6355582242783,
       "offPathM": 0.0,
       "p90M": null,
@@ -4997,7 +4997,7 @@
     {
       "startTs": 1794849566,
       "budgetM": 2472.0,
-      "inferredM": 697.2963086848224,
+      "inferredM": 770.2546299500116,
       "lenM": 2907.8651632302203,
       "offPathM": 27.540279487157097,
       "p90M": null,
@@ -5043,7 +5043,7 @@
     {
       "startTs": 1795880040,
       "budgetM": 602.25,
-      "inferredM": 121.72193331332161,
+      "inferredM": 127.51046540138081,
       "lenM": 456.5298718492579,
       "offPathM": 0.0,
       "p90M": null,
