@@ -72,7 +72,14 @@ def matchRideWhy (fixes : Array (Float × Float × Float)) (ways : Array RailWay
     | some r =>
       if !r.unbacked.isEmpty then
         let secs := r.unbacked.foldl (init := (0 : Int)) fun s (a, b) => s + (b - a)
-        .error s!"{r.unbacked.size} step(s) cross a hole in the network ({secs} s)"
+        -- Which kind of hole: none left without the speed bound means a route
+        -- exists but is longer than the ride's fastest step allows.
+        let unbound := qMatchTrajectory q qWays #[] { RAIL_QPROFILE with boundBySpeed := false }
+        let kind := match unbound with
+          | some r2 => if r2.unbacked.isEmpty then "a route exists, longer than the ride's speed allows"
+                       else s!"{r2.unbacked.size} with no route at any speed"
+          | none => "no match at any speed"
+        .error s!"{r.unbacked.size} step(s) cross a hole in the network ({secs} s; {kind})"
       else if r.path.size < 2 then .error "the matched path is a single point"
       else .ok (r.path.map fun q => let p := fromQ q; (p.lat, p.lon, p.ts))
 
@@ -140,5 +147,13 @@ private def KM_EAST : Float := 0.0145
 #guard whyOf (matchRideWhy ride #[]) == "no train-carrying ways near the ride"
 #guard whyOf (matchRideWhy (ride.extract 0 2) #[lineNS]) == "2 fix(es); the match needs 3"
 #guard whyOf (matchRideWhy ride #[lineNS]) == ""
+-- The line broken for 400 m between the third and fourth fix: a hole no speed
+-- closes.
+private def GAP_FROM : Nat := 13
+private def GAP_TO : Nat := 16
+private def broken : Array RailWay :=
+  #[{ lineNS with coords := lineNS.coords.extract 0 GAP_FROM },
+    { lineNS with coords := lineNS.coords.extract GAP_TO lineNS.coords.size }]
+#guard (whyOf (matchRideWhy ride broken)).endsWith "with no route at any speed)"
 
 end Verified.Geo.RailMatch
