@@ -21,7 +21,10 @@ lines the one the fixes follow is drawn, where the station-anchored snap below
 takes the shortest path between the stations. The match refuses a ride rather
 than guess: under three fixes, over two fifths of them more than 50 m from any
 track (the scatter below), or a step no route joins. A refused ride, with its
-reason in the job's log, falls back to the snap.
+reason in the job's log, falls back to the snap. The rail profile has no
+corridor penalty: fixes an hour apart would hold the route to the straight
+chord between them, and filing those chords grew with the square of the gap
+(it refused every long ride on 12-17).
 
 ## Station-anchored algorithm
 

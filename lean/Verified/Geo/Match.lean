@@ -1590,11 +1590,18 @@ def qAppendInterpolated (out verts : Array QPt) (startTs endTs : Int) : Array QP
 def qMatchTrajectory (fixes : Array QPt) (ways : Array QWay)
     (buildings : Array (Array QPt)) (P : QMatchProfile) : Option QMatchResult := Id.run do
   if fixes.size < P.minFixes then return none
+  -- A profile with no corridor penalty (`corridorMaxPenalty ≤ 1`) weighs every
+  -- edge alike wherever it lies, so it files no chords and has no grid to
+  -- budget; its candidate index still takes the fixes' latitude bound.
+  let flat := P.corridorMaxPenalty ≤ 1
   -- A corridor whose grid would exceed the budget is declined and the leg drawn
   -- from its fixes: fixes kilometres apart give nothing to hold to, and the grid
   -- grows with the square of the gap.
-  if corridorEntries fixes P.corridorFarUm > CORRIDOR_MAX_ENTRIES then return none
-  let co := mkQCorridor fixes P.corridorNearUm P.corridorFarUm P.corridorMaxPenalty
+  if !flat && corridorEntries fixes P.corridorFarUm > CORRIDOR_MAX_ENTRIES then return none
+  let co := if flat then
+      { mkQCorridor #[] P.corridorNearUm P.corridorFarUm P.corridorMaxPenalty with
+        cmin := corridorCmin fixes }
+    else mkQCorridor fixes P.corridorNearUm P.corridorFarUm P.corridorMaxPenalty
   let bld : Option QBuildings :=
     if P.buildingCrossFactor > 1 && buildings.size > 0 then
       some (mkQBuildings buildings fixes P.buildingCrossFactor P.buildingSupportUm)

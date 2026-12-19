@@ -20,34 +20,35 @@ whole or not at all, and a chord in it would read as track.
 
 namespace Verified.Geo.RailMatch
 
-open Verified.Geo (QPt QWay QMatchProfile ROAD_QPROFILE qMatchTrajectory corridorEntries
-  CORRIDOR_MAX_ENTRIES mkQCorridor buildQGraphFast mkQSegIndex qCandidatesForFixFast)
+open Verified.Geo (QPt QWay QMatchProfile ROAD_QPROFILE qMatchTrajectory
+  mkQCorridor buildQGraphFast mkQSegIndex qCandidatesForFixFast)
 open Verified.Geo.WalkMatchAdapt (toQ fromQ)
 open Verified.Geo.RailSnap (RailWay isRailSubtype)
 
-/-- The road profile with no way-switch prior: OSM cuts a line into a way per
-bridge and switch, and maps each direction of a double track as its own way,
-so changing way is not changing track. -/
+/-- The road profile with no way-switch prior and no corridor penalty. OSM cuts
+a line into a way per bridge and switch, and maps each direction of a double
+track as its own way, so changing way is not changing track. A train's fixes
+can be an hour apart, and the corridor would hold its route to the straight
+chord between them; the step's route length against the fixes' distance, and
+the ride's own top speed (`boundBySpeed`), already weigh a route. -/
 def RAIL_QPROFILE : QMatchProfile :=
-  { ROAD_QPROFILE with wayContinuityNats := 0, buildingCrossFactor := 1 }
+  { ROAD_QPROFILE with wayContinuityNats := 0, buildingCrossFactor := 1, corridorMaxPenalty := 1 }
 
 /-- The train-carrying ways, in the matcher's grid. -/
 def railWaysToQ (ways : Array RailWay) : Array QWay :=
   (ways.filter (fun w => isRailSubtype w.subtype)).map fun w =>
     { coords := w.coords.map fun p => toQ p.lat p.lon, name := w.name }
 
-/-- Why `qMatchTrajectory` answers `none` for these fixes: its early refusals,
-checked in its own order, else the chain itself (no run of routes joins the
+/-- Why `qMatchTrajectory` answers `none` for these fixes under the rail profile
+(flat: no corridor grid): its early refusals, checked in its own order, else the chain itself (no run of routes joins the
 fixes at the ride's speed, or the path is longer than the fixes allow). Read
 only for the rail job's log. -/
 def refusal (fixes : Array QPt) (ways : Array QWay) : String := Id.run do
   let P := RAIL_QPROFILE
   if fixes.size < P.minFixes then
     return s!"{fixes.size} fix(es); the match needs {P.minFixes}"
-  let entries := corridorEntries fixes P.corridorFarUm
-  if entries > CORRIDOR_MAX_ENTRIES then
-    return s!"fixes too far apart: the corridor grid would hold {entries} entries, over {CORRIDOR_MAX_ENTRIES}"
-  let co := mkQCorridor fixes P.corridorNearUm P.corridorFarUm P.corridorMaxPenalty
+  let co := { mkQCorridor #[] P.corridorNearUm P.corridorFarUm P.corridorMaxPenalty with
+    cmin := Verified.Geo.corridorCmin fixes }
   let graph := buildQGraphFast ways co none P.gapBridgeUm
   if graph.segments.size == 0 then return "no track in the fixes' corridor"
   let idx := mkQSegIndex graph P.radiusUm co.cmin
@@ -105,6 +106,26 @@ private def ride : Array (Float × Float × Float) :=
 
 -- No rails, no line.
 #guard matchRide ride #[] == none
+
+/-- A diagonal line about 80 km long, as one way, and three fixes on it ten
+minutes apart (a fast train between two fixes in a tunnel or a dead phone). -/
+private def DIAG_LA0 : Float := 51.5
+private def DIAG_LO0 : Float := -0.1
+private def DIAG_DLA : Float := 0.006
+private def DIAG_DLO : Float := 0.009
+private def diagonal : RailWay :=
+  { name := some "Main Line", subtype := some "rail"
+  , coords := (Array.range 101).map fun i =>
+      ⟨DIAG_LA0 + Verified.FloatConst.natToFloat i * DIAG_DLA,
+       DIAG_LO0 + Verified.FloatConst.natToFloat i * DIAG_DLO⟩ }
+private def diagRide : Array (Float × Float × Float) :=
+  #[(51.5, -0.1, 0), (51.8, 0.35, 600), (52.1, 0.8, 1200)]
+
+-- Its chords would file more corridor cells than the road profile's budget…
+#guard Verified.Geo.corridorEntries (diagRide.map fun (la, lo, ts) => toQ la lo ts)
+  RAIL_QPROFILE.corridorFarUm > Verified.Geo.CORRIDOR_MAX_ENTRIES
+-- …which the flat rail profile never files: the ride is matched on the line.
+#guard (matchRide diagRide #[diagonal]).isSome
 
 -- A refusal says why.
 private def whyOf (e : Except String α) : String :=
