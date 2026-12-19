@@ -330,6 +330,12 @@ the legs the state covers. The proof is about the outlines OSM holds: a
 building with no outline, or a leg whose buildings read was declined, has no
 walls.
 
+The display gate's building ground also counts the metres the guard would dash
+(`wallDashedM`, on the raw line and on the route as drawn): its own measure
+excuses a clip within the way tolerance of a pavement, so a raw line through
+roadside buildings read as needing no match. Corpus 12-19: 312 walks matched
+for 291, 1.1 km fewer dashed metres, stalling +0.2 km over 20 walks.
+
 The guard runs on whatever line ships and moves no vertex. The drawing itself
 still judges buildings by its own sampled rule (inside a footprint and more
 than the way tolerance from every way), which is finer than walls inside the

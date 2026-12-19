@@ -3,6 +3,7 @@ import Verified.Geo.WalkableRoute
 import Std.Data.HashMap
 import Verified.FloatConst
 import Verified.Geo.Metric
+import Verified.Geo.WalkWalls
 
 /-!
 # Building-escape walk corrector
@@ -296,6 +297,9 @@ structure BadnessCtx where
   walkable : Ways
   grid : WaySegmentGrid
   opts : CorrectOptions
+  /-- The walk's walls (`WalkWalls.walls`): what the episode's guard dashes an
+  edge for entering. -/
+  walls : Array (Array Verified.Geo.QPt) := #[]
 
 /-- Per-ring bbox, expanded by `expandM` (`0` for the bare corner router). An
     EMPTY ring yields `±∞` bounds whose midpoint is NaN, so its box compares
@@ -698,6 +702,21 @@ def densify (drawn : Array TPt) (stepM : Float) : Array TPt := Id.run do
                          a.ts + (b.ts - a.ts) * f⟩
     out := out.push drawn[i]
   return out
+
+/-- Metres of `pts` the episode's guard would dash: the edges that enter one of
+`walls` (`WalkWalls.edgeEnters`). -/
+def wallDashedM (walls : Array (Array Verified.Geo.QPt)) (pts : Array Pt) : Float := Id.run do
+  if walls.isEmpty then return 0
+  let boxes := walls.map Verified.Geo.WalkWalls.box
+  let qs := pts.map fun p => Verified.Geo.QPt.ofLatLon p.lat p.lon
+  let mut total := 0.0
+  for k in [1:pts.size] do
+    let a := qs.getD (k - 1) default
+    let b := qs.getD k default
+    if (walls.zip boxes).any fun (r, bx) =>
+        Verified.Geo.WalkWalls.boxMeets bx a b && Verified.Geo.WalkWalls.edgeEnters a b r then
+      total := total + metersBetween (pts.getD (k - 1) default) (pts.getD k default)
+  return total
 
 inductive Outcome where
   /-- case 2 accepted: routed along the streets. -/

@@ -38,7 +38,7 @@ namespace Verified.Geo.WalkAnnotate
 
 open Verified.Geo.WalkableRoute (Pt Ways)
 open Verified.Geo.OsmCorridor (Way)
-open Verified.Geo.WalkEscape (Ring TPt BadnessCtx makeBadnessCtx pathBadnessM)
+open Verified.Geo.WalkEscape (Ring TPt BadnessCtx makeBadnessCtx pathBadnessM wallDashedM)
 open Verified.Geo.WalkSmooth (WalkFix WalkEvidence countSharpTurns)
 open Verified.Geo.DisplayGate (MPt matchImprovesDisplay spliceMatchedWithDivergentRuns)
 open Verified.Geo.BiometricWindows (StepPoint stepsInWindow)
@@ -519,6 +519,25 @@ def wayUmReport (wayUm : Array (Option String × Nat)) : Array (String × Nat) :
 #guard ((wayUmReport #[(some "Park Place", 100), (none, 900), (some "Queen's Walk", 400)])[0]?.map
   (·.1)) == matchWayName #[(some "Park Place", 100), (none, 900), (some "Queen's Walk", 400)]
 
+/-- The display gate's verdict on a match of `fixes`. It and the salvage and
+refinement tests consume `coarsePath`; the detour veto's witness is the
+pedometer (steps × stride × slack); the building ground is measured on
+`coarsePath` too, so every clause judges the same line. It also counts the metres
+the episode's guard would dash (`wallDashedM`), on each line as drawn: the
+gate's own measure excuses a clip within the way tolerance of a pavement, which
+the guard does not, and the coarse line cuts corners the drawn route keeps. -/
+def gateDecision (geom : Ways) (badCtx : BadnessCtx) (fixes : Array TPt) (ev : WalkEvidence)
+    (r : MatchOut) : Verified.Geo.DisplayGate.DisplayMatchDecision :=
+  matchImprovesDisplay (fixes.map PathPt.pt) (r.coarsePath.map PathPt.pt) geom
+    WALK_NEEDS_MATCH_M WALK_MATCH_MAX_STRAY_M
+    -- The finer display line: what the veto is judging is what gets drawn.
+    (r.path.map PathPt.pt)
+    (ev.stepsWalked.map (· * STEP_STRIDE_M * STEP_SLACK_RATIO)) WALK_MATCH_MAX_STALL_M
+    WALK_MATCH_MAX_BUDGET_RATIO
+    (pathBadnessM (fixes.map PathPt.pt) badCtx + wallDashedM badCtx.walls (fixes.map PathPt.pt))
+    (pathBadnessM (r.coarsePath.map PathPt.pt) badCtx + wallDashedM badCtx.walls (r.path.map PathPt.pt))
+    WALK_MATCH_MIN_BUILDING_GAIN_M
+
 /-- One leg's line under the matcher arm: the display gate, the splice
 salvage, the de-boxing refinement and the reconstruction swap. Returns the
 line, whether a match or splice was used, whether the reconstruction replaced
@@ -535,20 +554,8 @@ private def drawMatcher (env : Env) (flags : Flags) (ways : Array Way) (building
   -- keep their own sets.
   let fixes := (holdUnwalkable clean).map PedFix.pathPt
   let result := env.matcher fixes ways buildings
-  -- The gate, the salvage and the refinement test consume `coarsePath`. The
-  -- detour veto's witness is the pedometer: steps × stride × slack.
+  let decision := result.map (gateDecision geom badCtx fixes ev)
   let stepBudget := ev.stepsWalked.map (· * STEP_STRIDE_M * STEP_SLACK_RATIO)
-  -- The building ground, measured on `coarsePath` too, so every clause judges
-  -- the same line.
-  let rawBuildingM := pathBadnessM (fixes.map PathPt.pt) badCtx
-  let decision := result.map fun r =>
-    matchImprovesDisplay (fixes.map PathPt.pt) (r.coarsePath.map PathPt.pt) geom
-      WALK_NEEDS_MATCH_M WALK_MATCH_MAX_STRAY_M
-      -- The finer display line: what the veto is judging is what gets drawn.
-      (r.path.map PathPt.pt)
-      stepBudget WALK_MATCH_MAX_STALL_M WALK_MATCH_MAX_BUDGET_RATIO
-      rawBuildingM (pathBadnessM (r.coarsePath.map PathPt.pt) badCtx)
-      WALK_MATCH_MIN_BUILDING_GAIN_M
   let mut useMatch := match decision with
     | some d => d.use
     | none => false
@@ -675,17 +682,25 @@ def drawWalkStaged (env : Env) (draw : Draw) (flags : Flags) (inWin : Array PedF
     WalkPatch × Array (String × Array TPt) := Id.run do
   let clean := dropUncertain (despike inWin)
   let held := hold clean
+  -- The walk's one badness context (way grid and footprint grid), for the
+  -- display gate, the corrector and the passage snap alike. A thunk, so the
+  -- recon arm without building escape never builds it.
+  let badCtx : Thunk BadnessCtx := Thunk.mk fun _ =>
+    { makeBadnessCtx (ways.map Way.coords) buildings {} with
+      walls := Verified.Geo.WalkWalls.walls (buildings.map (·.map fun b => (b.lat, b.lon)))
+        (ways.map fun w => w.coords.map fun c => (c.lat, c.lon)) (wallStays ev) }
   -- The line after each stage, for `Flags.stages`; the matcher's own two lines
   -- cost a second match, so only then.
   let mut stages : Array (String × Array TPt) := #[]
   if flags.stages then
-    match env.matcher ((holdUnwalkable clean).map PedFix.pathPt) ways buildings with
-    | some r => stages := (stages.push ("matcher.path", r.path)).push ("matcher.coarse", r.coarsePath)
-    | none => pure ()
-  -- The walk's one badness context (way grid and footprint grid), for the
-  -- display gate, the corrector and the passage snap alike. A thunk, so the
-  -- recon arm without building escape never builds it.
-  let badCtx : Thunk BadnessCtx := Thunk.mk fun _ => makeBadnessCtx (ways.map Way.coords) buildings {}
+    let fixes := (holdUnwalkable clean).map PedFix.pathPt
+    match env.matcher fixes ways buildings with
+    | some r =>
+      let d := gateDecision (ways.map Way.coords) badCtx.get fixes ev r
+      -- The gate's verdict rides as a stage name with no line.
+      let why := s!"gate use={d.use} offRoad={d.rawOffRoadM.round}->{d.matchedOffRoadM.round} stray={d.strayM.round} stall={d.stallM.round} detour={d.detour} building={d.rawBuildingM.round}->{d.matchedBuildingM.round}"
+      stages := ((stages.push ("matcher.path", r.path)).push ("matcher.coarse", r.coarsePath)).push (why, #[])
+    | none => stages := stages.push ("gate none", #[])
   let (drawn0, useMatch, smoothed0, matchName, wayUm, reconTimed) := match draw with
     | .recon =>
       -- The recon arm runs no matcher: an empty report means "not measured",
