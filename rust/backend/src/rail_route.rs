@@ -264,6 +264,25 @@ pub async fn match_ride(
         .context("the rail match task")?
 }
 
+/// A track's length and its longest step (km, haversine), so a chord shows in
+/// the rail job's log. Read only there.
+#[must_use]
+pub fn length_and_longest_km(path: &[Value]) -> (f64, f64) {
+    let pts: Vec<(f64, f64)> = path
+        .iter()
+        .filter_map(|p| Some((p.get("lat")?.as_f64()?, p.get("lon")?.as_f64()?)))
+        .collect();
+    let hav = |a: (f64, f64), b: (f64, f64)| {
+        let (la1, la2) = (a.0.to_radians(), b.0.to_radians());
+        let h = ((la2 - la1) / 2.0).sin().powi(2)
+            + la1.cos() * la2.cos() * ((b.1 - a.1).to_radians() / 2.0).sin().powi(2);
+        2.0 * 6371.0 * h.sqrt().asin()
+    };
+    pts.windows(2)
+        .map(|w| hav(w[0], w[1]))
+        .fold((0.0, 0.0), |(sum, top), d| (sum + d, f64::max(top, d)))
+}
+
 /// The median over `fixes` of each one's distance (m) to the polyline `path`
 /// (`{lat, lon}` points, as the cache stores them): how well a line explains
 /// a ride. Read only for the rail job's log.

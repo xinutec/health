@@ -24,7 +24,9 @@ track (the scatter below), or a step no route joins. A refused ride, with its
 reason in the job's log, falls back to the snap. The rail profile has no
 corridor penalty: fixes an hour apart would hold the route to the straight
 chord between them, and filing those chords grew with the square of the gap
-(it refused every long ride on 12-17).
+(it refused every long ride on 12-17). The fixes are the cleaned raw ones
+(`rawFixes`), not the Kalman `points`: its constant-velocity model overshoots a
+curve at 300 km/h, a median 43–94 m off the fixes and up to 839 m.
 
 ## Station-anchored algorithm
 

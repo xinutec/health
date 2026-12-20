@@ -631,7 +631,7 @@ pub(crate) const FOCUS_DEFAULT_LOOKBACK_DAYS: i64 = 180;
 /// train leg's fixes per route key, then per route its fullest ride matched by
 /// likelihood on the network along it (`Verified.Geo.RailMatch`), else the
 /// pooled fixes snapped between its stations (`Verified.Geo.RailSnap`).
-pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
+pub(crate) async fn refresh_rail_routes(window_days: i64, dry_run: bool) -> Result<()> {
     // This pod sets DB_* and NC_* and nothing else. A config that demanded
     // more is what failed `refresh-presence-log` and `refresh-focus-places` in
     // production, both times after the job had done real work.
@@ -694,8 +694,11 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
                 .get("segments")
                 .and_then(serde_json::Value::as_array)
                 .unwrap_or(&empty);
+            // The cleaned fixes, not the Kalman `points`: its constant-velocity
+            // model overshoots a curve at speed (median 43-94 m off the line,
+            // p90 to 343 m, on 300 km/h rides).
             let points = result
-                .get("points")
+                .get("rawFixes")
                 .and_then(serde_json::Value::as_array)
                 .unwrap_or(&empty);
 
@@ -801,8 +804,10 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
             Some(geom) if geom.len() >= 2 => {
                 let median = backend::rail_route::median_distance_m(&geom, &fixes)
                     .map_or_else(|| "-".to_string(), |d| format!("{d:.0} m"));
+                let (km, longest) = backend::rail_route::length_and_longest_km(&geom);
                 eprintln!(
-                    "  resolved route → {} pts; its {} historic fixes lie a median {median} from it",
+                    "  resolved route → {} pts, {km:.1} km, longest step {longest:.2} km; \
+                     its {} historic fixes lie a median {median} from it",
                     geom.len(),
                     fixes.len()
                 );
@@ -842,6 +847,15 @@ pub(crate) async fn refresh_rail_routes(window_days: i64) -> Result<()> {
         }
     }
 
+    if dry_run {
+        eprintln!(
+            "dry run: {} route geometries and {} rail area(s) not written",
+            routes.len(),
+            corridor_notes.len()
+        );
+        pool.close().await;
+        return Ok(());
+    }
     if !corridor_notes.is_empty() {
         backend::fetch_queue::record_all(&pool, &corridor_notes).await;
         eprintln!(

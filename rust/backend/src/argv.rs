@@ -148,10 +148,12 @@ pub enum Command {
         #[arg(long, value_parser = parse_date)]
         as_of: Option<chrono::NaiveDate>,
     },
-    /// fill the rail route cache
+    /// fill the rail route cache; --dry-run logs each route and writes nothing
     RefreshRailRoutes {
         #[arg(value_parser = clap::value_parser!(i64).range(1..))]
         window_days: Option<i64>,
+        #[arg(long)]
+        dry_run: bool,
     },
     /// queue the rail mirror's due tiles for extract-osm; fails when most are stale
     RefreshRailStops {

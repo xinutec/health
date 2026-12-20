@@ -44,7 +44,17 @@ fn every_production_argv_parses_as_it_did() {
     ));
     assert!(matches!(
         parse(&["refresh-rail-routes"]),
-        Ok(Command::RefreshRailRoutes { window_days: None })
+        Ok(Command::RefreshRailRoutes {
+            window_days: None,
+            dry_run: false
+        })
+    ));
+    assert!(matches!(
+        parse(&["refresh-rail-routes", "21", "--dry-run"]),
+        Ok(Command::RefreshRailRoutes {
+            window_days: Some(21),
+            dry_run: true
+        })
     ));
     assert!(matches!(
         parse(&["refresh-presence-log", "90"]),
