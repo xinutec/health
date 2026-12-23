@@ -24,6 +24,7 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use sqlx::MySqlPool;
 
+use crate::head::Fix;
 use crate::lean::FillCandidate;
 
 /// Margin (m) around a train run's fixes when reading its rail corridor: wide
@@ -133,8 +134,12 @@ pub async fn geometry(
     if fixes.is_empty() {
         return Ok(None);
     }
-    let net = std::sync::Arc::new(network(pool, key, rides).await?);
-    snap(key, start_ts, end_ts, net, fixes).await
+    let net = network(pool, key, rides).await?;
+    // The snap is seconds of Lean on a blocking pipe: off the async threads.
+    let key = key.to_string();
+    tokio::task::spawn_blocking(move || snap(&key, start_ts, end_ts, &net, &fixes))
+        .await
+        .context("the rail snap task")?
 }
 
 /// The rail network along some rides' corridors ([`corridor_boxes`]): the
@@ -224,44 +229,151 @@ pub async fn network(pool: &MySqlPool, key: &str, rides: &[Vec<(f64, f64)>]) -> 
 /// The route between the key's two stations over `net`, weighted to follow the
 /// pooled `fixes` (`RailSnap`), then over the named line alone. `None` leaves
 /// it raw.
-pub async fn snap(
+fn snap(
     key: &str,
     start_ts: f64,
     end_ts: f64,
-    net: std::sync::Arc<Network>,
-    fixes: Vec<(f64, f64)>,
+    net: &Network,
+    fixes: &[(f64, f64)],
 ) -> Result<Option<Vec<Value>>> {
-    // The snap is seconds of Lean on a blocking pipe: off the async threads.
-    let key = key.to_string();
-    tokio::task::spawn_blocking(move || {
-        for on_line in [false, true] {
-            if let Some(path) = crate::lean::rail_snap(
-                &key,
-                start_ts,
-                end_ts,
-                &net.lines,
-                &net.stations,
-                &fixes,
-                on_line,
-            )? {
-                return Ok(Some(path));
-            }
+    for on_line in [false, true] {
+        if let Some(path) = crate::lean::rail_snap(
+            key,
+            start_ts,
+            end_ts,
+            &net.lines,
+            &net.stations,
+            fixes,
+            on_line,
+        )? {
+            return Ok(Some(path));
         }
-        Ok(None)
-    })
-    .await
-    .context("the rail snap task")?
+    }
+    Ok(None)
 }
 
-/// One ride, its fixes `(lat, lon, ts)` in time order, matched on `net`
-/// (`RailMatch`).
-pub async fn match_ride(
-    net: std::sync::Arc<Network>,
-    ride: Vec<(f64, f64, f64)>,
-) -> Result<crate::lean::RailMatch> {
-    tokio::task::spawn_blocking(move || crate::lean::rail_match(&net.lines, &ride))
-        .await
-        .context("the rail match task")?
+/// A route's evidence: every ride on its label, and the rail network along
+/// them. What the nightly job works from, and what its `--dump` keeps for the
+/// rail corpus to replay.
+pub struct Route {
+    /// The `<board> → <alight>[ · <line>]` label, the cache key.
+    pub key: String,
+    /// One ride's window. The cache keeps no times, so any ride's will do for
+    /// the snap's interpolation.
+    pub start_ts: f64,
+    pub end_ts: f64,
+    /// Each ride's cleaned fixes, in time order.
+    pub rides: Vec<Vec<Fix>>,
+    pub net: Network,
+}
+
+/// A route's track, or none, and how it was found.
+pub struct Track {
+    pub geom: Option<Vec<Value>>,
+    /// The ride it was matched from, by its place in [`Route::rides`]; `None`
+    /// for a track snapped between the stations.
+    pub ride: Option<usize>,
+    /// Why each fuller ride was not matched.
+    pub refused: Vec<String>,
+}
+
+impl Route {
+    /// Every ride's fixes, pooled.
+    #[must_use]
+    pub fn fixes(&self) -> Vec<(f64, f64)> {
+        self.rides
+            .iter()
+            .flatten()
+            .map(|f| (f.lat, f.lon))
+            .collect()
+    }
+
+    /// The route's track: its fullest ride the network carries whole, matched
+    /// by likelihood (each fix weighs where the track goes), else the pooled
+    /// fixes snapped between its two stations. Seconds of Lean on a blocking
+    /// pipe: call it off the async threads.
+    pub fn track(&self) -> Result<Track> {
+        let m = crate::lean::rail_match(&self.key, &self.net.lines, &self.rides)?;
+        let (ride, geom) = match m.matched {
+            Some((ride, geom)) => (Some(ride), Some(geom)),
+            None => (
+                None,
+                snap(
+                    &self.key,
+                    self.start_ts,
+                    self.end_ts,
+                    &self.net,
+                    &self.fixes(),
+                )?,
+            ),
+        };
+        Ok(Track {
+            geom: geom.filter(|g| g.len() >= 2),
+            ride,
+            refused: m.refused,
+        })
+    }
+
+    /// ⚠ Real location data: for the golden repo or scratch, never this repo.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        use crate::fold_payload::bits;
+        let ride = |r: &Vec<Fix>| -> Vec<Value> {
+            r.iter()
+                .map(|f| serde_json::json!([f.ts, bits(f.lat), bits(f.lon), f.accuracy.map(bits)]))
+                .collect()
+        };
+        serde_json::json!({
+            "key": self.key,
+            "startTs": self.start_ts,
+            "endTs": self.end_ts,
+            "rides": self.rides.iter().map(ride).collect::<Vec<_>>(),
+            "lines": self.net.lines,
+            "stations": self.net.stations,
+        })
+    }
+
+    /// [`Route::to_json`] read back.
+    pub fn from_json(v: &Value) -> Result<Self> {
+        let list = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_array)
+                .with_context(|| format!("a rail route without `{k}`"))
+        };
+        let num = |k: &str| {
+            v.get(k)
+                .and_then(Value::as_f64)
+                .with_context(|| format!("a rail route without `{k}`"))
+        };
+        let coord =
+            |x: Option<&Value>| -> Option<f64> { Some(f64::from_bits(x?.as_str()?.parse().ok()?)) };
+        let fix = |f: &Value| {
+            Some(Fix {
+                ts: f.get(0)?.as_i64()?,
+                lat: coord(f.get(1))?,
+                lon: coord(f.get(2))?,
+                accuracy: coord(f.get(3)),
+            })
+        };
+        Ok(Self {
+            key: v
+                .get("key")
+                .and_then(Value::as_str)
+                .context("a rail route without `key`")?
+                .to_string(),
+            start_ts: num("startTs")?,
+            end_ts: num("endTs")?,
+            rides: list("rides")?
+                .iter()
+                .map(|r| r.as_array()?.iter().map(fix).collect::<Option<Vec<Fix>>>())
+                .collect::<Option<Vec<_>>>()
+                .context("a rail route's ride does not read")?,
+            net: Network {
+                lines: list("lines")?.clone(),
+                stations: list("stations")?.clone(),
+            },
+        })
+    }
 }
 
 /// A track's length and its longest step (km, haversine), so a chord shows in

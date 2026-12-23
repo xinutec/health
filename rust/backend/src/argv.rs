@@ -154,6 +154,10 @@ pub enum Command {
         window_days: Option<i64>,
         #[arg(long)]
         dry_run: bool,
+        /// keep each route's rides and rails in this directory, for the rail
+        /// corpus (real location data: never inside this repo)
+        #[arg(long, requires = "dry_run")]
+        dump: Option<std::path::PathBuf>,
     },
     /// queue the rail mirror's due tiles for extract-osm; fails when most are stale
     RefreshRailStops {

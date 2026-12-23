@@ -628,10 +628,17 @@ pub(crate) const FOCUS_FETCH_CHUNK_DAYS: i64 = 7;
 pub(crate) const FOCUS_DEFAULT_LOOKBACK_DAYS: i64 = 180;
 
 /// Each rail route's track into `rail_route_cache`: one pass pooling every
-/// train leg's fixes per route key, then per route its fullest ride matched by
-/// likelihood on the network along it (`Verified.Geo.RailMatch`), else the
-/// pooled fixes snapped between its stations (`Verified.Geo.RailSnap`).
-pub(crate) async fn refresh_rail_routes(window_days: i64, dry_run: bool) -> Result<()> {
+/// train leg's fixes per route key, then per route the fullest ride the network
+/// along it carries whole, matched by likelihood (`Verified.Geo.RailMatch`),
+/// else the pooled fixes snapped between its stations (`Verified.Geo.RailSnap`).
+///
+/// `dry_run` writes nothing to the database; `dump` keeps each route's evidence
+/// ([`backend::rail_route::Route::to_json`]) in that directory.
+pub(crate) async fn refresh_rail_routes(
+    window_days: i64,
+    dry_run: bool,
+    dump: Option<&std::path::Path>,
+) -> Result<()> {
     // This pod sets DB_* and NC_* and nothing else. A config that demanded
     // more is what failed `refresh-presence-log` and `refresh-focus-places` in
     // production, both times after the job had done real work.
@@ -656,8 +663,8 @@ pub(crate) async fn refresh_rail_routes(window_days: i64, dry_run: bool) -> Resu
     /// representative window. The stored geometry carries no timestamps, so any
     /// instance's window will do for the interpolation.
     struct RouteAcc {
-        /// Each ride on the key, its fixes `(lat, lon, ts)` in time order.
-        rides: Vec<Vec<(f64, f64, f64)>>,
+        /// Each ride on the key, its fixes in time order.
+        rides: Vec<Vec<backend::head::Fix>>,
         start_ts: f64,
         end_ts: f64,
     }
@@ -721,12 +728,18 @@ pub(crate) async fn refresh_rail_routes(window_days: i64, dry_run: bool) -> Resu
                 ) else {
                     continue;
                 };
-                let in_win: Vec<(f64, f64, f64)> = points
+                let in_win: Vec<backend::head::Fix> = points
                     .iter()
                     .filter_map(|p| {
-                        let t = p.get("ts")?.as_f64()?;
-                        (t >= s && t <= e)
-                            .then(|| Some((p.get("lat")?.as_f64()?, p.get("lon")?.as_f64()?, t)))?
+                        let ts = p.get("ts")?.as_i64()?;
+                        let t = ts as f64;
+                        (t >= s && t <= e).then_some(())?;
+                        Some(backend::head::Fix {
+                            ts,
+                            lat: p.get("lat")?.as_f64()?,
+                            lon: p.get("lon")?.as_f64()?,
+                            accuracy: p.get("accuracy").and_then(serde_json::Value::as_f64),
+                        })
                     })
                     .collect();
                 if in_win.is_empty() {
@@ -772,36 +785,49 @@ pub(crate) async fn refresh_rail_routes(window_days: i64, dry_run: bool) -> Resu
     // `extract-osm`: the mirror holds rails near fixes, and a ride through a
     // tunnel or an hour without a fix has none in its gap.
     let mut corridor_notes: Vec<(String, String, bool)> = Vec::new();
-    for (key, acc) in &by_route {
+    for (key, acc) in by_route {
         let rides: Vec<Vec<(f64, f64)>> = acc
             .rides
             .iter()
-            .map(|r| r.iter().map(|(la, lo, _)| (*la, *lo)).collect())
+            .map(|r| r.iter().map(|f| (f.lat, f.lon)).collect())
             .collect();
-        let fixes: Vec<(f64, f64)> = rides.iter().flatten().copied().collect();
         // Named, so a ride left unresolved can be found: station names, no
         // coordinates.
         eprintln!("route {key}:");
-        let net = std::sync::Arc::new(backend::rail_route::network(&pool, key, &rides).await?);
-        // The fullest ride, matched by likelihood: each fix weighs where the
-        // track goes, where the snap only routes between the two stations.
-        let matched = match acc.rides.iter().max_by_key(|r| r.len()) {
-            Some(ride) => backend::rail_route::match_ride(net.clone(), ride.clone()).await?,
-            None => backend::lean::RailMatch::Refused("no ride".to_string()),
+        let route = backend::rail_route::Route {
+            net: backend::rail_route::network(&pool, &key, &rides).await?,
+            key: key.clone(),
+            start_ts: acc.start_ts,
+            end_ts: acc.end_ts,
+            rides: acc.rides,
         };
-        let snapped = match matched {
-            backend::lean::RailMatch::Path(g) => {
-                eprintln!("  matched its fullest ride");
-                Some(g)
-            }
-            backend::lean::RailMatch::Refused(why) => {
-                eprintln!("  match refused ({why}); snapped instead");
-                backend::rail_route::snap(key, acc.start_ts, acc.end_ts, net.clone(), fixes.clone())
-                    .await?
-            }
-        };
-        match snapped {
-            Some(geom) if geom.len() >= 2 => {
+        if let Some(dir) = dump {
+            let name: String = key
+                .chars()
+                .map(|c| if c.is_alphanumeric() { c } else { '-' })
+                .collect();
+            let file = dir.join(format!("{name}.json"));
+            std::fs::write(&file, serde_json::to_vec(&route.to_json())?)
+                .with_context(|| format!("writing {}", file.display()))?;
+        }
+        let fixes = route.fixes();
+        let sizes: Vec<usize> = route.rides.iter().map(Vec::len).collect();
+        let track = tokio::task::spawn_blocking(move || route.track())
+            .await
+            .context("the rail track task")??;
+        for why in &track.refused {
+            eprintln!("  not matched: {why}");
+        }
+        match track.ride {
+            Some(i) => eprintln!(
+                "  matched its ride of {} fixes, of {} ride(s)",
+                sizes.get(i).copied().unwrap_or(0),
+                sizes.len()
+            ),
+            None => eprintln!("  snapped between its stations instead"),
+        }
+        match track.geom {
+            Some(geom) => {
                 let median = backend::rail_route::median_distance_m(&geom, &fixes)
                     .map_or_else(|| "-".to_string(), |d| format!("{d:.0} m"));
                 let (km, longest) = backend::rail_route::length_and_longest_km(&geom);
@@ -811,16 +837,16 @@ pub(crate) async fn refresh_rail_routes(window_days: i64, dry_run: bool) -> Resu
                     geom.len(),
                     fixes.len()
                 );
-                routes.push((key.clone(), serde_json::Value::Array(geom)));
+                routes.push((key, serde_json::Value::Array(geom)));
             }
-            _ => {
+            None => {
                 // What the day draws meanwhile: an earlier night's track, which
                 // the upsert keeps, or none (the ride is drawn as its fixes).
                 let kept: Option<String> = sqlx::query_scalar(
                     "SELECT DATE_FORMAT(computed_at, '%Y-%m-%d') FROM rail_route_cache \
                      WHERE route_key = ?",
                 )
-                .bind(key)
+                .bind(&key)
                 .fetch_optional(&pool)
                 .await
                 .with_context(|| format!("reading rail_route_cache for {key}"))?;

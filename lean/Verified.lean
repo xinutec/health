@@ -98,6 +98,7 @@ import Verified.Geo.WalkWalls
 import Verified.Geo.WalkSmooth
 import Verified.Geo.CorridorStall
 import Verified.Geo.DisplayGate
+import Verified.Geo.Retrace
 import Verified.Geo.RailMatch
 import Verified.Geo.RailSnap
 import Verified.JsNum

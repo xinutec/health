@@ -3175,20 +3175,27 @@ private def railSnapResult (j : Json) : Json :=
   | .error e => Json.mkObj [("error", Json.str e)]
   | .ok out => out
 
-/-- `railmatch`: one ride matched on the rail network (`RailMatch.matchRideWhy`).
+/-- `railmatch`: the track kept under a route's label, from the fullest of its
+rides the rail network carries whole (`RailMatch.matchRoute`).
 
-  { "ways": [ <railsnap way> ], "fixes": [[latBits, lonBits, tsBits], …] }
-→ { "path": [[latBits, lonBits, tsBits], …] } | { "path": null, "why": "…" } -/
+  { "key": string, "ways": [ <railsnap way> ],
+    "rides": [ [ [latBits, lonBits, tsBits], … ], … ] }
+ → { "path": [[latBits, lonBits, tsBits], …], "ride": n, "refused": [ why, … ] }
+ | { "path": null, "refused": [ why, … ] } -/
 private def railMatchResult (j : Json) : Json :=
   let parsed : Except String Json := do
+    let key ← (← j.getObjVal? "key").getStr?
     let ways ← (← optArr j "ways").mapM parseRailWay
-    let fixes ← (← optArr j "fixes").mapM fun f => do
-      let a ← f.getArr?
-      return (← jBits (← nth a 0), ← jBits (← nth a 1), ← jBits (← nth a 2))
-    return match Verified.Geo.RailMatch.matchRideWhy fixes ways with
-      | .error why => Json.mkObj [("path", Json.null), ("why", Json.str why)]
-      | .ok path => Json.mkObj [("path", Json.arr (path.map fun (la, lo, ts) =>
-          Json.arr #[fBits la, fBits lo, fBits ts]))]
+    let rides ← (← optArr j "rides").mapM fun r => do
+      (← r.getArr?).mapM fun f => do
+        let a ← f.getArr?
+        return (← jBits (← nth a 0), ← jBits (← nth a 1), ← jBits (← nth a 2))
+    let r := Verified.Geo.RailMatch.matchRoute key rides ways
+    let refused := ("refused", Json.arr (r.refused.toArray.map Json.str))
+    return match r.matched with
+      | none => Json.mkObj [("path", Json.null), refused]
+      | some (ride, path) => Json.mkObj [("path", Json.arr (path.map fun (la, lo, ts) =>
+          Json.arr #[fBits la, fBits lo, fBits ts])), ("ride", Json.num ride), refused]
   match parsed with
   | .error e => Json.mkObj [("error", Json.str e)]
   | .ok out => out

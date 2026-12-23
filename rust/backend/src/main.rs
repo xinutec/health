@@ -108,7 +108,11 @@ async fn main() -> Result<()> {
         C::RefreshRailRoutes {
             window_days,
             dry_run,
-        } => refresh_rail_routes(window_days.unwrap_or(RAIL_DEFAULT_WINDOW_DAYS), dry_run).await,
+            dump,
+        } => {
+            let days = window_days.unwrap_or(RAIL_DEFAULT_WINDOW_DAYS);
+            refresh_rail_routes(days, dry_run, dump.as_deref()).await
+        }
         // The nightly HSMM decoder. A numeric second argument is a day count,
         // anything else a date. `--dry-run` writes nothing: the write
         // overwrites `(user_id, date)`, the row a check compares against.

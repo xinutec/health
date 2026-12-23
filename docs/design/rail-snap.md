@@ -14,19 +14,40 @@ to the Rust or Lean symbol that does the work (#919).
 
 ## Likelihood match first
 
-`refresh-rail-routes` first matches the route's fullest ride on the rail ways
-along it (`lean/Verified/Geo/RailMatch.lean`, the road matcher's Viterbi with
-no way-switch prior): each fix weighs where the track goes, so of two parallel
+`refresh-rail-routes` first matches the route's rides on the rail ways along
+them (`lean/Verified/Geo/RailMatch.lean`, the road matcher's Viterbi with no
+way-switch prior): each fix weighs where the track goes, so of two parallel
 lines the one the fixes follow is drawn, where the station-anchored snap below
 takes the shortest path between the stations. The match refuses a ride rather
 than guess: under three fixes, over two fifths of them more than 50 m from any
-track (the scatter below), or a step no route joins. A refused ride, with its
-reason in the job's log, falls back to the snap. The rail profile has no
-corridor penalty: fixes an hour apart would hold the route to the straight
-chord between them, and filing those chords grew with the square of the gap
-(it refused every long ride on 12-17). The fixes are the cleaned raw ones
-(`rawFixes`), not the Kalman `points`: its constant-velocity model overshoots a
-curve at 300 km/h, a median 43–94 m off the fixes and up to 839 m.
+track (the scatter below), or a step no route joins. The route's track is its
+fullest ride's that is not refused, so a stray fix by another line costs that
+ride and not the route; when every ride is refused, with its reasons in the
+job's log, the snap draws it.
+
+The rail profile differs from the road one where a train does:
+
+- **No corridor penalty.** Fixes an hour apart would hold the route to the
+  straight chord between them, and filing those chords grew with the square of
+  the gap (it refused every long ride on 12-17).
+- **Real switches only.** The road profile bridges gaps of 8 m between ways. A
+  double track's rails lie 3 m apart, so on rails each bridge was a switch that
+  is not there, and a path could change over and run back beside itself.
+- **Every track in reach is a candidate.** The five nearest segments can all be
+  another line's, and with real switches the ride's own track has to be among
+  them at every fix.
+- **No turning round.** A noisy fix behind the last one has the match run back to
+  it and out again. `Retrace.unwind` takes every such out-and-back out of the
+  path (`unwind_forward`: no move of the result runs back over the one before).
+
+The fixes are the cleaned raw ones (`rawFixes`), not the Kalman `points`: its
+constant-velocity model overshoots a curve at 300 km/h, a median 43–94 m off the
+fixes and up to 839 m.
+
+A track is kept per label and drawn for every ride on it. `unknown_rail`, the
+decoder's name for a train whose line it cannot tell, is many journeys, so it
+gets none: `matchRoute` gives it no track (`matchRoute_unnamed`), and
+`cachedTrack` reads no row for it (`cachedTrack_unnamed`).
 
 ## Station-anchored algorithm
 
@@ -96,6 +117,13 @@ The shortest-path core is `lean/Verified/Rail/`, with a certified checker
 certification failure is an honest `none`.
 
 ## Testing
+
+`rust/backend/tests/rail_gate.rs` replays the nightly job's routes
+(`tests/golden/rail/`: real rides and the rails along them, never in this repo)
+and grades each track against `rail-baseline.json`: how it was found, its
+length, the metres it covers twice, and how far its fixes lie from it.
+`refresh-rail-routes --dry-run --dump <dir>` writes the routes; `RAIL_BLESS=1`
+rewrites the baseline.
 
 `rust/backend/tests/rail_snap.rs` runs the snapper against a captured
 real-day fixture (`tests/fixtures/railsnap/`, gitignored — real

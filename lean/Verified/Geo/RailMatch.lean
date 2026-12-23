@@ -1,10 +1,12 @@
 import Verified.Geo.Match
+import Verified.Geo.RailAbsorbers
 import Verified.Geo.RailSnap
+import Verified.Geo.Retrace
 import Verified.Geo.WalkMatchAdapt
 import Verified.FloatConst
 
 /-!
-# `RailMatch` — one train ride matched on the rail network
+# `RailMatch` — a route's rides matched on the rail network
 
 The road matcher (`Match.qMatchTrajectory`) over train-carrying ways, one ride's
 fixes in time order. Where `RailSnap` routes a weighted shortest path between
@@ -16,12 +18,21 @@ an hour without a fix on a TGV is the high-speed line, not a longer one.
 A ride whose match crosses a hole in the network (a step no route joins, which
 the road profile bridges by a chord) is refused here: a train's line is drawn
 whole or not at all, and a chord in it would read as track.
+
+A car may turn round, so the road profile keeps an out-and-back; a train between
+two stations does not, so here it is taken out (`Retrace.unwind`). A ride that
+reverses at a terminus on its way loses the platform track it runs both ways.
+
+One track is kept per route and drawn for every ride on it, so it comes from the
+fullest ride the network carries whole (`matchRoute`): a stray fix by another
+line, which no switch joins to the ride's own, costs that ride and not the route.
 -/
 
 namespace Verified.Geo.RailMatch
 
 open Verified.Geo (QPt QWay QMatchProfile ROAD_QPROFILE qMatchTrajectory
-  mkQCorridor buildQGraphFast mkQSegIndex qCandidatesForFixFast)
+  mkQCorridor buildQGraphFast mkQSegIndex qCandidatesForFixFast unwind)
+open Verified.Geo.RailAbsorbers (parseRailWayName)
 open Verified.Geo.WalkMatchAdapt (toQ fromQ)
 open Verified.Geo.RailSnap (RailWay isRailSubtype)
 
@@ -30,9 +41,15 @@ a line into a way per bridge and switch, and maps each direction of a double
 track as its own way, so changing way is not changing track. A train's fixes
 can be an hour apart, and the corridor would hold its route to the straight
 chord between them; the step's route length against the fixes' distance, and
-the ride's own top speed (`boundBySpeed`), already weigh a route. -/
+the ride's own top speed (`boundBySpeed`), already weigh a route.
+
+A train changes track at a switch, where OSM's rails share a node, so no gap is
+bridged: a double track's rails lie 3 m apart, and a bridge between them is a
+switch that is not there. Then the ride's own track must be a candidate at every
+fix, and the nearest few segments can all be other lines', so none is cut. -/
 def RAIL_QPROFILE : QMatchProfile :=
-  { ROAD_QPROFILE with wayContinuityNats := 0, buildingCrossFactor := 1, corridorMaxPenalty := 1 }
+  { ROAD_QPROFILE with wayContinuityNats := 0, buildingCrossFactor := 1, corridorMaxPenalty := 1
+                       gapBridgeUm := 0, maxCandidatesPerFix := 1000000 }
 
 /-- The train-carrying ways, in the matcher's grid. -/
 def railWaysToQ (ways : Array RailWay) : Array QWay :=
@@ -80,8 +97,68 @@ def matchRideWhy (fixes : Array (Float × Float × Float)) (ways : Array RailWay
                        else s!"{r2.unbacked.size} with no route at any speed"
           | none => "no match at any speed"
         .error s!"{r.unbacked.size} step(s) cross a hole in the network ({secs} s; {kind})"
-      else if r.path.size < 2 then .error "the matched path is a single point"
-      else .ok (r.path.map fun q => let p := fromQ q; (p.lat, p.lon, p.ts))
+      else
+        let path := unwind r.routeDetail.toList
+        if path.length < 2 then .error "the matched path is a single point"
+        else .ok (path.toArray.map fun q => let p := fromQ q; (p.lat, p.lon, p.ts))
+
+/-- A route's track: the ride it was matched from, by its place among the
+route's rides, with its path; and why each fuller ride was not. -/
+structure RouteMatch where
+  matched : Option (Nat × Array (Float × Float × Float))
+  refused : List String
+
+/-- The first of these rides that is matched whole. `refused`, newest first, is
+why each before it was not. -/
+def firstMatched (rides : Array (Array (Float × Float × Float))) (ways : Array RailWay) :
+    List Nat → List String → RouteMatch
+  | [], refused => ⟨none, refused.reverse⟩
+  | i :: is, refused =>
+    match matchRideWhy (rides.getD i #[]) ways with
+    | .ok path => ⟨some (i, path), refused.reverse⟩
+    | .error why => firstMatched rides ways is (s!"{(rides.getD i #[]).size} fixes: {why}" :: refused)
+
+/-- The track kept under a route's label: its fullest ride matched whole. A
+label that names no journey (the decoder's `unknown_rail`) is every ride of its
+kind, so no one ride's track may be kept for it. -/
+def matchRoute (label : String) (rides : Array (Array (Float × Float × Float)))
+    (ways : Array RailWay) : RouteMatch :=
+  if (parseRailWayName (some label)).isNone then ⟨none, ["the label names no journey"]⟩
+  else
+    let size := fun i => (rides.getD i #[]).size
+    firstMatched rides ways ((List.range rides.size).mergeSort fun i j => size j ≤ size i) []
+
+theorem firstMatched_sound (rides : Array (Array (Float × Float × Float))) (ways : Array RailWay)
+    (is : List Nat) (refused : List String) {i : Nat} {path : Array (Float × Float × Float)}
+    (h : (firstMatched rides ways is refused).matched = some (i, path)) :
+    i ∈ is ∧ matchRideWhy (rides.getD i #[]) ways = .ok path := by
+  induction is generalizing refused with
+  | nil => simp [firstMatched] at h
+  | cons j is ih =>
+    unfold firstMatched at h
+    split at h
+    · rename_i p hp
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨List.mem_cons_self, hp⟩
+    · exact (ih _ h).imp_left (List.mem_cons_of_mem _)
+
+/-- A route's track is one of its own rides', matched whole. -/
+theorem matchRoute_sound (label : String) (rides : Array (Array (Float × Float × Float)))
+    (ways : Array RailWay) {i : Nat} {path : Array (Float × Float × Float)}
+    (h : (matchRoute label rides ways).matched = some (i, path)) :
+    i < rides.size ∧ matchRideWhy (rides.getD i #[]) ways = .ok path := by
+  unfold matchRoute at h
+  split at h
+  · simp at h
+  · have := firstMatched_sound _ _ _ _ h
+    simpa using this
+
+/-- A label that names no journey gets no track. -/
+theorem matchRoute_unnamed (label : String) (rides : Array (Array (Float × Float × Float)))
+    (ways : Array RailWay) (h : parseRailWayName (some label) = none) :
+    (matchRoute label rides ways).matched = none := by
+  simp [matchRoute, h]
 
 /-- `matchRideWhy` without the reason. -/
 def matchRide (fixes : Array (Float × Float × Float)) (ways : Array RailWay) :
@@ -147,6 +224,68 @@ private def KM_EAST : Float := 0.0145
 #guard whyOf (matchRideWhy ride #[]) == "no train-carrying ways near the ride"
 #guard whyOf (matchRideWhy (ride.extract 0 2) #[lineNS]) == "2 fix(es); the match needs 3"
 #guard whyOf (matchRideWhy ride #[lineNS]) == ""
+#guard (matchRoute "A → B" #[ride] #[lineNS]).matched.isSome
+#guard (matchRoute "unknown_rail" #[ride] #[lineNS]).refused == ["the label names no journey"]
+
+/-- A line 900 m north, then 1 km east. -/
+private def bend : RailWay :=
+  { name := some "Main Line", subtype := some "rail"
+  , coords := ((Array.range 11).map fun i =>
+        ⟨LINE_LAT0 + Verified.FloatConst.natToFloat i * LINE_STEP, LINE_LON⟩) ++
+      ((Array.range 11).map fun i =>
+        ⟨LINE_LAT0 + 10 * LINE_STEP, LINE_LON + Verified.FloatConst.natToFloat i * (KM_EAST / 10)⟩) }
+/-- Round the bend, a fix back before it, and on; its first step the fastest. -/
+private def jitter : Array (Float × Float × Float) :=
+  #[(51.5000, LINE_LON, 0), (51.5045, LINE_LON, 10), (51.5090, -0.0965, 40),
+    (51.5068, LINE_LON, 70), (51.5090, -0.0870, 100)]
+/-- Along `bend` neither coordinate ever falls. -/
+private def onward (path : Array (Float × Float)) : Bool :=
+  (Array.range (path.size - 1)).all fun i => path[i]!.1 ≤ path[i + 1]!.1 && path[i]!.2 ≤ path[i + 1]!.2
+-- The matcher runs back to the third fix, and the track does not.
+#guard !onward (((qMatchTrajectory (jitter.map fun (la, lo, ts) => toQ la lo ts) (railWaysToQ #[bend]) #[]
+  RAIL_QPROFILE).map (·.path.map fun q => ((fromQ q).lat, (fromQ q).lon))).getD #[])
+#guard (matchRide jitter #[bend]).isSome
+#guard onward (((matchRide jitter #[bend]).getD #[]).map fun (la, lo, _) => (la, lo))
+
+/-- `lineNS` again, `m` metres to its east. -/
+private def eastOf (m : Float) (name : String := "Main Line") : RailWay :=
+  { lineNS with name := some name, coords := lineNS.coords.map fun p => ⟨p.lat, p.lon + m * (KM_EAST / 1000)⟩ }
+/-- Fixes in the middle of the line's 100 m steps, east of it by these metres. -/
+private def beside (ms : Array Float) : Array (Float × Float × Float) :=
+  ms.mapIdx fun i m => (LINE_LAT0 + (4 * Verified.FloatConst.natToFloat i + 0.5) * LINE_STEP,
+    LINE_LON + m * (KM_EAST / 1000), 30 * Verified.FloatConst.natToFloat i)
+private def lons (path : Array (Float × Float)) : List Float := (path.toList.map (·.2)).eraseDups
+private def under (P : QMatchProfile) (fixes : Array (Float × Float × Float)) (ways : Array RailWay) :
+    Array (Float × Float) :=
+  (((qMatchTrajectory (fixes.map fun (la, lo, ts) => toQ la lo ts) (railWaysToQ ways) #[] P).filter
+    (·.unbacked.isEmpty)).map (·.path.map fun q => ((fromQ q).lat, (fromQ q).lon))).getD #[]
+
+-- A double track, 3 m apart and joined nowhere, the fixes now on its one side
+-- and now on its other: the ride keeps to one track, where the road profile's
+-- bridges have it change over.
+private def double : Array RailWay := #[lineNS, eastOf 3]
+#guard (lons (under RAIL_QPROFILE (beside #[-20, 23, -20, 23]) double)).length == 1
+#guard (lons (under { RAIL_QPROFILE with gapBridgeUm := ROAD_QPROFILE.gapBridgeUm }
+  (beside #[-20, 23, -20, 23]) double)).length == 2
+
+-- Six double tracks: the five nearest a fix on one side and on the other have
+-- none in common, and the ride is on one of the twelve.
+private def fan : Array RailWay := (Array.range 12).map fun i => eastOf (3 * Verified.FloatConst.natToFloat i)
+#guard (lons (under RAIL_QPROFILE (beside #[0, 33, 0, 33]) fan)).length == 1
+#guard (under { RAIL_QPROFILE with maxCandidatesPerFix := ROAD_QPROFILE.maxCandidatesPerFix }
+  (beside #[0, 33, 0, 33]) fan).isEmpty
+
+-- The fullest ride has a fix by another line, which nothing joins to its own:
+-- the route's track is the next ride's.
+private def other : RailWay := eastOf 200 "Other Line"
+private def stray : Array (Float × Float × Float) := beside #[0, 0, 200, 0, 0]
+#guard whyOf (matchRideWhy stray #[lineNS, other])
+  == "2 step(s) cross a hole in the network (60 s; 2 with no route at any speed)"
+#guard ((matchRoute "A → B" #[stray, ride] #[lineNS, other]).matched.map (·.1)) == some 1
+#guard (matchRoute "A → B" #[stray, ride] #[lineNS, other]).refused
+  == ["5 fixes: 2 step(s) cross a hole in the network (60 s; 2 with no route at any speed)"]
+#guard ((matchRoute "A → B" #[ride, beside #[0, 0, 0, 0, 0]] #[lineNS]).matched.map (·.1)) == some 1
+
 -- The line broken for 400 m between the third and fourth fix: a hole no speed
 -- closes.
 private def GAP_FROM : Nat := 13

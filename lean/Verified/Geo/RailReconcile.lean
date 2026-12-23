@@ -10,7 +10,7 @@ interpolates its time window along it; `reattachSnappedPaths` reruns it after
 passes that relabel a ride. Rows arrive decoded; an undecodable one is absent.
 
 Exact except `interpolateTimes` (from `Verified.Geo.RailSnap`, ≤ 1 ULP).
-UNPROVEN; pinned by the `#guard`s.
+UNPROVEN but for `cachedTrack_unnamed`; pinned by the `#guard`s.
 -/
 
 namespace Verified.Geo.RailReconcile
@@ -40,20 +40,28 @@ structure RouteRow where
   deriving Inhabited, BEq, Repr
 
 /-- A run's cached track by its label, or by the reverse journey's — the same
-track ridden the other way, its geometry reversed. -/
+track ridden the other way, its geometry reversed. Only a label that names a
+journey has one: the decoder's `unknown_rail` is every ride whose line it could
+not tell, so a row under it is the track of one of them. -/
 def cachedTrack (railRouteCache : Array RouteRow) (key : String) :
     Option (Array Verified.Geo.WalkableRoute.Pt) :=
   let usable := fun (r : RouteRow) => r.geometry.size ≥ 2
-  match railRouteCache.find? (fun r => r.routeKey == key && usable r) with
-  | some row => some row.geometry
-  | none =>
-    match parseRailWayName (some key) with
-    | none => none
-    | some t =>
+  match parseRailWayName (some key) with
+  | none => none
+  | some t =>
+    match railRouteCache.find? (fun r => r.routeKey == key && usable r) with
+    | some row => some row.geometry
+    | none =>
       let rev := t.alight ++ RAIL_STATION_SEP ++ t.board ++
         (match t.line with | some l => if l == "" then "" else RAIL_LINE_SEP ++ l | none => "")
       (railRouteCache.find? (fun r => r.routeKey == rev && usable r)).map (·.geometry.reverse)
 
+/-- No cache row, whatever it holds, draws a run whose label names no journey. -/
+theorem cachedTrack_unnamed (cache : Array RouteRow) (key : String)
+    (h : parseRailWayName (some key) = none) : cachedTrack cache key = none := by
+  simp [cachedTrack, h]
+
+#guard cachedTrack #[⟨"unknown_rail", #[⟨0, 0⟩, ⟨1, 1⟩]⟩] "unknown_rail" == none
 #guard cachedTrack #[⟨"A → B", #[⟨0, 0⟩, ⟨1, 1⟩]⟩] "B → A" == some #[⟨1, 1⟩, ⟨0, 0⟩]
 #guard cachedTrack #[⟨"A → B · L", #[⟨0, 0⟩, ⟨1, 1⟩]⟩] "B → A · L" == some #[⟨1, 1⟩, ⟨0, 0⟩]
 #guard cachedTrack #[⟨"A → B", #[⟨0, 0⟩, ⟨1, 1⟩]⟩] "A → B" == some #[⟨0, 0⟩, ⟨1, 1⟩]

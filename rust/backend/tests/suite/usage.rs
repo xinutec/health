@@ -46,16 +46,20 @@ fn every_production_argv_parses_as_it_did() {
         parse(&["refresh-rail-routes"]),
         Ok(Command::RefreshRailRoutes {
             window_days: None,
-            dry_run: false
+            dry_run: false,
+            dump: None
         })
     ));
     assert!(matches!(
         parse(&["refresh-rail-routes", "21", "--dry-run"]),
         Ok(Command::RefreshRailRoutes {
             window_days: Some(21),
-            dry_run: true
+            dry_run: true,
+            dump: None
         })
     ));
+    // A dump holds real rides, so it never comes with a write.
+    assert!(parse(&["refresh-rail-routes", "--dump", "x"]).is_err());
     assert!(matches!(
         parse(&["refresh-presence-log", "90"]),
         Ok(Command::RefreshPresenceLog { lookback_days: 90 })
