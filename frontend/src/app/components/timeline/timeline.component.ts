@@ -283,7 +283,9 @@ export class TimelineComponent {
       const verb = modeStyle(state.mode).verb;
       primary = verb;
       const parts: string[] = [];
-      if (state.wayName) parts.push(`on ${state.wayName}`);
+      // A moving state has a place only where he changes trains inside a station.
+      if (state.place) parts.push(`changing at ${state.place}`);
+      else if (state.wayName) parts.push(`on ${state.wayName}`);
       parts.push(durationLabel);
       if (state.asleep) parts.push("asleep");
       secondary = parts.join(" · ");

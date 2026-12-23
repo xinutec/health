@@ -338,3 +338,16 @@ describe("TimelineComponent name certainty (#325)", () => {
 		expect(certaintyOf(f, 1)).toBeUndefined();
 	});
 });
+
+describe("TimelineComponent walk labels", () => {
+	it("names a walk's street, and a change of trains by its station", () => {
+		reset();
+		const f = setup([
+			state("walking", 10, { wayName: "Example Rise" }),
+			state("walking", 3, { place: "Alpha Central" }),
+			state("walking", 5),
+		]);
+		const labels = f.componentInstance.rows().map((r) => (r.kind === "entry" ? r.entry.secondary : r.kind));
+		expect(labels).toEqual(["on Example Rise · 10m", "changing at Alpha Central · 3m", "5m"]);
+	});
+});

@@ -172,8 +172,14 @@ const VELOCITY = {
 		// The wait for the train is part of the journey (`ServedJourneys.isStationWait`).
 		{ startTs: DAY0 + 7 * 3600 + 1560, endTs: DAY0 + 7 * 3600 + 1800, mode: "stationary",
 		  place: "Euston Square", city: "Greater London", tz: "Europe/London" },
-		{ startTs: DAY0 + 7 * 3600 + 1800, endTs: DAY0 + 7 * 3600 + 3000, mode: "train",
+		{ startTs: DAY0 + 7 * 3600 + 1800, endTs: DAY0 + 7 * 3600 + 2700, mode: "train",
 		  wayName: "Euston Square → King's Cross St Pancras · Circle Line",
+		  city: "Greater London", tz: "Europe/London" },
+		// A change of trains: a walk with a place, and no street.
+		{ startTs: DAY0 + 7 * 3600 + 2700, endTs: DAY0 + 7 * 3600 + 2880, mode: "walking",
+		  place: "King's Cross St Pancras", city: "Greater London", tz: "Europe/London" },
+		{ startTs: DAY0 + 7 * 3600 + 2880, endTs: DAY0 + 7 * 3600 + 3000, mode: "train",
+		  wayName: "King's Cross St Pancras → Angel · Northern Line",
 		  city: "Greater London", tz: "Europe/London" },
 		{ startTs: DAY0 + 7 * 3600 + 3000, endTs: DAY0 + 7 * 3600 + 3300, mode: "walking",
 		  wayName: "Pancras Road", city: "Greater London", tz: "Europe/London" },
@@ -187,8 +193,11 @@ const VELOCITY = {
 			legs: [
 				{ startTs: DAY0 + 7 * 3600 + 1200, endTs: DAY0 + 7 * 3600 + 1560, mode: "walking" },
 				{ startTs: DAY0 + 7 * 3600 + 1560, endTs: DAY0 + 7 * 3600 + 1800, mode: "stationary" },
-				{ startTs: DAY0 + 7 * 3600 + 1800, endTs: DAY0 + 7 * 3600 + 3000, mode: "train",
+				{ startTs: DAY0 + 7 * 3600 + 1800, endTs: DAY0 + 7 * 3600 + 2700, mode: "train",
 				  line: "Circle Line", board: "Euston Square", alight: "King's Cross St Pancras" },
+				{ startTs: DAY0 + 7 * 3600 + 2700, endTs: DAY0 + 7 * 3600 + 2880, mode: "walking" },
+				{ startTs: DAY0 + 7 * 3600 + 2880, endTs: DAY0 + 7 * 3600 + 3000, mode: "train",
+				  line: "Northern Line", board: "King's Cross St Pancras", alight: "Angel" },
 				{ startTs: DAY0 + 7 * 3600 + 3000, endTs: DAY0 + 7 * 3600 + 3300, mode: "walking" },
 			],
 		},
@@ -284,6 +293,7 @@ test("dashboard Day tab — summary cards + charts: lays out cleanly @ phone wid
 	// station pair). Check the layout in that state too.
 	await page.getByRole("button", { name: "Expand all" }).click();
 	await page.getByText("Circle Line", { exact: false }).first().waitFor();
+	await page.getByText("changing at King's Cross St Pancras").waitFor();
 	await expectCleanLayout(page, testInfo);
 });
 

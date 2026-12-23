@@ -165,7 +165,8 @@ export interface DayState {
   startTs: number;
   endTs: number;
   mode: DayStateMode;
-  /** Human-readable place (stationary / sleeping). */
+  /** Human-readable place (stationary / sleeping), or the station a walk
+   *  changes trains in, which then has no `wayName`. */
   place?: string;
   /** How often a name like this one has been right on the confirmed days
    *  (0–1): by the rule that named it, and for a guessed venue by how

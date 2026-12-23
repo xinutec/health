@@ -318,6 +318,32 @@ def boardingStayLabels (e : Env) (segs : Array Seg) : Array Seg := Id.run do
                                  | none => why) }
   return out
 
+/-- The middle of a segment's sharp fixes; `none` without one. -/
+private def middleOfSharp (e : Env) (s : Seg) : Option Shed.PointF :=
+  let sharp := e.displayFixes.filter fun f =>
+    decide (f.ts ≥ s.startTs) && decide (f.ts ≤ s.endTs)
+      && f.accuracy.any (· ≤ Verified.Geo.WalkBacked.SHARP_FIX_M)
+  if sharp.isEmpty then none
+  else some { ts := s.startTs, speedKmh := 0
+            , lat := Verified.FloatConst.median (sharp.toList.map (·.lat))
+            , lon := Verified.FloatConst.median (sharp.toList.map (·.lon)) }
+
+/-- A walk that changes trains inside a station (`TransitPlace.changesOfTrains`) is
+at that station, and on none of the streets over its corridors. Where the middle
+of its sharp fixes lies out of the station's range he went outside, and it keeps
+them. -/
+def changesOfTrains (e : Env) (segs : Array Seg) : Array Seg :=
+  let ride := fun (i : Nat) =>
+    (segs[i]?).bind fun s => Verified.Geo.RailAbsorbers.parseRailWayName s.wayName
+  let named := fun (n : String) => if n.isEmpty then none else some n
+  let at_ := Verified.Geo.TransitPlace.changesOfTrains segs
+    (fun i => (ride i).bind (named ·.board)) (fun i => (ride i).bind (named ·.alight))
+  segs.mapIdx fun i s => match (at_[i]?).bind id with
+    | none => s
+    | some station =>
+      if (middleOfSharp e s).any (!inStation e station ·) then s
+      else { s with place := some station, wayName := none, roads := #[], walkWayUm := #[] }
+
 /-- A held position must last this long after a ride to say the rider stayed
 underground: out on a street the phone fixes again within a minute or two. -/
 def ALIGHT_HOLD_MIN_S : Int := 180
@@ -484,6 +510,8 @@ def passes (e : Env) : Array Pass := #[
   ("alightStayLabel", fun segs => alightStayLabels e segs),
   ("alightAfterHold", fun segs => alightAfterHold e segs),
   ("alightAtLastFix", fun segs => alightAtLastFix e segs),
+  -- After every pass that names a ride or a wait: a change is read off both.
+  ("changesOfTrains", fun segs => changesOfTrains e segs),
 
   -- The track again, for each run's final label: the passes since `railSnap`
   -- can relabel a ride, and the early track stays on it otherwise.
@@ -655,6 +683,21 @@ private def fires (e : Env) (name : String) (day : Array Seg) : Bool :=
 #guard (runNamed MIX "alightStayLabel"
   #[tr 0 600 (some "A → S"), { st 600 1800 (some "T") with placeSource := some ⟨"T", "ranked", none⟩ }])[1]!.place
   == some "S"
+-- A change of trains is at its station and on none of the streets above it…
+private def onStreet (a b : Int) : Seg := { wk a b with wayName := some "Alpha Road", roads := #["Alpha Road"] }
+private def changing : Array Seg := #[tr 0 600 (some "A → S"), onStreet 600 720, tr 720 1500 (some "S → T")]
+private def changed (e : Env) (day : Array Seg) : List (Option String × Option String × Nat) :=
+  (runNamed e "changesOfTrains" day).toList.map fun s => (s.place, if s.mode == "train" then none else s.wayName, s.roads.size)
+#guard (changed MIX changing)[1]? == some (some "S", none, 0)
+-- …not when the next ride starts at another station.
+#guard (changed MIX (changing.set! 2 (tr 720 1500 (some "T → A"))))[1]? == some (none, some "Alpha Road", 1)
+-- His sharp fixes in range of the station leave it a change, one stray among
+-- them too; most of them out of its range say he went outside.
+private def sharpAt (offM : List Float) : Env := { MIX with
+  nearbyStations := fun la _ r => if (la - lat0).abs / mlat ≤ r then #[{ name := "S", subtype := "subway", distanceM := (la - lat0).abs / mlat }] else #[]
+  displayFixes := (offM.mapIdx fun i m => { ts := 610 + 10 * (i : Int), lat := lat0 + m * mlat, lon := lon0, accuracy := some 8 }).toArray }
+#guard (changed (sharpAt [0, 20, 3000]) changing)[1]? == some (some "S", none, 0)
+#guard (changed (sharpAt [0, 400, 500]) changing)[1]? == some (none, some "Alpha Road", 1)
 -- The waits that lead to a train are at its station, across a short walk too;
 -- a stay longer than any wait for a train is somewhere he went.
 #guard fires MIX "boardingStayLabel" #[st 0 600, wk 600 900, st 900 1500, tr 1500 3000 (some "S → T")]
@@ -847,7 +890,7 @@ def unwitnessed : Array String :=
 def witnessed : Array String :=
   (passNames NO_LOOKUPS).filter fun n => !unwitnessed.contains n
 
-#guard witnessed.size == 17
+#guard witnessed.size == 18
 #guard unwitnessed.all (passNames NO_LOOKUPS).contains
 -- The two lists partition the wired set, so a new pass must be classified.
 #guard witnessed.size + unwitnessed.size == (passNames NO_LOOKUPS).size

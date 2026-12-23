@@ -110,6 +110,14 @@ pub fn corridor_boxes(rides: &[Vec<(f64, f64)>]) -> Vec<(f64, f64, f64)> {
     out
 }
 
+/// A track cut in two at its middle point, which both parts hold, so no stretch
+/// between two points is lost. `None` for a single stretch.
+#[must_use]
+pub fn halves<T>(track: &[T]) -> Option<(&[T], &[T])> {
+    let mid = track.len() / 2;
+    (track.len() > 2).then(|| (&track[..=mid], &track[mid..]))
+}
+
 /// The two stations a ride label `<board> → <alight>[ · <line>]` names
 /// (`Verified.Geo.RailAbsorbers.parseRailWayName`).
 #[must_use]

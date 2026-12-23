@@ -238,6 +238,31 @@ def stationsAfterAlighting (segments : Array Seg)
     | _, _ => chain := none
   return out
 
+/-- Which walks are a change of trains, and at which station: between a ride that
+ends at it and one that starts at it, with only walks (`INTERCHANGE_WALK_MAX_S`)
+and waits named for it (`BOARDING_WAIT_MAX_S`) between the two. -/
+def changesOfTrains (segments : Array Seg) (trainBoard trainAlight : Nat → Option String) :
+    Array (Option String) :=
+  -- The station he is still at after segment `i`, coming from the ride `ride`
+  -- names; the same rule read forward from a ride's end and back from a start.
+  let still := fun (ride : Nat → Option String) (at_ : Option String) (i : Nat) (s : Seg) =>
+    let dur := s.endTs - s.startTs
+    match effMode s with
+    | "train" => ride i
+    | "walking" => if dur ≤ INTERCHANGE_WALK_MAX_S then at_ else none
+    | "stationary" => if dur ≤ BOARDING_WAIT_MAX_S && s.place == at_ then at_ else none
+    | _ => none
+  let scan := fun (ride : Nat → Option String) (order : List (Seg × Nat)) =>
+    (order.foldl (fun (at_, out) (s, i) =>
+      let at_ := still ride at_ i s
+      (at_, out.insert i at_)) ((none : Option String), ({} : Std.HashMap Nat (Option String)))).2
+  let rides := segments.zipIdx.toList
+  let came := scan trainAlight rides
+  let goes := scan trainBoard rides.reverse
+  segments.mapIdx fun i s =>
+    let at_ := (came[i]?).bind id
+    if effMode s == "walking" && at_ == (goes[i]?).bind id then at_ else none
+
 /-! ## Reference guards
 
 Pinned by the reference answers. -/
@@ -369,6 +394,25 @@ private def toPlatform (within : Bool) (boardsAt : Option String := some "S")
 #guard board (withAt wait 1 (sg "walking" 119 840)) == #[none, none, S, none, S, none]
 
 /-! ### `stationsFromEnclosed` -/
+
+/-- A ride to S, a walk, a wait of `waitS` at `at_`, a walk, a ride from `board`. -/
+private def change (walkS waitS : Int) (at_ : String) (board : String := "S") : Array (Option String) :=
+  let t1 := 600 + walkS; let t2 := t1 + waitS
+  changesOfTrains
+    #[sg "train" 0 600, sg "walking" 600 t1, { sg "stationary" t1 t2 with place := some at_ },
+      sg "walking" t2 (t2 + 60), sg "train" (t2 + 60) (t2 + 600)]
+    (fun i => if i == 4 then some board else none) (fun i => if i == 0 then S else none)
+-- Both walks are the change at S, the wait between them named for it.
+#guard change 120 300 "S" == #[none, S, none, S, none]
+-- The next ride starts elsewhere, the stop is somewhere else, it is longer than
+-- a wait for a train, the walk longer than one through a station: none is.
+#guard (change 120 300 "S" (board := "T")).all (·.isNone)
+#guard (change 120 300 "Café").all (·.isNone)
+#guard (change 120 (BOARDING_WAIT_MAX_S + 1) "S").all (·.isNone)
+#guard (change (INTERCHANGE_WALK_MAX_S + 1) 300 "S").all (·.isNone)
+-- Rides without stations name none.
+#guard changesOfTrains #[sg "train" 0 600, sg "walking" 600 700, sg "train" 700 900]
+  (fun _ => none) (fun _ => none) == #[none, none, none]
 
 /-- `stay | walk | stay(inside) | walk | stay | walk(12 min) | train`: the hour
 as served live, the third stay inside Hall 1. -/

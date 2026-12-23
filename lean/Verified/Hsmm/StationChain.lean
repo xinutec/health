@@ -329,11 +329,6 @@ def PASS_PENALTY : Float := -2
 def PASS_CLAMP : Float := -6
 def RIDE_STOP_MIN : Float := 0.6
 def RIDE_FIXED_MIN : Float := 0.74
-/-- Shortest leg (minutes) the chain may re-line: below two `RIDE_SIGMA_MIN`
-    plus a stop, the duration term fits a short hop on any line through the
-    station. -/
-def RELINE_MIN_MINUTES : Float := 2 * Journey.RIDE_SIGMA_MIN + 1
-
 inductive Side where
   | board
   | alight
@@ -967,7 +962,7 @@ private def awayW (t : Int) : InLegFix := ⟨t, 51.54, -0.12⟩
 #guard waitBound #[awayW 100, atW 130 0, atW 160 0.0001] #[waitStn] .board == none
 
 /-- Score one side of one leg. The four channels stay separate; see `SideEval`. -/
-private def evalSide (g : ChainGraph) (line : String) (served : Option (Std.HashSet String))
+private def evalSide (served : Option (Std.HashSet String))
     (stoodFixes : Array InLegFix) (trackFixes : Array TrackFix) (legStartTs legEndTs : Int)
     (c : SideCandidate) (reach : Reach) (side : Side) : SideEval :=
   -- Past a wait at the station, the ride's own start (end), and the track
@@ -1028,7 +1023,7 @@ private def buildLegOn (g : ChainGraph) (obs : Array ObsRow) (served : Option (S
     (trajectoryAdmits g line trackFixes seg.startTs seg.endTs .board)
   let alights := sideCandidates g line aAnchor
     (trajectoryAdmits g line trackFixes seg.startTs seg.endTs .alight)
-  let ev := evalSide g line served stoodFixes trackFixes seg.startTs seg.endTs
+  let ev := evalSide served stoodFixes trackFixes seg.startTs seg.endTs
   let evals := fun (cs : Array SideCandidate) (side : Side) => cs.map fun c =>
     let reach := reachOn g line c.node
     (ev c reach side, reach)
@@ -1085,10 +1080,8 @@ private def buildLeg (g : ChainGraph) (obs : Array ObsRow)
     (segs : Array ChainSeg) (segIndex : Nat) (seg : ChainSeg)
     (line : String) (altLines : List String) (firstIdx lastIdx : Nat) : ChainLeg :=
   let own := buildLegOn g obs (servedFor line) (stopsFor line) segs segIndex seg line firstIdx lastIdx
-  -- A ride the journey paired keeps its line, and so does one under
-  -- `RELINE_MIN_MINUTES`: the alternatives are not weighed.
-  let altLines := if seg.journeyBoard.isSome || seg.journeyAlight.isSome
-      || mins seg.endTs seg.startTs < RELINE_MIN_MINUTES then [] else altLines
+  -- A ride the journey paired keeps its line: the alternatives are not weighed.
+  let altLines := if seg.journeyBoard.isSome || seg.journeyAlight.isSome then [] else altLines
   let leg := altLines.foldl (fun leg alt =>
     if alt == line then leg
     else
@@ -1490,9 +1483,6 @@ private def ghost (a b : Nat) : ChainSeg :=
 -- Offering a leg its own line changes nothing.
 #guard resolveStationChain testGraph #[tseg 2 11] cleanObs none ["Test Line"]
   == run #[tseg 2 11] cleanObs
--- Under `RELINE_MIN_MINUTES` the offer is declined: three minutes of ride fit a
--- short hop on any line, so the decoded line stands (here: no pair, nothing).
-#guard resolveStationChain testGraph #[ghost 2 5] cleanObs none ["Test Line"] == #[]
 
 -- 2. Duration decides. The alight anchor is midway between Bravo and Charlie,
 --    so the anchor term is indifferent; the leg is dark, so no trajectory or
@@ -1571,6 +1561,12 @@ private def darkRide : Array ObsRow := cleanObs.mapIdx fun i o => if i ≥ 2 && 
 #guard lineOf #[twinSeg] cleanObs == [(some "Test Line", some "Delta")]
 #guard lineOf #[tseg 2 11] cleanObs == [(none, some "Delta")]
 #guard (lineOf #[twinSeg] darkRide).all (·.1.isNone)
+-- A hop of three minutes is weighed like any ride: timing fits it on any line
+-- through the station, but it does not move one, and the rails do.
+private def twinHop : ChainSeg := { tseg 2 5 with lineName := some "Twin Line" }
+#guard (resolveStationChain twinGraph #[twinHop] cleanObs none ["Test Line", "Twin Line"]).map (·.2.line)
+  == #[some "Test Line"]
+#guard (resolveStationChain twinGraph #[twinHop] darkRide none ["Test Line", "Twin Line"]).all (·.2.line.isNone)
 -- The fixes as reported are what counts, where the smoothed point lies elsewhere.
 #guard lineOf #[tseg 2 11] (cleanObs.map fun o => { o with
     reported := (o.gps.map fun p => { ts := o.ts, lat := TWIN_LAT, lon := p.lon, accuracyM := some 10 }).toList })

@@ -317,6 +317,10 @@ the ride right: its graph lacked the station, so only another line's pair fitted
   150 m (Leicester Square, Covent Garden, Dollis Hill; Bond Street on the
   Jubilee). `RouteGraph.atStations` cuts the edges where they run through a
   station; the request carries the station points (`stops`).
+  The rails come from one box round the day's track, or, where that holds more
+  than a read returns, from the boxes of its halves (`ways_along`): cut off at
+  12,000 ways, a day across two countries kept an arbitrary part of each, and
+  its tube rides had no line to be on.
 - **The track under the ride** (`StationChain.trackPenalty`), which no term
   asked: how far the ride's fixes, as reported, lie off the line's rails. The
   smoothed point does not say: where a tunnel leaves a fix a minute it lay 330 m
@@ -345,7 +349,9 @@ the ride right: its graph lacked the station, so only another line's pair fitted
   must beat every third one by the margin too, and needs no station of its own: a
   ride 21 m off the Metropolitan's rails and 167 m off the Jubilee's had stayed
   Jubilee because its stations tied. Where no pair holds the decoder's line it is
-  weighed all the same (`placeless`).
+  weighed all the same (`placeless`). A hop of two minutes is weighed like any
+  ride: under 4.6 minutes a ride had kept its line whatever the rails said, and
+  three from Baker Street to Bond Street read as lines that do not run there.
 - **Where he stood is asked of the fixes as reported** (`stoodAt`), one position
   a minute: in the dark after a station the smoothed point goes back to it, and
   the ride seemed to dwell there.
@@ -381,6 +387,19 @@ Refuted on the way:
   only at the far entrance of a long station).
 - **Every reported fix for the wait at a station**: a train pulling out leaves two
   within its 300 m, and a hundred departures moved by seconds.
+
+### A change of trains is at its station
+
+A walk between a ride that ends at a station and one that starts at it was named
+after the streets above it. `changesOfTrains` (`TransitPlace`, a pass after the
+last that names a ride or a wait) gives it the station as its `place` and takes
+the streets away; the app says "changing at …". Only walks and waits of that
+station may lie between the two rides, each within the bounds the waits already
+have. Where the middle of its sharp fixes is out of the station's range he went
+outside, and it keeps its streets. 38 of the golden days' 461 walks are such, 35
+of them had borne a street; no other state moves but the city of the waits beside
+them. The drawn line stays the matcher's: the reconstruction often collapses
+where the fixes jitter between two platforms.
 
 Open: a ride's boundary fixes count once (`boardAnchorAt`), where the minutes
 after it say as much; Leicester Square and Covent Garden, 260 m apart, tie. Where

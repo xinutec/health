@@ -96,3 +96,23 @@ fn the_corridor_runs_from_station_to_station() {
         [ride]
     );
 }
+
+/// Cut as often as a read overflows, a track ends in its stretches, each once:
+/// no pair of neighbouring points falls between two parts.
+#[test]
+fn a_track_cut_in_halves_keeps_every_stretch() {
+    use backend::rail_route::halves;
+    let track: Vec<u32> = (0..23).collect();
+    let mut parts = vec![track.as_slice()];
+    let mut stretches = Vec::new();
+    while let Some(part) = parts.pop() {
+        match halves(part) {
+            Some((first, rest)) => parts.extend([rest, first]),
+            None => stretches.push(part.to_vec()),
+        }
+    }
+    let all: Vec<Vec<u32>> = track.windows(2).map(<[u32]>::to_vec).collect();
+    assert_eq!(stretches, all);
+    assert!(halves(&track[..2]).is_none() && halves(&track[..1]).is_none());
+    assert!(halves::<u32>(&[]).is_none());
+}

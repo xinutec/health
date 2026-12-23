@@ -2,7 +2,7 @@
 //! day-level OSM loaders shared with `day-live`.
 
 use anyhow::{Context, Result};
-use backend::rail_route::{RAIL_CORRIDOR_LINE_LIMIT, line_bits, parse_point_wkt};
+use backend::rail_route::{RAIL_CORRIDOR_LINE_LIMIT, halves, line_bits, parse_point_wkt};
 use backend::{db, decode_fixture};
 
 /// Persist a day's HSMM decode, overwriting any row. `classifier_version` is
@@ -626,6 +626,47 @@ pub(crate) fn bbox_poly(pts: &[(f64, f64)]) -> String {
     )
 }
 
+/// The rail ways along a day's track: those in its one box or, where that holds
+/// more than a read returns, in the boxes of the track's halves, and so on down
+/// to one stretch. Cut off at the limit, a day across two countries kept an
+/// arbitrary part of each, and its city lines had holes.
+async fn ways_along(
+    pool: &sqlx::MySqlPool,
+    track: &[(f64, f64)],
+) -> Result<Vec<sqlx::mysql::MySqlRow>> {
+    use sqlx::Row as _;
+
+    let mut out = Vec::new();
+    let mut seen: std::collections::HashSet<(String, i64)> = std::collections::HashSet::new();
+    let mut parts = vec![track];
+    while let Some(part) = parts.pop() {
+        let rows = sqlx::query(
+            "SELECT osm_type, osm_id, name, subtype, tags_json, ST_AsText(geom) AS wkt \
+             FROM osm_lines WHERE feature_type = 'railway' \
+               AND MBRIntersects(geom, ST_GeomFromText(?, 4326)) LIMIT ?",
+        )
+        .bind(bbox_poly(part))
+        .bind(RAIL_CORRIDOR_LINE_LIMIT)
+        .fetch_all(pool)
+        .await
+        .context("querying route-graph ways")?;
+        if let Some((first, rest)) = halves(part)
+            && rows.len() as i64 >= RAIL_CORRIDOR_LINE_LIMIT
+        {
+            // The earlier half is read first.
+            parts.push(rest);
+            parts.push(first);
+            continue;
+        }
+        for r in rows {
+            if seen.insert((r.try_get("osm_type")?, r.try_get("osm_id")?)) {
+                out.push(r);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The rail/road ways and station points covering a day's fixes.
 ///
 /// The bbox comes from the day's own observations, so a day away from home
@@ -654,17 +695,7 @@ pub(crate) async fn route_graph_rows(
         return Ok((Vec::new(), Vec::new()));
     }
     let poly = bbox_poly(&pts);
-
-    let line_rows = sqlx::query(
-        "SELECT osm_type, osm_id, name, subtype, tags_json, ST_AsText(geom) AS wkt \
-         FROM osm_lines WHERE feature_type = 'railway' \
-           AND MBRIntersects(geom, ST_GeomFromText(?, 4326)) LIMIT ?",
-    )
-    .bind(&poly)
-    .bind(RAIL_CORRIDOR_LINE_LIMIT)
-    .fetch_all(pool)
-    .await
-    .context("querying route-graph ways")?;
+    let line_rows = ways_along(pool, &pts).await?;
 
     let mut ways = Vec::with_capacity(line_rows.len());
     for r in &line_rows {
