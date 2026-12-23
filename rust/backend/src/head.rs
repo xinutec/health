@@ -534,7 +534,7 @@ pub fn capture(inputs: &Value, date: &str, user: &str) -> Result<Value> {
 }
 
 /// `{ts, lat, lon, accuracy}` rows — `obs.rawFixes` and `obs.displayFixes`.
-fn accuracy_rows(pts: &[Fix]) -> Value {
+pub fn accuracy_rows(pts: &[Fix]) -> Value {
     Value::Array(
         pts.iter()
             .map(|p| {

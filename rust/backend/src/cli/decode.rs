@@ -277,6 +277,9 @@ pub(crate) async fn decode_one(
                 "ts": p.ts, "lat": p.lat, "lon": p.lon, "speedKmh": p.speed_kmh,
                 "accuracyM": p.accuracy_m
             })).collect::<Vec<_>>(),
+            // The same fixes as reported: the points are smoothed, and which
+            // line a ride is on is read off the rails under the fix itself.
+            "reported": obs.get("displayFixes").cloned().unwrap_or(serde_json::json!([])),
             "hr": obs.get("hr").cloned().unwrap_or(serde_json::json!([])),
             "steps": obs.get("steps").cloned().unwrap_or(serde_json::json!([])),
             "sleep": obs.get("sleep").cloned().unwrap_or(serde_json::json!([])),
@@ -285,6 +288,9 @@ pub(crate) async fn decode_one(
         },
         "edges": edges,
         "nodes": nodes,
+        // Every station point: the nodes hold only the stations a way ends
+        // near, and a ride is named on a graph with all of them.
+        "stops": stops,
         "places": places,
         // Absent is not neutral: a missing `placeNearLine` drops every
         // place→line hard zero, permitting forbidden boardings plausibly.

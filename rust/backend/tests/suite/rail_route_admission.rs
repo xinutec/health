@@ -39,30 +39,60 @@ fn a_fill_clears_an_earlier_refusal() {
     assert!(a.admit("A → B", later));
 }
 
-/// A ride's corridor: a narrow band where fixes are half a minute apart, a
-/// wide one across a gap, the boxes overlapping all along it.
+/// The rails between two fixes are read as far aside as a line that turns a
+/// right angle between them can run; past the widest box, boxes overlap.
 #[test]
 fn a_gap_widens_the_corridor() {
     use backend::rail_route::{
         RAIL_CORRIDOR_MARGIN_M, RAIL_CORRIDOR_MAX_M, band_for, corridor_boxes,
     };
-    assert_eq!(band_for(2_000.0), RAIL_CORRIDOR_MARGIN_M);
-    assert_eq!(band_for(100_000.0), 10_000.0);
+    assert_eq!(band_for(0.0), RAIL_CORRIDOR_MARGIN_M);
+    assert_eq!(band_for(6_000.0), 3_000.0 + RAIL_CORRIDOR_MARGIN_M);
     assert_eq!(band_for(335_000.0), RAIL_CORRIDOR_MAX_M);
-    // 2 km between the first two fixes, then a 1° (111 km) gap north.
-    let ride = vec![(48.0, 2.0), (48.018, 2.0), (49.018, 2.0)];
-    let boxes = corridor_boxes(&[ride]);
-    let gap: Vec<_> = boxes.iter().filter(|b| b.0 > 48.018 + 1e-9).collect();
-    assert!(gap.iter().all(|b| (b.2 - 11_132.0).abs() < 1.0), "{gap:?}");
-    // Neighbouring centres on the gap no further apart than 1.5 band widths.
-    let lats: Vec<f64> = boxes
-        .iter()
-        .filter(|b| b.2 > 10_000.0)
-        .map(|b| b.0)
-        .collect();
+
+    let deg = |m: f64| m / 111_320.0;
+    let k = 48.0_f64.to_radians().cos();
+    let read = |boxes: &[(f64, f64, f64)], (lat, lon): (f64, f64)| {
+        boxes.iter().any(|(la, lo, h)| {
+            (lat - la).abs() <= deg(*h) && (lon - lo).abs() * lat.to_radians().cos() <= deg(*h)
+        })
+    };
+    // 5 km north, then 5 km east, with no fix at the corner.
+    let (from, corner) = ((48.0, 2.0), (48.0 + deg(5_000.0), 2.0));
+    let to = (corner.0, 2.0 + deg(5_000.0) / k);
+    let boxes = corridor_boxes(&[vec![from, to]]);
+    assert!([from, corner, to].iter().all(|p| read(&boxes, *p)));
+
+    // A 111 km gap: neighbouring centres no further apart than 1.5 bands.
+    let boxes = corridor_boxes(&[vec![(48.0, 2.0), (49.0, 2.0)]]);
+    assert!(boxes.iter().all(|b| b.2 == RAIL_CORRIDOR_MAX_M));
     assert!(
-        lats.windows(2)
-            .all(|w| (w[1] - w[0]) * 111_320.0 <= 1.5 * 11_132.0 + 1.0)
+        boxes
+            .windows(2)
+            .all(|w| w[1].0 - w[0].0 <= deg(1.5 * RAIL_CORRIDOR_MAX_M) + 1e-9)
     );
-    assert!(corridor_boxes(&[vec![(48.0, 2.0)]]).len() == 1);
+    assert_eq!(corridor_boxes(&[vec![(48.0, 2.0)]]).len(), 1);
+}
+
+/// A ride's rails run from the station its label boards at to the one it
+/// alights at, whichever of the fixes come near them. A name shared by several
+/// stations is the one nearest that end of the ride.
+#[test]
+fn the_corridor_runs_from_station_to_station() {
+    use backend::rail_route::{station_to_station, stations_of};
+    assert_eq!(stations_of("A → B · L"), Some(("A", "B")));
+    assert_eq!(stations_of("A → B"), Some(("A", "B")));
+    assert_eq!(stations_of("unknown_rail"), None);
+
+    let ride = vec![(51.50, -0.10), (51.52, -0.12)];
+    let boards = [(55.9, -4.3), (51.48, -0.09)];
+    let alights = [(51.54, -0.14)];
+    assert_eq!(
+        station_to_station(std::slice::from_ref(&ride), &boards, &alights),
+        [vec![(51.48, -0.09), ride[0], ride[1], (51.54, -0.14)]]
+    );
+    assert_eq!(
+        station_to_station(std::slice::from_ref(&ride), &[], &[]),
+        [ride]
+    );
 }

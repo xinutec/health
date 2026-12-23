@@ -372,6 +372,14 @@ fn give_back(w: Worker) {
     }
 }
 
+/// Stop the idle workers. One keeps the heap its last answer took until its
+/// next call: 200 MiB after a long ride's rail network.
+pub fn drop_idle() {
+    POOL.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clear();
+}
+
 /// Start one worker, so a process that cannot reach Lean fails at startup
 /// rather than on its first request. Idempotent.
 pub fn init() -> Result<()> {

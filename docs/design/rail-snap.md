@@ -89,6 +89,13 @@ request path. So the geometry is computed offline:
   fetches OSM for uncovered areas, and reaching months back hits old
   trips to uncovered cities where a single dense-city Overpass fetch
   can take minutes.
+- **Corridor** (`rail_route::network`) — the rails are read from the
+  label's boarding station, through the ride's fixes, to its alighting
+  one: on a two-fix tube ride no fix comes near either. Between two
+  fixes the read reaches half their distance to either side, as far as a
+  line that turns a right angle between them can run. An area the mirror
+  does not hold is a hole in the network that is not on the ground: it is
+  queued for `extract-osm`, and the route is tried again the next night.
 - **Request path** — `annotateSnappedPaths` in the velocity pipeline
   does one indexed lookup into `rail_route_cache` and interpolates the
   segment's time window onto the cached geometry. A route not yet

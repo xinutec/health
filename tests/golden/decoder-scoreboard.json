@@ -176,7 +176,7 @@
 		"legLineMatching": 4,
 		"stationsAsserted": 5,
 		"stationsMatching": 3,
-		"stationsMissing": 1,
+		"stationsMissing": 2,
 		"phantomRides": 0
 	},
 	"2026-06-17": {
@@ -284,7 +284,7 @@
 		"legLineMatching": 2,
 		"stationsAsserted": 5,
 		"stationsMatching": 2,
-		"stationsMissing": 0,
+		"stationsMissing": 2,
 		"phantomRides": 0
 	},
 	"2026-07-06": {

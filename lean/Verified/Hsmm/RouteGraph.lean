@@ -287,9 +287,9 @@ def nodeKey (lat lon : Float) : String :=
   let f := fun (x : Float) => (Verified.JsNum.toFixed x 5).getD (toString x)
   s!"{f lat},{f lon}"
 
-/-- A POI within this distance of a way endpoint is that station. Tube POIs sit
-at the street entrance, 50-150 m from the underground way's endpoint; every
-London Tube POI attaches at 150 m. Candidate generation uses a softer 250 m. -/
+/-- A POI within this distance of a way's end is that station. Tube POIs sit at
+the street entrance, 50-150 m from the underground platforms. Candidate
+generation uses a softer 250 m. -/
 def STATION_MERGE_RADIUS_M : Float := 150
 /-- `FloatScore.haversineMeters`' sphere, and degrees per radian. -/
 def EARTH_R_M : Float := 6371000
@@ -306,6 +306,76 @@ def isStationStop (tags : List (String × String)) : Bool :=
   is "railway" "station" || is "railway" "stop" || is "railway" "halt"
     || is "public_transport" "station" || is "public_transport" "stop_position"
     || is "subway" "yes" || is "amenity" "tram_stop" || is "highway" "bus_stop"
+
+/-! ### A station the track runs through
+
+OSM ends a way where a tag changes, not at a station: at Leicester Square and
+Covent Garden no end of a way lies within 150 m, nor at one in seven of London's
+stations. The wire graph's nodes are the ways' ends, so it lacks those stations,
+and the station chain named a ride to one after a neighbour, on the neighbour's
+line. The chain's own graph has the edges cut at them (`atStations`). -/
+
+/-- A named rail station, halt or platform stop: what a track is cut for. -/
+def isRailStation (s : RawStop) : Bool :=
+  s.name.isSome && match stopTag s.tags "railway" with
+    | some v => v == "station" || v == "halt" || v == "stop"
+    | none => false
+
+/-- The point of the segment `a → b` nearest `p`. -/
+def segmentFoot (p a b : LatLon) : LatLon :=
+  let cosRefLat := Float.cos (((a.lat + b.lat) / 2) * pi / 180)
+  let dX := (b.lon - a.lon) * cosRefLat
+  let dY := b.lat - a.lat
+  let len2 := dX * dX + dY * dY
+  if len2 == 0 then a
+  else
+    let t := max 0 (min 1 (((p.lon - a.lon) * cosRefLat * dX + (p.lat - a.lat) * dY) / len2))
+    if t ≤ 0 then a else if t ≥ 1 then b
+    else ⟨a.lat + (b.lat - a.lat) * t, a.lon + (b.lon - a.lon) * t⟩
+
+/-- A polyline cut in two after its first `i + 1` vertices, the two meeting at
+    `foot`. -/
+def cutAfter (geom : List LatLon) (i : Nat) (foot : LatLon) : List LatLon × List LatLon :=
+  (geom.take (i + 1) ++ [foot], foot :: geom.drop (i + 1))
+
+/-- A cut keeps every vertex of the polyline, in its order, on one side or the
+    other, and both sides end at the foot. -/
+theorem cutAfter_keeps (geom : List LatLon) (i : Nat) (foot : LatLon) :
+    (cutAfter geom i foot).1.dropLast ++ (cutAfter geom i foot).2.tail = geom
+      ∧ (cutAfter geom i foot).1.getLast? = some foot
+      ∧ (cutAfter geom i foot).2.head? = some foot := by
+  simp [cutAfter]
+
+/-- Where a polyline comes nearest `p`: the distance (m), the segment by its
+    first vertex, and the point. -/
+def nearestFoot (geom : List LatLon) (p : LatLon) : Option (Float × Nat × LatLon) :=
+  ((geom.zip geom.tail).zipIdx).foldl (fun best ((a, b), i) =>
+    let f := segmentFoot p a b
+    let d := haversineMeters p.lat p.lon f.lat f.lon
+    match best with
+    | some (bd, _) => if d < bd then some (d, i, f) else best
+    | none => some (d, i, f)) none
+
+/-- Cut the pieces of one way at the station `p`, unless a piece already ends
+    near it or none comes near it. -/
+def cutAt (pieces : List (List LatLon)) (p : LatLon) : List (List LatLon) :=
+  let isNear := fun (q : Option LatLon) => match q with
+    | some q => decide (haversineMeters p.lat p.lon q.lat q.lon ≤ STATION_MERGE_RADIUS_M)
+    | none => false
+  if pieces.any (fun g => isNear g.head? || isNear g.getLast?) then pieces
+  else
+    let best := pieces.zipIdx.foldl (fun best (g, k) =>
+      match nearestFoot g p, best with
+      | some (d, i, f), some (bd, _) => if d < bd then some (d, k, i, f) else best
+      | some (d, i, f), none => some (d, k, i, f)
+      | none, _ => best) (none : Option (Float × Nat × Nat × LatLon))
+    match best with
+    | some (d, k, i, f) =>
+      if d ≤ STATION_MERGE_RADIUS_M then
+        pieces.zipIdx.flatMap fun (g, j) =>
+          if j == k then let (a, b) := cutAfter g i f; [a, b] else [g]
+      else pieces
+    | none => pieces
 
 structure WireEdge where
   id : String
@@ -324,41 +394,12 @@ structure WireNode where
   edgeIds : List String
   deriving Inhabited
 
-/--
-Build the edge and node arrays `parseAssemble` consumes. Ways under two vertices
-are dropped. Nodes are in first-appearance order: `StationChain` depends on it,
-so do not sort or iterate a map here.
--/
-def buildWireGraph (ways : List RawWay) (stops : List RawStop) :
-    Array WireEdge × Array WireNode := Id.run do
-  let mut edges : Array WireEdge := #[]
-  -- (key, lat, lon, edgeIds) in first-appearance order.
-  let mut nodes : Array (String × Float × Float × Array String) := #[]
-  let mut idx : Std.HashMap String Nat := {}
-  for w in ways do
-    match w.geometry, w.geometry.getLast? with
-    | first :: _, some last =>
-      if w.geometry.length < 2 then continue
-      let sk := nodeKey first.lat first.lon
-      let ek := nodeKey last.lat last.lon
-      edges := edges.push
-        { id := w.id, geometry := w.geometry
-        , lineMemberships := parseLineMemberships w.name
-        , underground := isUnderground w.tags w.subtype
-        , startNode := sk, endNode := ek }
-      for (k, p) in [(sk, first), (ek, last)] do
-        match idx[k]? with
-        | some i =>
-          -- `idx` only ever holds positions `nodes` was pushed at.
-          if let some (kk, la, lo, ids) := nodes[i]? then
-            if !ids.contains w.id then nodes := nodes.set! i (kk, la, lo, ids.push w.id)
-        | none =>
-          idx := idx.insert k nodes.size
-          nodes := nodes.push (k, p.lat, p.lon, #[w.id])
-    | _, _ => pure ()
-  -- Station annotation: the nearest node endpoint within the radius wins. Such
-  -- a node lies within the stop's latitude band (distance ≥ `R · |Δφ|`), so a
-  -- band search in node order finds what a full scan would, ties included.
+/-- Each node named after the nearest stop within `STATION_MERGE_RADIUS_M`, the
+    last such stop winning a node. A node that near lies within the stop's
+    latitude band (distance ≥ `R · |Δφ|`), so a band search in node order finds
+    what a full scan would, ties included. -/
+def nameNodes (nodes : Array (String × Float × Float × Array String)) (stops : List RawStop) :
+    Array WireNode := Id.run do
   let band := STATION_MERGE_RADIUS_M / EARTH_R_M * DEG_PER_RAD * BAND_SLACK
   let byLat : Array (Float × Nat) :=
     (nodes.zipIdx.map fun ((_, la, _, _), i) => (la, i)).qsort (fun a b => a.1 < b.1)
@@ -387,9 +428,102 @@ def buildWireGraph (ways : List RawWay) (stops : List RawStop) :
     match best, s.name with
     | some (k, _), some nm => named := named.insert k nm
     | _, _ => pure ()
-  let outNodes := nodes.map fun (k, la, lo, ids) =>
-    ({ id := k, lat := la, lon := lo, stationName := named[k]?, edgeIds := ids.toList } : WireNode)
-  return (edges, outNodes)
+  return nodes.map fun (k, la, lo, ids) =>
+    { id := k, lat := la, lon := lo, stationName := named[k]?, edgeIds := ids.toList }
+
+/-- The edges' ends as nodes, in first-appearance order, each with its edges:
+    `StationChain` depends on the order, so do not sort or iterate a map here. -/
+def nodesOf (edges : Array WireEdge) (stops : List RawStop) : Array WireNode := Id.run do
+  -- (key, lat, lon, edgeIds)
+  let mut nodes : Array (String × Float × Float × Array String) := #[]
+  let mut idx : Std.HashMap String Nat := {}
+  for e in edges do
+    for (k, p?) in [(e.startNode, e.geometry.head?), (e.endNode, e.geometry.getLast?)] do
+      match idx[k]?, p? with
+      | some i, _ =>
+        -- `idx` only ever holds positions `nodes` was pushed at.
+        if let some (kk, la, lo, ids) := nodes[i]? then
+          if !ids.contains e.id then nodes := nodes.set! i (kk, la, lo, ids.push e.id)
+      | none, some p =>
+        idx := idx.insert k nodes.size
+        nodes := nodes.push (k, p.lat, p.lon, #[e.id])
+      | none, none => pure ()
+  return nameNodes nodes stops
+
+/-- The edge and node arrays `parseAssemble` consumes. Ways under two vertices
+    are dropped. -/
+def buildWireGraph (ways : List RawWay) (stops : List RawStop) :
+    Array WireEdge × Array WireNode :=
+  let edges := ways.foldl (fun (edges : Array WireEdge) w =>
+    match w.geometry, w.geometry.getLast? with
+    | first :: _ :: _, some last =>
+      edges.push
+        { id := w.id, geometry := w.geometry
+        , lineMemberships := parseLineMemberships w.name
+        , underground := isUnderground w.tags w.subtype
+        , startNode := nodeKey first.lat first.lon, endNode := nodeKey last.lat last.lon }
+    | _, _ => edges) #[]
+  (edges, nodesOf edges stops)
+
+/-- The edges, each cut where it runs through a station (`cutAt`). The first
+    piece keeps the edge's id and the rest number on from it. -/
+def cutAtStations (edges : Array WireEdge) (stops : List RawStop) : Array WireEdge := Id.run do
+  let sites : Array (Float × Nat × LatLon) :=
+    ((stops.toArray.filter isRailStation).zipIdx.map fun (s, i) => (s.lat, i, ⟨s.lat, s.lon⟩)).qsort
+      (fun a b => a.1 < b.1 || (a.1 == b.1 && a.2.1 < b.2.1))
+  let band := STATION_MERGE_RADIUS_M / EARTH_R_M * DEG_PER_RAD * BAND_SLACK
+  let mut out : Array WireEdge := #[]
+  for e in edges do
+    let some p0 := e.geometry.head? | out := out.push e; continue
+    let (la0, la1, lo0, lo1) := e.geometry.foldl (fun (la0, la1, lo0, lo1) p =>
+      (min la0 p.lat, max la1 p.lat, min lo0 p.lon, max lo1 p.lon)) (p0.lat, p0.lat, p0.lon, p0.lon)
+    -- A degree of longitude is shortest at the box's edge further from the equator.
+    let lonBand := band / Float.cos (max (Float.abs la0) (Float.abs la1) * pi / 180)
+    -- The first site at or above the box's foot.
+    let mut foot := 0
+    let mut top := sites.size
+    while foot < top do
+      let mid := (foot + top) / 2
+      if sites[mid]!.1 < la0 - band then foot := mid + 1 else top := mid
+    let mut near : Array (Nat × LatLon) := #[]
+    let mut j := foot
+    while j < sites.size && sites[j]!.1 ≤ la1 + band do
+      let (_, i, p) := sites[j]!
+      if p.lon ≥ lo0 - lonBand && p.lon ≤ lo1 + lonBand then near := near.push (i, p)
+      j := j + 1
+    -- In the order the stops came, so a cut does not depend on the sort.
+    let pieces := (near.qsort (fun a b => a.1 < b.1)).foldl (fun ps (_, p) => cutAt ps p) [e.geometry]
+    let n := pieces.length
+    for (g, k) in pieces.zipIdx do
+      let keyOf := fun (p? : Option LatLon) => match p? with
+        | some p => nodeKey p.lat p.lon
+        | none => e.startNode
+      out := out.push { e with
+        geometry := g
+        id := if k == 0 then e.id else s!"{e.id}#{k}"
+        startNode := if k == 0 then e.startNode else keyOf g.head?
+        endNode := if k + 1 == n then e.endNode else keyOf g.getLast? }
+  return out
+
+/-- A platform's stop under its station's name: OSM names some of them by the
+    platform, "Canary Wharf Platforms 1 & 2", "Brondesbury (Platform 2)". -/
+def stationOfPlatform (name : String) : String :=
+  [" (Platform", " Platform"].foldl (fun n mark => match n.splitOn mark with
+    | station :: _ :: _ => if station.isEmpty then n else station
+    | _ => n) name
+
+#guard stationOfPlatform "Canary Wharf Platforms 1 & 2" == "Canary Wharf"
+#guard stationOfPlatform "Brondesbury (Platform 2)" == "Brondesbury"
+#guard stationOfPlatform "Paddington" == "Paddington"
+#guard stationOfPlatform " Platform 1" == " Platform 1"
+
+/-- The graph the station chain names a ride on: the edges cut at every station
+    they run through, and the nodes of the cut edges, a platform's named for its
+    station. -/
+def atStations (edges : Array WireEdge) (stops : List RawStop) : Array WireEdge × Array WireNode :=
+  let stops := stops.map fun s => { s with name := s.name.map stationOfPlatform }
+  let cut := cutAtStations edges stops
+  (cut, nodesOf cut stops)
 
 /-! ### `buildWireGraph` -/
 
@@ -425,6 +559,28 @@ private def twoWays : List RawWay :=
     [{ lat := 51.60000, lon := -0.10000, name := some "Far"
      , tags := [("railway", "station")] }]).2.find?
       (fun n => n.stationName.isSome)).isNone
+/-- A way 2.2 km north without an end near its middle, and its other track. -/
+private def through : List RawWay :=
+  [ W "way:1" [(51.50000, -0.10000), (51.50500, -0.10000), (51.52000, -0.10000)] (some "Jubilee Line")
+  , W "way:2" [(51.52000, -0.10010), (51.50000, -0.10010)] (some "Jubilee Line") ]
+private def midway : RawStop :=
+  { lat := 51.51000, lon := -0.10100, name := some "Midway", tags := [("railway", "station")] }
+private def chainOf (ways : List RawWay) (stops : List RawStop) : Array WireEdge × Array WireNode :=
+  atStations (buildWireGraph ways stops).1 stops
+-- A station both tracks run through has no node in the wire graph, and has one
+-- where the chain's edges are cut.
+#guard ((buildWireGraph through [midway]).2.filter (·.stationName.isSome)).size == 0
+#guard (chainOf through [midway]).1.map (·.id) == #["way:1", "way:1#1", "way:2", "way:2#1"]
+#guard ((chainOf through [midway]).2.filter (·.stationName == some "Midway")).size == 1
+#guard ((chainOf through [{ midway with tags := [("highway", "bus_stop")] }]).2.filter
+  (·.stationName.isSome)).size == 0
+-- The pieces join where the edge was cut, and a second stop there cuts no more.
+#guard (chainOf through [midway, { midway with lat := 51.51050 }]).2.size == 6
+#guard ((chainOf through [midway]).2.filter (·.edgeIds.length == 2)).size == 2
+-- An edge that already ends at the station is left whole, and so is a graph
+-- without stations.
+#guard (chainOf twoWays [{ midway with lat := 51.51010, lon := -0.09000 }]).1.size == 2
+#guard (chainOf through []).2.map (·.id) == (buildWireGraph through []).2.map (·.id)
 -- A POI that is not a stop never names a node, however close it sits.
 #guard ((buildWireGraph twoWays
     [{ lat := 51.50000, lon := -0.10000, name := some "A Cafe"

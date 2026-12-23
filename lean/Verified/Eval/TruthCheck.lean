@@ -162,6 +162,20 @@ def wayNameCovers (truthWay : String) (liveWay : Option String) : Bool :=
 /-- What separates a truth place's alternative names. -/
 def PLACE_ALTERNATIVES : String := " / "
 
+/-- Do two names mean one line? OSM names the Northern line's tunnels by branch,
+in brackets, and the decoder drops it: a branch only one side names is no
+contradiction, two different ones are. -/
+def lineAgrees (truthLine liveLine : String) : Bool :=
+  let (t, tBranch) := splitTrailingParen truthLine.trimAscii.toString
+  let (l, lBranch) := splitTrailingParen liveLine.trimAscii.toString
+  norm t == norm l && match tBranch, lBranch with
+    | some a, some b => norm a == norm b
+    | _, _ => true
+
+#guard lineAgrees "Alpha Line" "alpha line" && !lineAgrees "Alpha Line" "Beta Line"
+#guard lineAgrees "Alpha Line (East Branch)" "Alpha Line" && lineAgrees "Alpha Line" "Alpha Line (East Branch)"
+#guard !lineAgrees "Alpha Line (East Branch)" "Alpha Line (West Branch)"
+
 /-- Does the live state match the truth cell? Asymmetric: the truth asserts only
 what it names (plain "walking" is satisfied by "walking on X", a train without
 `· Line` by any line), and everything it names must hold. The trailing
@@ -188,7 +202,7 @@ def truthMatches : Option Truth → Option Live → Bool
       -- Line only discriminates when both sides name one — a missing line is a
       -- partial attribution, not a contradiction.
       match t.lineName, l.lineName with
-      | some tl, some ll => if norm tl != norm ll then return false
+      | some tl, some ll => if !lineAgrees tl ll then return false
       | _, _ => pure ()
       -- A truth-asserted road for a bus ("bus on Piccadilly") must hold.
       match t.wayName with

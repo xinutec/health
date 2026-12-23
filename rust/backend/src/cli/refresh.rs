@@ -781,10 +781,10 @@ pub(crate) async fn refresh_rail_routes(
     }
 
     let mut routes: Vec<(String, serde_json::Value)> = Vec::new();
-    // The rail areas along the corridors of rides left unresolved, queued for
-    // `extract-osm`: the mirror holds rails near fixes, and a ride through a
-    // tunnel or an hour without a fix has none in its gap.
-    let mut corridor_notes: Vec<(String, String, bool)> = Vec::new();
+    // The rail areas along the rides that the mirror does not hold, queued for
+    // `extract-osm`: it holds rails near fixes, and a ride through a tunnel or
+    // an hour without a fix has none in its gap.
+    let mut wanted: Vec<(String, String, bool)> = Vec::new();
     for (key, acc) in by_route {
         let rides: Vec<Vec<(f64, f64)>> = acc
             .rides
@@ -809,6 +809,13 @@ pub(crate) async fn refresh_rail_routes(
             let file = dir.join(format!("{name}.json"));
             std::fs::write(&file, serde_json::to_vec(&route.to_json())?)
                 .with_context(|| format!("writing {}", file.display()))?;
+        }
+        if !route.net.missing.is_empty() {
+            eprintln!(
+                "  {} rail area(s) along it are not in the mirror yet",
+                route.net.missing.len()
+            );
+            wanted.extend(route.net.wanted());
         }
         let fixes = route.fixes();
         let sizes: Vec<usize> = route.rides.iter().map(Vec::len).collect();
@@ -850,17 +857,6 @@ pub(crate) async fn refresh_rail_routes(
                 .fetch_optional(&pool)
                 .await
                 .with_context(|| format!("reading rail_route_cache for {key}"))?;
-                let kind = backend::osm_mirror::queue_kind("railway");
-                for (lat, lon, h) in backend::rail_route::corridor_boxes(&rides) {
-                    // The radius whose box is `h` either side
-                    // (`osm_mirror::half_width_for`).
-                    let radius = h / 1.1;
-                    corridor_notes.push((
-                        kind.clone(),
-                        backend::osm_mirror::queue_key(lat, lon, radius),
-                        false,
-                    ));
-                }
                 eprintln!(
                     "  route left un-snapped ({} historic fixes — thin or disconnected); {}",
                     fixes.len(),
@@ -877,16 +873,16 @@ pub(crate) async fn refresh_rail_routes(
         eprintln!(
             "dry run: {} route geometries and {} rail area(s) not written",
             routes.len(),
-            corridor_notes.len()
+            wanted.len()
         );
         pool.close().await;
         return Ok(());
     }
-    if !corridor_notes.is_empty() {
-        backend::fetch_queue::record_all(&pool, &corridor_notes).await;
+    if !wanted.is_empty() {
+        backend::fetch_queue::record_all(&pool, &wanted).await;
         eprintln!(
-            "queued {} rail area(s) along the unresolved rides' corridors",
-            corridor_notes.len()
+            "queued {} rail area(s) the mirror does not hold",
+            wanted.len()
         );
     }
     eprintln!(

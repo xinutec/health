@@ -576,33 +576,42 @@ private def opPriorsAsOf (j : Json) : Json :=
           , ("byCategory", tableJson' p.byCategory)
           , ("totalVisitsBits", Json.str (toString p.totalVisits.toBits)) ]) ]
 
+/-- A float as its IEEE-754 bit pattern: a re-rounded coordinate moves a node's
+5-dp key, its identity, and junctions stop fusing. -/
+private def bitsOf (v : Json) : Except String Float :=
+  match v.getStr? with
+  | .ok s => pure (Float.ofBits s.toNat!.toUInt64)
+  | .error _ => throw "a float is not a bit-pattern string"
+
+private def tagsOf (e : Json) : Except String (List (String × String)) :=
+  match e.getObjVal? "tags" with
+  | .error _ => pure []
+  | .ok tv => do
+    (← tv.getArr?).toList.mapM fun pair => do
+      let kv ← pair.getArr?
+      match kv[0]? >>= (·.getStr?.toOption), kv[1]? >>= (·.getStr?.toOption) with
+      | some k, some v => pure (k, v)
+      | _, _ => throw "a tag pair is not two strings"
+
+/-- A station point: `{latBits, lonBits, name, tags: [[k, v], …]}`. -/
+def rawStopOf (e : Json) : Except String Verified.Hsmm.RouteGraph.RawStop := do
+  pure { lat := ← bitsOf (← e.getObjVal? "latBits")
+       , lon := ← bitsOf (← e.getObjVal? "lonBits")
+       , name := str? e "name"
+       , tags := ← tagsOf e }
+
 -- Raw OSM rows → the `{edges, nodes}` the assemble modes consume.
 --
 -- The shell parses WKT and tag JSON and decides nothing: `isUnderground`,
 -- `parseLineMemberships`, the 5-dp `nodeKey` that fuses ways meeting at a
 -- junction, and the 150 m station merge are all below.
 private def opBuildWireGraph (j : Json) : Json :=
-  -- Floats cross as IEEE-754 bit patterns: a re-rounded coordinate moves a
-  -- node's 5-dp key, its identity, and junctions stop fusing.
-  let jb (v : Json) : Except String Float :=
-    match v.getStr? with
-    | .ok s => pure (Float.ofBits s.toNat!.toUInt64)
-    | .error _ => throw "buildWireGraph: a float is not a bit-pattern string"
   let fb (x : Float) : Json := Json.str (toString x.toBits)
   let latLonOf (e : Json) : Except String Verified.Hsmm.RouteGraph.LatLon := do
     let a ← e.getArr?
     match a[0]? , a[1]? with
-    | some la, some lo => pure ⟨← jb la, ← jb lo⟩
-    | _, _ => throw "buildWireGraph: a coordinate is not [latBits, lonBits]"
-  let tagsOf (e : Json) : Except String (List (String × String)) :=
-    match e.getObjVal? "tags" with
-    | .error _ => pure []
-    | .ok tv => do
-      (← tv.getArr?).toList.mapM fun pair => do
-        let kv ← pair.getArr?
-        match kv[0]? >>= (·.getStr?.toOption), kv[1]? >>= (·.getStr?.toOption) with
-        | some k, some v => pure (k, v)
-        | _, _ => throw "buildWireGraph: a tag pair is not two strings"
+    | some la, some lo => pure ⟨← bitsOf la, ← bitsOf lo⟩
+    | _, _ => throw "a coordinate is not [latBits, lonBits]"
   let wayOf (e : Json) : Except String Verified.Hsmm.RouteGraph.RawWay := do
     let geom ← (← (← e.getObjVal? "geometry").getArr?).toList.mapM latLonOf
     pure { id := ← (← e.getObjVal? "id").getStr?
@@ -610,16 +619,11 @@ private def opBuildWireGraph (j : Json) : Json :=
          , name := str? e "name"
          , subtype := str? e "subtype"
          , tags := ← tagsOf e }
-  let stopOf (e : Json) : Except String Verified.Hsmm.RouteGraph.RawStop := do
-    pure { lat := ← jb (← e.getObjVal? "latBits")
-         , lon := ← jb (← e.getObjVal? "lonBits")
-         , name := str? e "name"
-         , tags := ← tagsOf e }
   match (do
       let ways ← (← (← j.getObjVal? "ways").getArr?).toList.mapM wayOf
-      let stops ← (← (← j.getObjVal? "stops").getArr?).toList.mapM stopOf
+      let stops ← (← (← j.getObjVal? "stops").getArr?).toList.mapM rawStopOf
       pure (Verified.Hsmm.RouteGraph.buildWireGraph ways stops)) with
-  | .error e => err e
+  | .error e => err s!"buildWireGraph: {e}"
   | .ok (edges, nodes) =>
     Json.mkObj
       [ ("edges", Json.arr (edges.map fun e =>

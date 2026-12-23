@@ -118,14 +118,16 @@ fn capture_fixture(fx: &Value) -> Result<Option<Value>> {
         fx["meta"]["date"].as_str().context("meta.date")?,
         fx["meta"]["user"].as_str().context("meta.user")?,
     );
-    let path = format!(
-        "{}/../../tests/golden/days/{date}-{user}.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Ok(None);
-    };
-    Ok(Some(serde_json::from_str(&raw)?))
+    for dir in ["days", "history/days"] {
+        let path = format!(
+            "{}/../../tests/golden/{dir}/{date}-{user}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            return Ok(Some(serde_json::from_str(&raw)?));
+        }
+    }
+    Ok(None)
 }
 
 /// Each place's count of visits by id, from the capture-side fixture of the
@@ -177,14 +179,15 @@ fn attach_spread(places: &mut Value) -> Result<()> {
     Ok(())
 }
 
-/// Each fix's reported accuracy by ts, from the same day's capture fixture
-/// (`tests/golden/days`), for frozen fixtures predating accuracy; empty when
-/// that fixture is absent.
-fn accuracy_by_ts(fx: &Value) -> Result<std::collections::HashMap<i64, f64>> {
+/// What a frozen observation lacks of the day's fixes, from the same day's
+/// capture fixture ([`capture_fixture`]): the reported accuracy on every point
+/// whose ts a fix has, and the fixes themselves as the head cleans them
+/// (`reported`, as `decode-day` sends them). Untouched without that fixture.
+fn attach_fixes(observation: &mut Value, fx: &Value) -> Result<()> {
     let Some(day) = capture_fixture(fx)? else {
-        return Ok(std::collections::HashMap::new());
+        return Ok(());
     };
-    Ok(["priorEvening", "today", "morning"]
+    let accuracy: std::collections::HashMap<i64, f64> = ["priorEvening", "today", "morning"]
         .iter()
         .flat_map(|k| {
             day.pointer(&format!("/inputs/phonetrack/{k}"))
@@ -193,16 +196,61 @@ fn accuracy_by_ts(fx: &Value) -> Result<std::collections::HashMap<i64, f64>> {
                 .iter()
         })
         .filter_map(|p| Some((p.get("ts")?.as_i64()?, p.get("accuracy")?.as_f64()?)))
-        .collect())
-}
-
-/// Write `accuracyM` onto every request point whose ts the map knows.
-fn attach_accuracy(points: &mut Value, accuracy: &std::collections::HashMap<i64, f64>) {
-    for p in points.as_array_mut().into_iter().flatten() {
+        .collect();
+    for p in observation["points"].as_array_mut().into_iter().flatten() {
         if let Some(a) = p["ts"].as_i64().and_then(|ts| accuracy.get(&ts)) {
             p["accuracyM"] = json!(a);
         }
     }
+    if observation.get("reported").is_none() {
+        let date = fx["meta"]["date"].as_str().context("meta.date")?;
+        let head = crate::head::run(&day["inputs"], date)?;
+        observation["reported"] = crate::head::accuracy_rows(&head.display_fixes);
+    }
+    Ok(())
+}
+
+/// The station points a request frozen before it carried them lacks: those of
+/// `tests/golden/stations.json` (the mirror's named railway points, as the
+/// request spells them) within the graph's own box. Untouched without the file.
+fn attach_stops(req: &mut Value) -> Result<()> {
+    if req.get("stops").is_some() {
+        return Ok(());
+    }
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/golden/stations.json"
+    );
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Ok(());
+    };
+    let all: Vec<Value> = serde_json::from_str(&raw).context("stations.json")?;
+    let num = |v: &Value| match v {
+        Value::String(s) => s.parse::<u64>().ok().map(f64::from_bits),
+        v => v.as_f64(),
+    };
+    let ends: Vec<(f64, f64)> = req["nodes"]
+        .as_array()
+        .map_or(&[] as &[Value], Vec::as_slice)
+        .iter()
+        .filter_map(|n| Some((num(&n["lat"])?, num(&n["lon"])?)))
+        .collect();
+    let span = |xs: &mut dyn Iterator<Item = f64>| {
+        xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+            (a.min(x), b.max(x))
+        })
+    };
+    let (la0, la1) = span(&mut ends.iter().map(|p| p.0));
+    let (lo0, lo1) = span(&mut ends.iter().map(|p| p.1));
+    req["stops"] = Value::Array(
+        all.into_iter()
+            .filter(|s| {
+                num(&s["latBits"]).is_some_and(|x| x >= la0 - 0.01 && x <= la1 + 0.01)
+                    && num(&s["lonBits"]).is_some_and(|x| x >= lo0 - 0.02 && x <= lo1 + 0.02)
+            })
+            .collect(),
+    );
+    Ok(())
 }
 
 /// The JSON file the variable `var` names, or `null` when unset (e.g.
@@ -248,7 +296,8 @@ pub fn request(fx: &Value) -> Result<Value> {
         let date = fx["meta"]["date"].as_str().context("meta.date")?;
         req["flags"]["segEmission"] = seg_emission(date)?;
         req["flags"]["transFit"] = json_file("HSMM_TRANS_FIT", date)?;
-        attach_accuracy(&mut req["observation"]["points"], &accuracy_by_ts(fx)?);
+        attach_fixes(&mut req["observation"], fx)?;
+        attach_stops(&mut req)?;
         attach_visits(&mut req["places"], &visits_by_id(fx)?);
         attach_spread(&mut req["places"])?;
         req["flags"]["entryCounts"] = json_file("HSMM_ENTRY_COUNTS", date)?;
@@ -408,7 +457,8 @@ pub fn request(fx: &Value) -> Result<Value> {
     if let Ok(v) = std::env::var("HSMM_MAX_D") {
         req["maxD"] = json!(v.parse::<u64>()?);
     }
-    attach_accuracy(&mut req["observation"]["points"], &accuracy_by_ts(fx)?);
+    attach_fixes(&mut req["observation"], fx)?;
+    attach_stops(&mut req)?;
     attach_visits(&mut req["places"], &visits_by_id(fx)?);
     attach_spread(&mut req["places"])?;
     req["flags"]["entryCounts"] = json_file("HSMM_ENTRY_COUNTS", date)?;

@@ -28,6 +28,14 @@ structure GpsPoint where
       carries it. -/
   accuracyM : Option Float := none
 
+/-- A fix as the phone reported it, before the Kalman moves it. -/
+structure ReportedFix where
+  ts : Int
+  lat : Float
+  lon : Float
+  accuracyM : Option Float := none
+  deriving BEq, Inhabited
+
 structure HrPoint where
   ts : Int
   bpm : Float
@@ -75,6 +83,10 @@ structure ObsRow where
       stations; a boundary is read from the fix at it. -/
   firstFix : Option Fix := none
   lastFix : Option Fix := none
+  /-- The minute's fixes as reported. `gps` is smoothed: where a tunnel leaves
+      a fix a minute, the smoother carries it hundreds of metres off a track the
+      fix itself lies on. -/
+  reported : List ReportedFix := []
   deriving Inhabited, BEq
 
 /-- `mean` — sum in original (insertion) order / length. Empty → 0. Order is
@@ -134,8 +146,10 @@ def buildObservationTensor
     (points : List GpsPoint) (hr : List HrPoint) (steps : List StepPoint)
     (sleep : List SleepRec)
     (localCtx : Nat → Nat × Nat)
-    (proximityAt : Int → Option (Option Float × Option Float × Option Float)) : Array ObsRow :=
+    (proximityAt : Int → Option (Option Float × Option Float × Option Float))
+    (reported : List ReportedFix := []) : Array ObsRow :=
   let gpsB := bucketize startUtc minutes GpsPoint.ts points
+  let reportedB := bucketize startUtc minutes ReportedFix.ts reported
   let hrB := bucketize startUtc minutes HrPoint.ts hr
   let stepB := bucketize startUtc minutes StepPoint.ts steps
   let inBed := markInBed startUtc minutes sleep
@@ -190,6 +204,7 @@ def buildObservationTensor
       hourLocal := hour, dayOfWeekLocal := dow, inBed := inBed[m]?.getD false,
       roadDistM := road, railDistM := rail, proxKnown := prox.isSome, roadMaxKmh := roadMax,
       prevGpsFix := prevArr[m]?.getD none, nextGpsFix := nextArr[m]?.getD none,
+      reported := (reportedB[m]?.getD #[]).toList,
       firstFix := (gpsB[m]?.getD #[]).foldl (fun (acc : Option Fix) p =>
         match acc with
         | some f => if p.ts < f.ts then some ⟨p.ts, p.lat, p.lon⟩ else acc

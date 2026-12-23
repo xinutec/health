@@ -307,6 +307,86 @@ narrated rows 530 = 530; five frozen decodes lose a phantom train (07-14's and
   (`StationChain.lean`, "Scoring terms").
 - Not by this: buses (no bus state).
 
+## Naming a ride: every station, and the track under it
+
+Shipped as `CLASSIFIER_VERSION` 19. The chain could overrule a decoder that had
+the ride right: its graph lacked the station, so only another line's pair fitted.
+
+- **The chain's graph has every station.** The wire graph's nodes are the ends
+  of OSM ways, and one in seven of London's stations has no way ending within
+  150 m (Leicester Square, Covent Garden, Dollis Hill; Bond Street on the
+  Jubilee). `RouteGraph.atStations` cuts the edges where they run through a
+  station; the request carries the station points (`stops`).
+- **The track under the ride** (`StationChain.trackPenalty`), which no term
+  asked: how far the ride's fixes, as reported, lie off the line's rails. The
+  smoothed point does not say: where a tunnel leaves a fix a minute it lay 330 m
+  off both lines, the fixes 1 and 9 m from the right one. The error is
+  exponential, 2 m and 0.12 of the reported accuracy, three fixes in a hundred
+  stray; `n` minutes weigh `n / (1 + (n - 1) / 4)`, as they share their error
+  (Rule 7's correlation model, where a scale would have stood). Fit on 2,579
+  fixes of the 71 narrated rides with a confirmed line; at 98% stated odds or
+  more it names the line right on 57 of 57.
+- **`ANCHOR_CLAMP` is retired as a number**: a boundary fix kilometres from the
+  station costs what a stray fix does by the same law (8.5 nats; by hand it was
+  6, and a station 3 km from where he stood came within a nat of the right one).
+- **A station is a place, not a line's point in it** (`stationPlaces`). Each line
+  has its own node there; whether he stood at the station, and how far off the
+  next fix lies, is asked of all that bear its name. By the line's own node one
+  fix was 264 m from the Piccadilly's King's Cross and 368 m from the
+  Metropolitan's, so he had waited on the one line and ridden through on the
+  other.
+- **The slack of a ride's end follows the segments in it** (`reachOver`): a walk
+  carries him a walker's pace, a wait nowhere. Counted at a train's speed, twelve
+  minutes of walking put him 7.7 km from the next fix.
+- **The decoder's line has its measured weight** (`DECODED_LINE_NATS`): it is
+  right on 69 of the 71 narrated rides with a confirmed line, 3.1 nats by the rule
+  of succession where a margin of 1 stood. Every ride of a chain that leaves it
+  pays, timing alone no longer moves a line, and the rails do. The other line
+  must beat every third one by the margin too, and needs no station of its own: a
+  ride 21 m off the Metropolitan's rails and 167 m off the Jubilee's had stayed
+  Jubilee because its stations tied. Where no pair holds the decoder's line it is
+  weighed all the same (`placeless`).
+- **Where he stood is asked of the fixes as reported** (`stoodAt`), one position
+  a minute: in the dark after a station the smoothed point goes back to it, and
+  the ride seemed to dwell there.
+- **A second name for the same place is no rival** (`standsAgainst`): the
+  railway's London St Pancras beside the Metropolitan's King's Cross St Pancras.
+- **A pair no service of the line runs is no ride**, and **a station the line
+  does not call at is not named**: a ride cut short by a dark stretch ends
+  beside whatever it was passing.
+
+Measured on the 89 narrated rides the chain names: lines right 69 → 70 and wrong
+2 → 1; stations right 168 as before, wrong 4 → 2, unnamed 6 → 8. The scoreboard is
+level (131/330/67/75/2). Over 275 frozen days no segment moves and 52 of 468 rides
+change their name: 20 the line, 12 gain a station, 13 lose one, 7 another. Two of
+them can be checked by the train's own stops (`metjub.py`): from Baker Street
+towards Wembley Park it ran through every station only the Jubilee calls at, and
+both went from Jubilee to Metropolitan.
+
+Refuted on the way:
+
+- **The decoder's legs on the full graph**: six narrated rows lost, none gained.
+  A train standing at a station decodes as a change onto its own line, an
+  18-minute stay as a wait for a train no service runs. Its ride times and waits
+  are fitted on the graph without those stations; it needs them refitted, a prior
+  against changing onto the line just left, and the service rule. Worth having:
+  it finds short rides the decoder now misses.
+- **The track term in the decoder's minutes**: level on the narrated days, and
+  on the smoothed points worse (lines 67 → 66, stations 75 → 73).
+- **The fixes against the stretch between the pair**, not the line: at the
+  ride's ends he stands on a platform or walks out, and a scale meant for rails
+  took the right station from rides whose fixes lay 2 to 34 m from it.
+- **A ride whose fixes lie on no rails names nothing**: three doubtful names fewer,
+  and four likely right ones lost (two-minute hops on the Elizabeth line, seen
+  only at the far entrance of a long station).
+- **Every reported fix for the wait at a station**: a train pulling out leaves two
+  within its 300 m, and a hundred departures moved by seconds.
+
+Open: a ride's boundary fixes count once (`boardAnchorAt`), where the minutes
+after it say as much; Leicester Square and Covent Garden, 260 m apart, tie. Where
+the phone sent a fix each quarter hour, the wait on the platform goes unseen and
+counts as riding, so the ride reads a station or two too long.
+
 ## Instruments
 
 `journeyDebug: {alt: [{startTs, endTs, leg}]}` on an `assemblesegments`

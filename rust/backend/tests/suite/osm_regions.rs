@@ -39,8 +39,8 @@ fn child(mut f: serde_json::Value, parent: &str) -> serde_json::Value {
 
 /// Two counties side by side inside a country: a box in one is that county's
 /// file, a box across the border is both counties'. The country is never
-/// downloaded, nor a collection spanning the counties: a box only they hold is
-/// no file's.
+/// downloaded, nor a collection spanning the counties: what only they hold of a
+/// box is the sea off the counties, and a box wholly there is no file's.
 #[test]
 fn a_box_is_held_by_the_finest_regions_that_contain_it() {
     let index = json!({ "type": "FeatureCollection", "features": [
@@ -63,28 +63,41 @@ fn a_box_is_held_by_the_finest_regions_that_contain_it() {
         one(bbox(1.5, 0.5, 2.5, 1.0)),
         Some(vec!["east".into(), "west".into()])
     );
-    assert_eq!(one(bbox(1.5, 1.5, 2.5, 2.5)), None);
+    assert_eq!(
+        one(bbox(1.5, 1.5, 2.5, 2.5)),
+        Some(vec!["east".into(), "west".into()])
+    );
+    assert_eq!(one(bbox(1.5, 2.5, 2.5, 3.5)), None);
     assert_eq!(one(bbox(9.2, 9.2, 9.5, 9.5)), Some(vec!["around".into()]));
 }
 
-/// Two regions a few metres apart hold a box across the sliver between them;
-/// a gap of a kilometre does not.
+/// What no region holds is water (an estuary between two counties), so the
+/// regions on its shores answer a box across it. A strip a few metres wide of a
+/// third region is not worth its file.
 #[test]
-fn a_sliver_between_regions_is_no_gap() {
+fn a_box_reaching_over_water_is_held_by_its_shores() {
     let index = json!({ "type": "FeatureCollection", "features": [
         square("west", 0.0, 0.0, 1.0),
-        square("east", 1.000_05, 0.0, 1.0),
-        square("far", 3.0, 0.0, 1.0),
-        square("farther", 4.01, 0.0, 1.0),
+        square("east", 1.1, 0.0, 1.0),
+        square("north", 0.0, 1.0, 1.0),
     ]})
     .to_string();
     let regions = parse_index(&index).expect("parses");
     let one = |b: Bbox| ids(&regions, cover(&regions, &b));
     assert_eq!(
-        one(bbox(0.9, 0.4, 1.1, 0.6)),
+        one(bbox(0.9, 0.4, 1.2, 0.6)),
         Some(vec!["east".into(), "west".into()])
     );
-    assert_eq!(one(bbox(3.9, 0.4, 4.1, 0.6)), None);
+    assert_eq!(one(bbox(0.9, 0.4, 1.05, 0.6)), Some(vec!["west".into()]));
+    assert_eq!(one(bbox(1.02, 0.4, 1.08, 0.6)), None);
+    assert_eq!(
+        one(bbox(0.2, 0.8, 0.4, 1.000_05)),
+        Some(vec!["west".into()])
+    );
+    assert_eq!(
+        one(bbox(0.2, 0.8, 0.4, 1.01)),
+        Some(vec!["north".into(), "west".into()])
+    );
 }
 
 /// A region without a file or a polygon is not one.

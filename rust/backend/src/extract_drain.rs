@@ -3,7 +3,7 @@
 //!
 //! A run reads the waiting map questions and route tiles, sizes each box as the
 //! drain did ([`crate::osm_mirror::half_width_for`], and a key an earlier box
-//! covers rides on it), finds the regions that hold each box whole
+//! covers rides on it), finds the regions that hold each box
 //! ([`crate::osm_regions::cover`]), and reads each region's file once
 //! ([`crate::osm_extract::answer`]) for every box in it. A region's file is
 //! downloaded only when a question needs it and kept [`FILE_DAYS`] days, so a
@@ -12,8 +12,8 @@
 //! What it leaves: a refresh of a box outside the home region that is merely
 //! old (an old trip's map stands as stored rather than costing a country's
 //! download; one filed under an older filter, missing whole kinds of road, is
-//! refreshed anywhere), and a box no set of regions holds whole (it rests as a
-//! failure would).
+//! refreshed anywhere), and a box no region touches (it rests as a failure
+//! would).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -48,7 +48,7 @@ pub struct Run {
     pub rows: u64,
     /// Refreshes of merely old boxes outside the home region, left as they are.
     pub refreshes_left: u64,
-    /// Boxes and tiles no set of regions holds whole.
+    /// Boxes and tiles no region touches.
     pub unheld: u64,
     /// `(region, bytes)` downloaded this run.
     pub downloads: Vec<(String, u64)>,
@@ -336,7 +336,7 @@ pub async fn run(
         return Ok(out);
     }
 
-    // The regions holding each box and tile whole.
+    // The regions holding each box and tile.
     let index_path = dir.join("index-v1.json");
     if !(dry_run && index_path.exists()) {
         fresh_file(client, osm_regions::INDEX_URL, &index_path).await?;
@@ -377,14 +377,14 @@ pub async fn run(
         }
     }
 
-    // A box or tile no set of regions holds whole rests as a failure would.
+    // A box or tile no region touches rests as a failure would.
     for (p, rs) in planned.iter().zip(&box_regions) {
         if rs.is_none() {
             out.unheld += 1;
             if !dry_run {
                 for k in &p.keys {
                     let a = fetch_queue::claim(pool, &p.kind, k).await?;
-                    a.failed("no Geofabrik region holds this box whole").await?;
+                    a.failed("no Geofabrik region touches this box").await?;
                 }
             }
         }
@@ -394,8 +394,7 @@ pub async fn run(
             out.unheld += 1;
             if !dry_run {
                 let a = fetch_queue::claim(pool, kind, key).await?;
-                a.failed("no Geofabrik region holds this tile whole")
-                    .await?;
+                a.failed("no Geofabrik region touches this tile").await?;
             }
         }
     }

@@ -136,6 +136,10 @@ fn regressions(was: &Score, now: &Score) -> Vec<String> {
         out.push(format!("{:?} -> {:?} ({why})", was.how, now.how));
         return out;
     }
+    // A route that had no track has nothing its new one could be worse than.
+    if was.how == How::None {
+        return out;
+    }
     if now.twice_m > was.twice_m + 20.0 {
         out.push(format!("run twice {} -> {} m", was.twice_m, now.twice_m));
     }
@@ -145,7 +149,7 @@ fn regressions(was: &Score, now: &Score) -> Vec<String> {
             was.off_median_m, now.off_median_m
         ));
     }
-    if was.how != How::None && (now.km - was.km).abs() > 0.01 * was.km {
+    if (now.km - was.km).abs() > 0.01 * was.km {
         out.push(format!("length {} -> {} km", was.km, now.km));
     }
     out

@@ -27,9 +27,8 @@ use sqlx::MySqlPool;
 use crate::head::Fix;
 use crate::lean::FillCandidate;
 
-/// Margin (m) around a train run's fixes when reading its rail corridor: wide
-/// enough that the line and both stations fall inside the box even where the
-/// fixes scatter off the track.
+/// How far (m) round a train run's fixes and stations its rails are read, wide
+/// enough for fixes that scatter off the track.
 pub const RAIL_CORRIDOR_MARGIN_M: f64 = 1500.0;
 /// The corridor read's row limit.
 pub const RAIL_CORRIDOR_LINE_LIMIT: i64 = 12000;
@@ -63,19 +62,19 @@ pub fn parse_point_wkt(wkt: &str) -> Option<(f64, f64)> {
     Some((lat, lon))
 }
 
-/// The widest band (m) a corridor box reaches either side of a stretch: a
-/// gap's band grows with its length up to this, which keeps a corridor read
-/// box under the mirror's cap ([`crate::osm_mirror::MAX_HALF_WIDTH_M`]).
+/// The widest band (m) a corridor box reaches either side of a stretch, which
+/// keeps a read box under the mirror's cap
+/// ([`crate::osm_mirror::MAX_HALF_WIDTH_M`]).
 pub const RAIL_CORRIDOR_MAX_M: f64 = 18_000.0;
 
-/// How far either side of a stretch between two fixes the rails may run: a
-/// tenth of its length, between [`RAIL_CORRIDOR_MARGIN_M`] and
-/// [`RAIL_CORRIDOR_MAX_M`]. Fixes half a minute apart keep the narrow margin; a
-/// gap of an hour on a TGV (335 km) reads 18 km either side, where a line
-/// between two cities runs.
+/// How far either side of a stretch between two fixes its rails are read: half
+/// its length and [`RAIL_CORRIDOR_MARGIN_M`], up to [`RAIL_CORRIDOR_MAX_M`]. A
+/// line that turns no more than a right angle between the two fixes stays in
+/// the circle over the stretch, and lines do turn that much (one measured runs
+/// 3.1 km aside of a 6.1 km stretch).
 #[must_use]
 pub fn band_for(stretch_m: f64) -> f64 {
-    (stretch_m / 10.0).clamp(RAIL_CORRIDOR_MARGIN_M, RAIL_CORRIDOR_MAX_M)
+    (stretch_m / 2.0 + RAIL_CORRIDOR_MARGIN_M).min(RAIL_CORRIDOR_MAX_M)
 }
 
 fn meters(a: (f64, f64), b: (f64, f64)) -> f64 {
@@ -83,10 +82,10 @@ fn meters(a: (f64, f64), b: (f64, f64)) -> f64 {
     ((b.0 - a.0) * 111_320.0).hypot((b.1 - a.1) * 111_320.0 * k)
 }
 
-/// The corridor of each ride, as boxes: `(lat, lon, half_width_m)` centres
-/// along every stretch between consecutive fixes, each band [`band_for`] its
-/// stretch, spaced so neighbouring boxes overlap. A ride is its fixes in time
-/// order.
+/// The corridor of each ride, as boxes `(lat, lon, half_width_m)`: one round
+/// the middle of every stretch between consecutive points, its band
+/// ([`band_for`]) holding the whole stretch, or overlapping ones all along a
+/// stretch too long for that. A ride is its points in time order.
 #[must_use]
 pub fn corridor_boxes(rides: &[Vec<(f64, f64)>]) -> Vec<(f64, f64, f64)> {
     let mut out = Vec::new();
@@ -98,15 +97,71 @@ pub fn corridor_boxes(rides: &[Vec<(f64, f64)>]) -> Vec<(f64, f64, f64)> {
             let (a, b) = (w[0], w[1]);
             let len = meters(a, b);
             let h = band_for(len);
-            // Centres at most 1.5 h apart: boxes 2 h wide overlap.
-            let n = (len / (1.5 * h)).ceil().max(1.0) as usize;
-            for k in 0..=n {
-                let t = k as f64 / n as f64;
-                out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, h));
+            let at = |t: f64| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, h);
+            if h < RAIL_CORRIDOR_MAX_M {
+                out.push(at(0.5));
+            } else {
+                // Centres at most 1.5 h apart: boxes 2 h wide overlap.
+                let n = (len / (1.5 * h)).ceil() as usize;
+                out.extend((0..=n).map(|k| at(k as f64 / n as f64)));
             }
         }
     }
     out
+}
+
+/// The two stations a ride label `<board> → <alight>[ · <line>]` names
+/// (`Verified.Geo.RailAbsorbers.parseRailWayName`).
+#[must_use]
+pub fn stations_of(key: &str) -> Option<(&str, &str)> {
+    let (board, rest) = key.split_once(" → ")?;
+    Some((
+        board,
+        rest.split_once(" · ").map_or(rest, |(alight, _)| alight),
+    ))
+}
+
+/// Each ride from its boarding station to its alighting one: its fixes can
+/// start well after the one and end well before the other (two fixes on a tube
+/// ride), and its rails run from station to station. Of the places a station's
+/// name has, the one nearest that end of the ride; a name the mirror lacks adds
+/// nothing.
+#[must_use]
+pub fn station_to_station(
+    rides: &[Vec<(f64, f64)>],
+    boards: &[(f64, f64)],
+    alights: &[(f64, f64)],
+) -> Vec<Vec<(f64, f64)>> {
+    let nearest = |places: &[(f64, f64)], end: Option<&(f64, f64)>| {
+        let end = *end?;
+        places
+            .iter()
+            .copied()
+            .min_by(|a, b| meters(*a, end).total_cmp(&meters(*b, end)))
+    };
+    rides
+        .iter()
+        .map(|r| {
+            nearest(boards, r.first())
+                .into_iter()
+                .chain(r.iter().copied())
+                .chain(nearest(alights, r.last()))
+                .collect()
+        })
+        .collect()
+}
+
+/// Where the mirror has a station of this exact name.
+async fn stations_named(pool: &MySqlPool, name: &str) -> Result<Vec<(f64, f64)>> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT ST_AsText(geom) FROM osm_points WHERE feature_type = 'railway' \
+           AND subtype IN ('station','halt','stop') AND name = ?",
+    )
+    .bind(name)
+    .fetch_all(pool)
+    .await
+    .with_context(|| format!("looking up the station {name}"))?;
+    Ok(rows.iter().filter_map(|w| parse_point_wkt(w)).collect())
 }
 
 /// A box of half-width `h` metres round a point, as WKT.
@@ -135,6 +190,7 @@ pub async fn geometry(
         return Ok(None);
     }
     let net = network(pool, key, rides).await?;
+    crate::fetch_queue::record_all(pool, &net.wanted()).await;
     // The snap is seconds of Lean on a blocking pipe: off the async threads.
     let key = key.to_string();
     tokio::task::spawn_blocking(move || snap(&key, start_ts, end_ts, &net, &fixes))
@@ -147,17 +203,83 @@ pub async fn geometry(
 pub struct Network {
     pub lines: Vec<Value>,
     pub stations: Vec<Value>,
+    /// The boxes the mirror does not hold: here a line can have a hole that is
+    /// not on the ground.
+    pub missing: Vec<(f64, f64, f64)>,
 }
 
-/// Read the [`Network`] along `rides`' corridors.
+impl Network {
+    /// The missing boxes as map questions for the queue `extract-osm` answers.
+    #[must_use]
+    pub fn wanted(&self) -> Vec<(String, String, bool)> {
+        self.missing
+            .iter()
+            .map(|(lat, lon, h)| {
+                (
+                    crate::osm_mirror::queue_kind(RAIL_BUCKET),
+                    crate::osm_mirror::queue_key(*lat, *lon, radius_of(*h)),
+                    false,
+                )
+            })
+            .collect()
+    }
+}
+
+/// The mirror's bucket of rails and stations.
+const RAIL_BUCKET: &str = "railway";
+
+/// The search radius whose box is `h` either side
+/// ([`crate::osm_mirror::half_width_for`]).
+fn radius_of(h: f64) -> f64 {
+    h / 1.1
+}
+
+/// Those of `boxes` the mirror holds no fetched box round, expired or not.
+async fn not_held(pool: &MySqlPool, boxes: Vec<(f64, f64, f64)>) -> Result<Vec<(f64, f64, f64)>> {
+    let held = crate::osm_mirror::coverage_rows(pool, RAIL_BUCKET, None).await?;
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    // A Lean round trip a box, on a blocking pipe: off the async threads.
+    tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        for (lat, lon, h) in boxes {
+            // Only a box holding the centre can hold the disc round it.
+            let round: Vec<crate::lean::CoverageRow> = held
+                .iter()
+                .filter(|c| {
+                    (c.min_lat..=c.max_lat).contains(&lat) && (c.min_lon..=c.max_lon).contains(&lon)
+                })
+                .copied()
+                .collect();
+            if round.is_empty()
+                || !crate::lean::osm_coverage(lat, lon, radius_of(h), &round, now_ms, false)?.held
+            {
+                out.push((lat, lon, h));
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .context("the rail coverage task")?
+}
+
+/// Read the [`Network`] along `rides`' corridors, from station to station of
+/// their label `key` ([`station_to_station`]).
 pub async fn network(pool: &MySqlPool, key: &str, rides: &[Vec<(f64, f64)>]) -> Result<Network> {
     use sqlx::Row as _;
+    let (boards, alights) = match stations_of(key) {
+        Some((board, alight)) => (
+            stations_named(pool, board).await?,
+            stations_named(pool, alight).await?,
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
+    let boxes = corridor_boxes(&station_to_station(rides, &boards, &alights));
     let mut lines: Vec<Value> = Vec::new();
     let mut stations: Vec<Value> = Vec::new();
     let mut seen_lines: HashSet<i64> = HashSet::new();
     let mut seen_stations: HashSet<i64> = HashSet::new();
     let mut truncated = 0usize;
-    for (lat, lon, h) in corridor_boxes(rides) {
+    for &(lat, lon, h) in &boxes {
         let poly = box_wkt(lat, lon, h);
         // `feature_type = 'railway'`, the mirror's bucket. `subtype` carries the
         // OSM value (rail, subway, station, …); filtering on subtype here would
@@ -223,7 +345,12 @@ pub async fn network(pool: &MySqlPool, key: &str, rides: &[Vec<(f64, f64)>]) -> 
         tracing::warn!(key, truncated, "rail corridor boxes hit the row cap");
     }
 
-    Ok(Network { lines, stations })
+    let missing = not_held(pool, boxes).await?;
+    Ok(Network {
+        lines,
+        stations,
+        missing,
+    })
 }
 
 /// The route between the key's two stations over `net`, weighted to follow the
@@ -371,6 +498,7 @@ impl Route {
             net: Network {
                 lines: list("lines")?.clone(),
                 stations: list("stations")?.clone(),
+                missing: Vec::new(),
             },
         })
     }
@@ -491,7 +619,11 @@ pub fn start(pool: MySqlPool) {
             let t0 = Instant::now();
             let outcome = {
                 let _slot = crate::routes::velocity::fold_slot().await;
-                fill_one(&pool, &c).await
+                let outcome = fill_one(&pool, &c).await;
+                // Before the slot goes: the next fold needs the pod's memory.
+                crate::lean_worker::drop_idle();
+                crate::fold::trim_heap();
+                outcome
             };
             let refused = match outcome {
                 Ok(Some(points)) => {

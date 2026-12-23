@@ -457,8 +457,9 @@ private def parseObsRow (j : Json) : Except String Verified.Hsmm.Observation.Obs
                else pure (some ⟨← jFloatField v "lat", ← jFloatField v "lon", ← jFloatField v "speedKmh",
                                  ((v.getObjVal? "accuracyM") >>= (·.getNum?)).toOption.map (·.toFloat)⟩)
     | .error _ => pure none
+  let ts ← (← j.getObjVal? "ts").getInt?
   return {
-    ts := ← (← j.getObjVal? "ts").getInt?, gps
+    ts, gps, reported := (gps.map fun g => ⟨ts, g.lat, g.lon, g.accuracyM⟩).toList
     hr := ← jOptFloat j "hr", cadence := ← jOptFloat j "cadence"
     hourLocal := ← (← j.getObjVal? "hourLocal").getNat?
     dayOfWeekLocal := ← (← j.getObjVal? "dayOfWeekLocal").getNat?
@@ -550,6 +551,11 @@ private def parseGpsPoint (j : Json) : Except String Verified.Hsmm.Observation.G
          , lon := ← jFloatField j "lon", speedKmh := ← jFloatField j "speedKmh"
          , accuracyM := ((j.getObjVal? "accuracyM") >>= (·.getNum?)).toOption.map (·.toFloat) }
 
+private def parseReportedFix (j : Json) : Except String Verified.Hsmm.Observation.ReportedFix := do
+  return { ts := ← (← j.getObjVal? "ts").getInt?, lat := ← jFloatField j "lat"
+         , lon := ← jFloatField j "lon"
+         , accuracyM := ((j.getObjVal? "accuracy") >>= (·.getNum?)).toOption.map (·.toFloat) }
+
 private def parseHrPoint (j : Json) : Except String Verified.Hsmm.Observation.HrPoint := do
   return { ts := ← (← j.getObjVal? "ts").getInt?, bpm := ← jFloatField j "bpm" }
 
@@ -583,6 +589,10 @@ private def parseObservationInput (v : Json)
     : Except String (Array Verified.Hsmm.Observation.ObsRow) := do
   let startUtc ← (← v.getObjVal? "startUtc").getInt?
   let points ← (← (← v.getObjVal? "points").getArr?).mapM parseGpsPoint
+  -- A request frozen before they were sent has the smoothed ones alone.
+  let reported ← match v.getObjVal? "reported" with
+    | .ok rs => (← rs.getArr?).mapM parseReportedFix
+    | .error _ => pure (points.map fun p => ⟨p.ts, p.lat, p.lon, p.accuracyM⟩)
   let hr ← (← (← v.getObjVal? "hr").getArr?).mapM parseHrPoint
   let steps ← (← (← v.getObjVal? "steps").getArr?).mapM parseStepPoint
   let sleep ← (← (← v.getObjVal? "sleep").getArr?).mapM parseSleepRec
@@ -613,7 +623,7 @@ private def parseObservationInput (v : Json)
     ((observedMinutesOf v startUtc ctxArr.size points hr steps).getD ctxArr.size)
     points.toList hr.toList steps.toList sleep.toList
     (fun m => ctxArr.getD m (0, 0))
-    (fun ts => proxMap.get? ts)
+    (fun ts => proxMap.get? ts) reported.toList
 
 /-- A Float zero for the record parser's branches (a literal there is a GMP call). -/
 private def recordZero : Float := 0
@@ -1451,10 +1461,7 @@ private def journeyInputs (c : Verified.Hsmm.Assemble.ModelContext) (j : Json) :
     if (Verified.Hsmm.Assemble.journeyIdx c).isNone then none else
     match (optArr j "nodes") >>= (·.mapM parseChainNode) with
     | .error _ => none
-    | .ok nodes => some
-      { model := c.model, nodes
-      , nodeById := nodes.foldl (fun m n => m.insert n.id n) {}
-      , edgeById := c.model.edges.foldl (fun m e => m.insert e.id e) {} }
+    | .ok nodes => some (Verified.Hsmm.StationChain.chainGraphOf c.model nodes)
   let rels? : Option (Array Verified.Hsmm.ServedStations.RailStopRelation) :=
     if g?.isNone then none else
     match j.getObjVal? "railStopRelations" with
@@ -1975,21 +1982,23 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
           (legAt[t]?.bind id).bind fun l => tb.legStation[l]?.bind id
       let segs := folded.map fun s =>
         if s.lineName == some Verified.Hsmm.Assemble.WAIT_MARK then { s with lineName := none } else s
-      -- The station chain runs here, where the tensor already is. The graph is
-      -- `c.model`'s: `edgesNearIdx` reads `model.edges` in builder order.
+      -- The station chain runs here, where the tensor already is.
       let chained : Except String (Array Json) := do
-        let nodes ← (← optArr j "nodes").mapM parseChainNode
         -- Absent and `[]` differ: absent means the mirror was never consulted
         -- (every `servedPen` 0), empty means it had nothing.
         let rels ← match j.getObjVal? "railStopRelations" with
           | .ok v => if v.isNull then pure none
                      else pure (some (← (← v.getArr?).mapM parseRelation))
           | .error _ => pure none
-        let g : Verified.Hsmm.StationChain.ChainGraph :=
-          { model := c.model
-          , nodes := nodes
-          , nodeById := nodes.foldl (fun m n => m.insert n.id n) {}
-          , edgeById := c.model.edges.foldl (fun m e => m.insert e.id e) {} }
+        -- A ride is named on a graph with every station a track runs through. A
+        -- request frozen before the stops were sent has the wire graph's nodes.
+        let g ← match j.getObjVal? "stops" with
+          | .ok v => do
+            let stops ← (← v.getArr?).toList.mapM BackendEntry.rawStopOf
+            pure (Verified.Hsmm.StationChain.chainGraphAt c.model.edges stops)
+          | .error _ => do
+            let nodes ← (← optArr j "nodes").mapM parseChainNode
+            pure (Verified.Hsmm.StationChain.chainGraphOf c.model nodes)
         let chainSegs : Array Verified.Hsmm.StationChain.ChainSeg :=
           segs.map (fun s =>
             -- A ride's pair from its journey leg: the board station of
@@ -2056,6 +2065,7 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
                   ("boardTraj", match p.board.trajPen with | some t => Lean.toJson t | none => Json.null),
                   ("alightTraj", match p.alight.trajPen with | some t => Lean.toJson t | none => Json.null),
                   ("durPen", Lean.toJson p.durPen),
+                  ("trackPen", Lean.toJson p.trackPen),
                   ("passPen", Lean.toJson p.passPen)]))])
           pure #[Json.mkObj [("chainDebug", dbg)]]
         else

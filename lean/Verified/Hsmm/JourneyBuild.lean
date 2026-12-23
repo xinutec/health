@@ -32,6 +32,9 @@ def journeyReachM : Float := 400
 def journeyFixStaleS : Int := 360
 /-- The same window in whole minutes, for the alight's search forward. -/
 def journeyFixStaleMin : Nat := (journeyFixStaleS / 60).toNat
+/-- The most a board station far from the fixes costs a leg (nats), as the
+    journey's record was fitted with it. -/
+def journeyAnchorClamp : Float := -6
 def journeyKmPerM : Float := 0.001
 def journeyMinPerHour : Float := 60
 
@@ -319,7 +322,7 @@ def boardAt (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph)
           min acc (FloatScore.haversineMeters la lo x.lat x.lon))
           (FloatScore.haversineMeters la lo n.lat n.lon)
         let z := dM / StationChain.STATION_SIGMA_M
-        raw := raw.set! (li * T + t) (max StationChain.ANCHOR_CLAMP (-(Journey.HALF * z * z)))
+        raw := raw.set! (li * T + t) (max journeyAnchorClamp (-(Journey.HALF * z * z)))
         has := has.set! (li * T + t) true
   let mut out := floats (keptIdx.size * T) journeyZero
   for t in [0:T] do

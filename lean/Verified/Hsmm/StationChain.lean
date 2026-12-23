@@ -46,6 +46,15 @@ structure ChainNode where
   edgeIds : List String
   deriving Inhabited, Repr
 
+/-- An edge with the box its geometry fills, to pass over the far ones. -/
+structure BoxedEdge where
+  edge : RouteEdge
+  minLat : Float
+  maxLat : Float
+  minLon : Float
+  maxLon : Float
+  deriving Inhabited
+
 /-- The resolver's view of the route graph. `nodes` is ordered — see the module
     docstring; the maps are lookups only and no iteration reads them. -/
 structure ChainGraph where
@@ -53,12 +62,44 @@ structure ChainGraph where
   nodes : Array ChainNode
   nodeById : Std.HashMap String ChainNode
   edgeById : Std.HashMap String RouteEdge
+  /-- Each line's own edges, in builder order, for a fix's place on its track. -/
+  lineEdges : Std.HashMap String (Array BoxedEdge)
+  /-- The nodes that bear each station name, in graph order (`stationPlaces`). -/
+  nodesNamed : Std.HashMap String (Array ChainNode)
+
+private def boxed (e : RouteEdge) : BoxedEdge :=
+  match e.geometry with
+  | [] => { edge := e, minLat := 0, maxLat := 0, minLon := 0, maxLon := 0 }
+  | p0 :: ps =>
+    let (la0, la1, lo0, lo1) := ps.foldl (fun (la0, la1, lo0, lo1) p =>
+      (min la0 p.lat, max la1 p.lat, min lo0 p.lon, max lo1 p.lon)) (p0.lat, p0.lat, p0.lon, p0.lon)
+    { edge := e, minLat := la0, maxLat := la1, minLon := lo0, maxLon := lo1 }
+
+/-- The resolver's graph over a built model. -/
+def chainGraphOf (model : RouteGraphModel) (nodes : Array ChainNode) : ChainGraph :=
+  { model, nodes
+    nodeById := nodes.foldl (fun m n => m.insert n.id n) {}
+    edgeById := model.edges.foldl (fun m e => m.insert e.id e) {}
+    lineEdges := model.edges.foldl (fun m e => if e.lineMemberships.isEmpty then m else
+      let b := boxed e
+      e.lineMemberships.foldl (fun m l => m.alter l fun o => some ((o.getD #[]).push b)) m) {}
+    nodesNamed := nodes.foldl (fun m n => match n.stationName with
+      | none => m
+      | some name => m.alter name fun o => some ((o.getD #[]).push n)) {} }
 
 def mkChainGraph (edges : Array RouteEdge) (nodes : Array ChainNode) : ChainGraph :=
-  { model := buildRouteGraphModel edges
-    nodes := nodes
-    nodeById := nodes.foldl (fun m n => m.insert n.id n) {}
-    edgeById := edges.foldl (fun m e => m.insert e.id e) {} }
+  chainGraphOf (buildRouteGraphModel edges) nodes
+
+/-- The graph a ride is named on: the edges cut at every station they run
+    through (`RouteGraph.atStations`), so that each has its node. -/
+def chainGraphAt (edges : Array RouteEdge) (stops : List RouteGraph.RawStop) : ChainGraph :=
+  let wire : Array RouteGraph.WireEdge := edges.map fun e =>
+    { id := e.id, geometry := e.geometry, lineMemberships := e.lineMemberships
+    , underground := e.underground, startNode := e.startNode, endNode := e.endNode }
+  let (cut, nodes) := RouteGraph.atStations wire stops
+  mkChainGraph
+    (cut.map fun e => ⟨e.id, e.geometry, e.lineMemberships, e.underground, e.startNode, e.endNode⟩)
+    (nodes.map fun n => ⟨n.id, n.lat, n.lon, n.stationName, n.edgeIds⟩)
 
 /-- Lines with an edge within `STATION_LINE_RADIUS_M` of the node. Membership is
     all the caller tests, so the result order is not read. -/
@@ -155,21 +196,70 @@ def lineSssp (g : ChainGraph) (line : String) (seeds : Array (String × Float)) 
 def ssspMap (rows : Array (String × Float)) : Std.HashMap String Float :=
   rows.foldl (fun m (id, d) => m.insert id d) {}
 
-/-- Shortest along-line path (m) between two stations' footprints, or `none`
-    when unreachable. Doubles as the pair-connectivity constraint. -/
+/-- A station as the line sees it: the nodes of its footprint, and every node's
+    along-line distance (m) from them. Searched once per station and shared by
+    all that asks how far along the line something lies. -/
+structure Reach where
+  foot : Std.HashSet String
+  dist : Std.HashMap String Float
+
+def reachOn (g : ChainGraph) (line : String) (n : ChainNode) : Reach :=
+  let foot := stationFootprintNodes g n
+  { foot, dist := ssspMap (lineSssp g line (foot.toList.map (fun id => (id, (0 : Float)))).toArray) }
+
+/-- Shortest along-line path (m) from one station's footprint to another's, or
+    `none` when unreachable. Doubles as the pair-connectivity constraint. -/
+def Reach.pathTo (a b : Reach) : Option Float :=
+  if a.foot.any (b.foot.contains ·) then some 0
+  else b.foot.fold (fun acc id =>
+    match a.dist.get? id with
+    | none => acc
+    | some d => match acc with
+      | none => some d
+      | some bd => if d < bd then some d else acc) none
+
+/-- `Reach.pathTo` between two stations of a line. -/
 def linePathMeters (g : ChainGraph) (line : String) (a b : ChainNode) : Option Float :=
-  let start := stationFootprintNodes g a
-  let goal := stationFootprintNodes g b
-  if start.isEmpty || goal.isEmpty then none
-  else if start.any (goal.contains ·) then some 0
-  else
-    let dist := ssspMap (lineSssp g line (start.toArray.map (fun id => (id, (0 : Float)))))
-    goal.fold (fun acc id =>
-      match dist.get? id with
-      | none => acc
-      | some d => match acc with
-        | none => some d
-        | some bd => if d < bd then some d else acc) none
+  (reachOn g line a).pathTo (reachOn g line b)
+
+/-! ## How far a fix lies off the track it rides -/
+
+/-- A fix taken on a train lies off its line's track by an exponential error of
+    scale `TRACK_FLOOR_M + TRACK_ERROR_SHARE · accuracy`; three in a hundred are
+    stray, anywhere within `TRACK_STRAY_SPAN_M`. The floor is the map's rails and
+    the phone's place in the carriage, which no accuracy covers. Fit on the 2,579
+    fixes of the 71 narrated rides with a confirmed line, against that line. -/
+def TRACK_ERROR_SHARE : Float := 0.12
+def TRACK_FLOOR_M : Float := 2
+def TRACK_STRAY_SHARE : Float := 0.03
+def TRACK_STRAY_SPAN_M : Float := 500
+/-- How alike the errors of two minutes of one ride are. Minutes that share an
+    error are not independent evidence: `n` of them are worth
+    `n / (1 + (n - 1) · TRACK_SHARED)`, one minute whole and a ride of eleven
+    about three. Fit by the odds the evidence states between lines, on the 71
+    rides and stretches of 1 to 8 minutes cut from them; the best weight for
+    each length alone (0.8 at one minute, 0.5 at five, 0.3 for a ride) follows
+    the same curve. -/
+def TRACK_SHARED : Float := 0.25
+/-- The accuracy taken for a fix that carries none: the narrated days' median. -/
+def FIX_ACCURACY_M : Float := 10
+
+/-- The scale of a fix's error (m) at this reported accuracy. -/
+def trackScale (accM : Float) : Float := TRACK_FLOOR_M + TRACK_ERROR_SHARE * accM
+
+/-- The most a line pays for one fix (nats): a fix further off its track is as
+    well a stray one, and no more evidence against the line. -/
+def strayCost (accM : Float) : Float :=
+  Float.log ((1 - TRACK_STRAY_SHARE) * TRACK_STRAY_SPAN_M / (TRACK_STRAY_SHARE * trackScale accM))
+
+/-- What a line pays for a fix `distM` off its track (nats, a fix on it free). -/
+def trackCost (distM accM : Float) : Float := min (distM / trackScale accM) (strayCost accM)
+
+#guard trackCost 0 10 == 0
+-- 3 m are a nat at 10 m accuracy and a fifth of one at 100 m.
+#guard Float.abs (trackCost 3.2 10 - 1) < 1e-9 && Float.abs (trackCost 2.8 100 - 0.2) < 1e-9
+-- However far, no more than a stray fix.
+#guard trackCost 5000 10 == strayCost 10 && Float.abs (strayCost 10 - 8.5) < 0.05
 
 /-! ## Scoring terms
 
@@ -190,11 +280,18 @@ def STATION_PASS_M : Float := 300
 def TERMINAL_DWELL_TOL_MIN : Float := 3
 def TERMINAL_DWELL_Z_MIN : Float := 1
 def MIN_PATH_M : Float := 400
-def ANCHOR_CLAMP : Float := -6
+/-- What a boundary fix kilometres from the station costs it: the price of the
+    fix being stray. At a hand-set 6, a station 3 km from where he stood was
+    bought back by a better-fitting ride time. -/
+def ANCHOR_CLAMP : Float := -(strayCost FIX_ACCURACY_M)
 def DURATION_CLAMP : Float := -6
 def DWELL_CLAMP : Float := -6
 def CHAIN_CLAMP : Float := -8
 def MARGIN_NATS : Float := 1.0
+/-- What the decoder's line is worth against another (nats). Of the 71 narrated
+    rides with a confirmed line it has 69: 70 to 3, by the rule of succession.
+    Timing alone does not outweigh it; the rails can. -/
+def DECODED_LINE_NATS : Float := Float.log (70 / 3)
 def BOUNDARY_UNOBSERVED_MIN : Float := 5
 def ABS_ANCHOR_FLOOR : Float := -4
 def TRAJ_OFFLINE_MAX_M : Float := 400
@@ -245,11 +342,24 @@ inductive Side where
 /-- Seconds to minutes, on `Int` timestamps. -/
 private def mins (a b : Int) : Float := Float.ofInt (a - b) / 60
 
-/-- `−z²/2` with σ widened in quadrature by anchor staleness, clamped. `pace`
-    is the anchor's (`Anchor.pace`); the default is the unpaced slop. -/
-def slopZPenalty (distM sigmaM slopMin clamp : Float) (pace : Float := SLOP_SPEED_M_PER_MIN) : Float :=
-  let slop := pace * slopMin
-  let sigma := Float.sqrt (sigmaM * sigmaM + slop * slop)
+/-- The nodes a station goes by: those that bear its name within
+    `CAND_BASE_RADIUS_M`, since a name can recur in another town. Each line
+    through a station has a node on its own track; whether he stood there, and
+    how far off, is asked of the station, or the answer names the line. -/
+def stationPlaces (g : ChainGraph) (n : ChainNode) : Array ChainNode :=
+  match n.stationName with
+  | none => #[n]
+  | some name => (g.nodesNamed.getD name #[n]).filter fun m =>
+      haversineMeters n.lat n.lon m.lat m.lon ≤ CAND_BASE_RADIUS_M
+
+/-- How far (m) a point lies from the nearest of a station's nodes. -/
+def placesDistM (places : Array ChainNode) (lat lon : Float) : Float :=
+  places.foldl (fun d n => min d (haversineMeters lat lon n.lat n.lon)) Verified.FloatConst.posInf
+
+/-- `−z²/2` with σ widened in quadrature by how far he can have got since the
+    fix (`Anchor.reachM`), clamped. -/
+def slopZPenalty (distM sigmaM reachM clamp : Float) : Float :=
+  let sigma := Float.sqrt (sigmaM * sigmaM + reachM * reachM)
   let z := distM / sigma
   max clamp (-0.5 * z * z)
 
@@ -346,13 +456,20 @@ private def dwellZ (excessMin : Float) : Float :=
     let z := excessMin / TERMINAL_DWELL_Z_MIN
     max DWELL_CLAMP (-0.5 * z * z)
 
+/-- Where he was in a minute: the median of its fixes as reported, since the
+    smoothed point goes back to a station in the dark after it. A minute without a
+    smoothed point has only fixes too coarse to show him at a station. -/
+def stoodAt (o : ObsRow) : Option InLegFix :=
+  if o.gps.isNone || o.reported.isEmpty then none
+  else some ⟨o.ts, Verified.FloatConst.median (o.reported.map (·.lat)),
+    Verified.FloatConst.median (o.reported.map (·.lon))⟩
+
 /-- An in-leg fix near the alight station minutes before the leg ends means
     the train dwelt at a through station, which services do not; likewise for
     boards. A leg dark near the candidate asserts nothing. -/
-def terminalDwellPenalty (fixes : Array InLegFix) (station : ChainNode)
+def terminalDwellPenalty (fixes : Array InLegFix) (places : Array ChainNode)
     (legStartTs legEndTs : Int) (side : Side) : Float :=
-  let near := fixes.filter (fun f =>
-    haversineMeters f.lat f.lon station.lat station.lon ≤ STATION_PASS_M)
+  let near := fixes.filter (fun f => placesDistM places f.lat f.lon ≤ STATION_PASS_M)
   match side with
   | .alight => match near[0]? with
     | none => 0
@@ -362,9 +479,11 @@ def terminalDwellPenalty (fixes : Array InLegFix) (station : ChainNode)
     | some f => dwellZ (mins f.ts legStartTs - TERMINAL_DWELL_TOL_MIN)
 
 /-- Handover between consecutive legs: the same station complex (by name or by
-    proximity) is free, anything else must be walkable in the observed gap. -/
+    proximity) is free, and so is one that is not known; anything else must be
+    walkable in the observed gap. -/
 def chainPenalty (prevAlight board : ChainNode) (gapMin : Float) : Float :=
-  if prevAlight.stationName == board.stationName then 0
+  if prevAlight.stationName.isNone || board.stationName.isNone
+    || prevAlight.stationName == board.stationName then 0
   else
     let d := haversineMeters prevAlight.lat prevAlight.lon board.lat board.lon
     if d ≤ SAME_STATION_M then 0
@@ -389,88 +508,99 @@ structure ChainSeg where
   deriving Inhabited, Repr
 
 /-- Where a side's candidates are measured from, and how stale that measurement
-    is. `slopMin` widens both the admission radius and the penalty's sigma, so a
+    is. `reachM` widens both the admission radius and the penalty's sigma, so a
     boundary the phone never observed cannot masquerade as a precise one. -/
 structure Anchor where
   lat : Float
   lon : Float
   /-- Minutes between the fix and the leg boundary it anchors. -/
   slopMin : Float
-  /-- How far a minute of slop carries (m/min): `SLOP_SPEED_M_PER_MIN`, a
-      walker's pace when the slop lies inside an adjacent walking segment, and
-      nothing inside an adjacent stationary one (the platform wait, where the
-      station's own sigma is the spread). -/
-  pace : Float := SLOP_SPEED_M_PER_MIN
+  /-- How far (m) those minutes can have carried him (`reachOver`). -/
+  reachM : Float
   deriving Inhabited, Repr
 
-/-- The anchor's slop at walking pace inside an adjacent walking segment
-    containing its fix, at no pace inside an adjacent stationary one, else
-    unchanged. -/
-def Anchor.pacedBy (a : Anchor) (fixTs : Int) (walk : Option ChainSeg) : Anchor :=
-  match walk with
-  | some w =>
-    if !(w.startTs ≤ fixTs && fixTs ≤ w.endTs) then a
-    else if w.mode == "walking" then { a with pace := TRANSFER_WALK_M_PER_MIN }
-    else if w.mode == "stationary" then { a with pace := 0 }
-    else a
-  | none => a
+/-- What a minute of a segment carries him (m): a walk a walker's pace, a stay
+    nothing (at a platform wait the station's own sigma is the spread), anything
+    else a ride's `SLOP_SPEED_M_PER_MIN`. -/
+def paceOf (mode : String) : Float :=
+  if mode == "walking" then TRANSFER_WALK_M_PER_MIN
+  else if mode == "stationary" then 0 else SLOP_SPEED_M_PER_MIN
 
-private def pacedAnchor : Anchor := ⟨51.525, -0.136, 1, SLOP_SPEED_M_PER_MIN⟩
-private def pacedSeg (mode : String) : ChainSeg := { mode, lineName := none, startTs := 100, endTs := 200 }
--- A walk beside the fix paces the slop at a walker's pace, a wait at nothing;
--- a ride, or a segment the fix lies outside, leaves it unpaced.
-#guard (pacedAnchor.pacedBy 150 (some (pacedSeg "walking"))).pace == TRANSFER_WALK_M_PER_MIN
-#guard (pacedAnchor.pacedBy 150 (some (pacedSeg "stationary"))).pace == 0
-#guard (pacedAnchor.pacedBy 150 (some (pacedSeg "train"))).pace == SLOP_SPEED_M_PER_MIN
-#guard (pacedAnchor.pacedBy 250 (some (pacedSeg "stationary"))).pace == SLOP_SPEED_M_PER_MIN
-#guard (pacedAnchor.pacedBy 150 none).pace == SLOP_SPEED_M_PER_MIN
+/-- How far (m) he can have got between two moments: each segment's share of the
+    time at its own pace, what no segment covers at a ride's. -/
+def reachOver (segs : Array ChainSeg) (t0 t1 : Int) : Float :=
+  segs.foldl (fun m s =>
+    let shared := mins (min t1 s.endTs) (max t0 s.startTs)
+    if shared ≤ 0 then m else m - shared * (SLOP_SPEED_M_PER_MIN - paceOf s.mode))
+    (max 0 (mins t1 t0) * SLOP_SPEED_M_PER_MIN)
+
+private def reachSeg (mode : String) (a b : Int) : ChainSeg := { mode, lineName := none, startTs := a * 60, endTs := b * 60 }
+-- Ten minutes of nothing known, of a walk, of a wait, and of eight of walking
+-- before two of a ride.
+#guard reachOver #[] 0 600 == 10 * SLOP_SPEED_M_PER_MIN
+#guard reachOver #[reachSeg "walking" (-5) 20] 0 600 == 10 * TRANSFER_WALK_M_PER_MIN
+#guard reachOver #[reachSeg "stationary" 0 10] 0 600 == 0
+#guard reachOver #[reachSeg "walking" 0 8, reachSeg "train" 8 12] 0 600
+  == 8 * TRANSFER_WALK_M_PER_MIN + 2 * SLOP_SPEED_M_PER_MIN
+-- A fix at the boundary, or past it, has no slack.
+#guard reachOver #[reachSeg "walking" 0 8] 600 600 == 0 && reachOver #[] 600 0 == 0
 
 /-- Last observed fix strictly before the leg (board side): the latest minute
     with its own `gps`, else `prevGpsFix` off the leg's first row (`firstIdx`,
     not `firstIdx - 1`), so a leg whose prior minutes are all dark still
     anchors on the bookend. -/
-def boardAnchorAt (obs : Array ObsRow) (firstIdx : Nat) (legStartTs : Int) : Option (Anchor × Int) :=
-  let rec scan (i : Nat) : Option (Anchor × Int) :=
+def boardAnchorAt (segs : Array ChainSeg) (obs : Array ObsRow) (firstIdx : Nat) (legStartTs : Int) :
+    Option Anchor :=
+  let anchorAt := fun (lat lon : Float) (ts : Int) =>
+    ({ lat, lon, slopMin := max 0 (mins legStartTs ts), reachM := reachOver segs ts legStartTs } : Anchor)
+  let rec scan (i : Nat) : Option Anchor :=
     match i with
     | 0 => none
     | j + 1 =>
       match obs[j]? with
       | none => none
       | some o => match o.gps with
-        | some g => some (⟨g.lat, g.lon, max 0 (mins legStartTs o.ts), SLOP_SPEED_M_PER_MIN⟩, o.ts)
+        | some g => some (anchorAt g.lat g.lon o.ts)
         | none => scan j
   match scan firstIdx with
   | some a => some a
   | none => match (obs[firstIdx]?).bind (·.prevGpsFix) with
     | none => none
-    | some b => some (⟨b.lat, b.lon, max 0 (mins legStartTs b.ts), SLOP_SPEED_M_PER_MIN⟩, b.ts)
+    | some b => some (anchorAt b.lat b.lon b.ts)
 
 /-- First observed fix at/after the leg end (alight side) — `boardAnchorAt`
     mirrored, with `nextGpsFix` off the leg's LAST row as the bookend. -/
-def alightAnchorAt (obs : Array ObsRow) (lastIdx : Nat) (legEndTs : Int) : Option (Anchor × Int) :=
-  let rec scan (i : Nat) (fuel : Nat) : Option (Anchor × Int) :=
+def alightAnchorAt (segs : Array ChainSeg) (obs : Array ObsRow) (lastIdx : Nat) (legEndTs : Int) :
+    Option Anchor :=
+  let anchorAt := fun (lat lon : Float) (ts : Int) =>
+    ({ lat, lon, slopMin := max 0 (mins ts legEndTs), reachM := reachOver segs legEndTs ts } : Anchor)
+  let rec scan (i : Nat) (fuel : Nat) : Option Anchor :=
     match fuel with
     | 0 => none
     | f + 1 =>
       match obs[i]? with
       | none => none
       | some o => match o.gps with
-        | some g => some (⟨g.lat, g.lon, max 0 (mins o.ts legEndTs), SLOP_SPEED_M_PER_MIN⟩, o.ts)
+        | some g => some (anchorAt g.lat g.lon o.ts)
         | none => scan (i + 1) f
   match scan (lastIdx + 1) obs.size with
   | some a => some a
   | none => match (obs[lastIdx]?).bind (·.nextGpsFix) with
     | none => none
-    | some b => some (⟨b.lat, b.lon, max 0 (mins b.ts legEndTs), SLOP_SPEED_M_PER_MIN⟩, b.ts)
+    | some b => some (anchorAt b.lat b.lon b.ts)
 
 /-! ## Side candidates: which stations one end of a leg may be -/
 
 structure SideCandidate where
+  /-- The station's node on this line's track. -/
   node : ChainNode
+  /-- The anchor's distance to the station (`places`), priced. -/
   anchorPenalty : Float
   /-- The node sits on one of the line's own edges, so its footprint seeds
       itself and an along-line path exists. See `admitCand`. -/
   onLine : Bool := false
+  /-- The station itself (`stationPlaces`). -/
+  places : Array ChainNode := #[]
   deriving Inhabited, Repr
 
 /-- Does one of the node's own edges carry the line? -/
@@ -515,8 +645,8 @@ private def admitCand (st : ByName) (node : ChainNode) (p : Float) (onLine : Boo
     match st.best.get? name with
     | some prev =>
       let better := (onLine && !prev.onLine) || (onLine == prev.onLine && p > prev.anchorPenalty)
-      if better then { st with best := st.best.insert name ⟨node, p, onLine⟩ } else st
-    | none => { order := st.order.push name, best := st.best.insert name ⟨node, p, onLine⟩ }
+      if better then { st with best := st.best.insert name { node, anchorPenalty := p, onLine } } else st
+    | none => { order := st.order.push name, best := st.best.insert name { node, anchorPenalty := p, onLine } }
 
 /-- Stations on `line` admissible for one side, scored against the anchor and
     deduped by name, since one station is several OSM nodes. A missing anchor
@@ -533,16 +663,24 @@ def sideCandidates (g : ChainGraph) (line : String) (anchor : Option Anchor)
         | some _ => if (stationLineMemberships g n).contains line then admitCand st n 0 (nodeOnLine g line n) else st)
         byNameEmpty
     | some a =>
-      let radius := CAND_BASE_RADIUS_M + a.pace * a.slopMin
+      let radius := CAND_BASE_RADIUS_M + a.reachM
       (stationsNear g a.lat a.lon radius).foldl (fun st nd =>
         if (stationLineMemberships g nd.1).contains line then
-          admitCand st nd.1 (slopZPenalty nd.2 STATION_SIGMA_M a.slopMin ANCHOR_CLAMP a.pace)
+          admitCand st nd.1 (slopZPenalty nd.2 STATION_SIGMA_M a.reachM ANCHOR_CLAMP)
             (nodeOnLine g line nd.1)
         else st) byNameEmpty
+  -- The node was picked by its own distance; the station is priced by its.
+  let ofStation := fun (c : SideCandidate) =>
+    let places := stationPlaces g c.node
+    { c with
+      places
+      anchorPenalty := match anchor with
+        | none => 0
+        | some a => slopZPenalty (placesDistM places a.lat a.lon) STATION_SIGMA_M a.reachM ANCHOR_CLAMP }
   -- Descending by penalty, stably: `mergeSort` is left-biased on `≤`, so ties
   -- keep the graph order the dedupe left them in, the reason ties at the cut
   -- are decidable.
-  let sorted := ((byNameOut admitted).toList.mergeSort
+  let sorted := (((byNameOut admitted).map ofStation).toList.mergeSort
     (fun a b => b.anchorPenalty ≤ a.anchorPenalty)).toArray
   -- `stationName.getD ""` is unreachable: every candidate here came through
   -- `admitCand`, which drops the nameless.
@@ -554,12 +692,8 @@ def sideCandidates (g : ChainGraph) (line : String) (anchor : Option Anchor)
     | none => st
     | some name =>
       if st.best.contains name then st
-      else
-        let p := match anchor with
-          | none => 0
-          | some a =>
-            slopZPenalty (haversineMeters a.lat a.lon n.lat n.lon) STATION_SIGMA_M a.slopMin ANCHOR_CLAMP a.pace
-        { order := st.order.push name, best := st.best.insert name ⟨n, p, nodeOnLine g line n⟩ }) capped)
+      else { order := st.order.push name
+           , best := st.best.insert name (ofStation { node := n, anchorPenalty := 0, onLine := nodeOnLine g line n }) }) capped)
 
 /-! ## Trajectory: the fixes' own vote, projected onto the line's track -/
 
@@ -569,37 +703,37 @@ structure TrackFix where
   alongM : Float
   deriving Inhabited
 
-/-- Project each in-leg fix onto the nearest point of `line`'s track, dropping
-    those beyond `TRAJ_OFFLINE_MAX_M`. Scans the line's edges directly, since
-    `edgesNearIdx` indexes vertices and misses mid-span. The strict comparison
-    keeps the first edge to reach a distance, so `g.model.edges` must be in
+/-- `TRAJ_OFFLINE_MAX_M` in degrees of latitude; the slack covers the curvature
+    a box test ignores. -/
+private def BOX_REACH_DEG : Float := TRAJ_OFFLINE_MAX_M * 1.01 / RouteGraph.M_PER_DEG_LAT
+
+/-- The nearest point of a line's track to a fix, and how far off it the fix is
+    (m); `none` beyond `TRAJ_OFFLINE_MAX_M`. Scans the line's edges directly,
+    since `edgesNearIdx` indexes vertices and misses mid-span. The strict
+    comparison keeps the first edge to reach a distance, so the edges must be in
     builder order. -/
+def projectFix (lineEdges : Array BoxedEdge) (ts : Int) (lat lon : Float) : Option (TrackFix × Float) :=
+  -- The box test only passes over edges that cannot come within the limit.
+  let limLat := BOX_REACH_DEG
+  let limLon := limLat / Float.cos (lat * Verified.FloatConst.pi / 180)
+  lineEdges.foldl (fun best b =>
+    if lat < b.minLat - limLat || lat > b.maxLat + limLat || lon < b.minLon - limLon || lon > b.maxLon + limLon
+    then best else
+    -- Walk the geometry, carrying the best and an `arc` that belongs to this
+    -- edge alone. Consecutive pairs by `zip`, so no index is read at all.
+    let geom := b.edge.geometry.toArray
+    ((geom.zip (geom.extract 1 geom.size)).foldl (fun (acc : Option (TrackFix × Float) × Float) (p, q) =>
+      let segLen := haversineMeters p.lat p.lon q.lat q.lon
+      let proj := Verified.Geo.WalkableRoute.projectPointToSegment ⟨lat, lon⟩ ⟨p.lat, p.lon⟩ ⟨q.lat, q.lon⟩
+      let limit := match acc.1 with | some (_, d) => d | none => TRAJ_OFFLINE_MAX_M
+      (if proj.distM < limit then some ({ ts, edge := b.edge, alongM := acc.2 + proj.t * segLen }, proj.distM)
+       else acc.1, acc.2 + segLen)) (best, 0)).1) none
+
+/-- Each in-leg fix's nearest point of `line`'s track, the ones off it dropped. -/
 def projectFixesToLine (g : ChainGraph) (line : String) (fixes : Array InLegFix) :
     Array TrackFix :=
-  let lineEdges := g.model.edges.filter (fun e => e.lineMemberships.contains line)
-  -- One fix against one edge: walk the geometry, carrying `(best, bestDist)` in
-  -- and out, and an `arc` that belongs to this edge alone.
-  let scanEdge (f : InLegFix) (st : Option TrackFix × Float) (e : RouteEdge) :
-      Option TrackFix × Float :=
-    let geom := e.geometry.toArray
-    -- Consecutive pairs by `zip`, so no index is read at all.
-    let r := (geom.zip (geom.extract 1 geom.size)).foldl
-      (fun (acc : Option TrackFix × Float × Float) (ab : _ × _) =>
-        let a := ab.1
-        let b := ab.2
-        let segLen := haversineMeters a.lat a.lon b.lat b.lon
-        let proj := Verified.Geo.WalkableRoute.projectPointToSegment
-          ⟨f.lat, f.lon⟩ ⟨a.lat, a.lon⟩ ⟨b.lat, b.lon⟩
-        let hit := if proj.distM < acc.2.1
-          then (some { ts := f.ts, edge := e, alongM := acc.2.2 + proj.t * segLen }, proj.distM)
-          else (acc.1, acc.2.1)
-        (hit.1, hit.2, acc.2.2 + segLen))
-      (st.1, st.2, 0)
-    (r.1, r.2.1)
-  fixes.foldl (fun out f =>
-    match (lineEdges.foldl (scanEdge f) (none, TRAJ_OFFLINE_MAX_M)).1 with
-    | none => out
-    | some tf => out.push tf) #[]
+  let lineEdges := g.lineEdges.getD line #[]
+  fixes.filterMap fun f => (projectFix lineEdges f.ts f.lat f.lon).map (·.1)
 
 /-- Along-line distance from a projected fix to the SSSP's seed station, entering
     the fix's edge at whichever endpoint is closer. -/
@@ -611,6 +745,33 @@ def trackFixDistM (sssp : Std.HashMap String Float) (tf : TrackFix) : Option Flo
   | none, _ => viaV
   | some u, none => some u
   | some u, some v => some (min u v)
+
+/-! ### The track under the ride -/
+
+/-- What `n` minutes' summed cost weighs (`TRACK_SHARED`). -/
+def sharedWeight (n : Nat) : Float :=
+  if n ≤ 1 then 1 else 1 / (1 + Verified.FloatConst.natToFloat (n - 1) * TRACK_SHARED)
+
+#guard sharedWeight 1 == 1 && sharedWeight 5 == 0.5
+
+/-- `line`'s track against the leg's own fixes, as reported: a minute is its
+    fixes' mean cost (`trackCost`) and a dark one nothing, the minutes weighed
+    together by `sharedWeight`. The one term that says which line was ridden where
+    several serve the stations. It is the line's and not a pair's: at the ride's
+    ends he stands on a platform or walks out of the station, a street block of
+    places that are neither before nor past it. -/
+def trackPenalty (g : ChainGraph) (line : String) (leg : Array ObsRow) : Float :=
+  let edges := g.lineEdges.getD line #[]
+  let cost := fun (f : Verified.Hsmm.Observation.ReportedFix) =>
+    let accM := f.accuracyM.getD FIX_ACCURACY_M
+    match projectFix edges f.ts f.lat f.lon with
+    | some (_, offM) => trackCost offM accM
+    | none => strayCost accM
+  let (total, n) := leg.foldl (fun ((sum, n) : Float × Nat) o => match o.reported with
+    | [] => (sum, n)
+    | fs => (sum + fs.foldl (fun s f => s + cost f) 0
+        / Verified.FloatConst.natToFloat fs.length, n + 1)) (0, 0)
+  0 - sharedWeight n * total
 
 /-- Fit the on-track fixes' along-line distances to a candidate over time, and
     score how far from it the fit lands at the leg boundary. `none` = the fixes
@@ -695,6 +856,8 @@ structure SideEval where
   /-- Where the ride starts (board) or ends (alight) for this station: the
       leg's boundary, or past a wait there (`waitBound`). -/
   effTs : Int := 0
+  /-- The station itself (`stationPlaces`). -/
+  places : Array ChainNode := #[]
   deriving Inhabited, Repr
 
 structure PairCandidate where
@@ -705,10 +868,11 @@ structure PairCandidate where
       when the caller offers alternatives, on every other line that connects
       a board candidate to an alight candidate. -/
   line : String := ""
-  /-- The duration and pass terms, kept apart for the debug arm (`legScore`
-      already sums them). -/
+  /-- The duration, pass and track terms, kept apart for the debug arm
+      (`legScore` already sums them). -/
   durPen : Float := 0
   passPen : Float := 0
+  trackPen : Float := 0
   deriving Inhabited, Repr
 
 /-- One side's admitted candidates for one line, for the chain debug: the
@@ -723,11 +887,23 @@ structure SideDebug where
   anchorPen : Float
   deriving Inhabited, Repr
 
+/-- A ride on `line` between stations no pair holds: its fixes against the
+    line's rails, both ends and the timing at their worst. It keeps the decoder's
+    line in the comparison, or a line that fits worse would stand unopposed. -/
+private def placeless (line : String) (startTs endTs : Int) (trackPen : Float) : PairCandidate :=
+  let side : SideEval :=
+    { node := { id := "", lat := 0, lon := 0, stationName := none, edgeIds := [] }
+    , anchorPen := ANCHOR_CLAMP, dwellPen := 0, trajPen := none, servedPen := 0 }
+  { board := { side with effTs := startTs }, alight := { side with effTs := endTs }
+  , line, durPen := DURATION_CLAMP, trackPen, legScore := 2 * ANCHOR_CLAMP + DURATION_CLAMP + trackPen }
+
 structure ChainLeg where
   segIndex : Nat
   startTs : Int
   endTs : Int
   pairs : Array PairCandidate
+  /-- The decoded line's rails against the ride's fixes (`trackPenalty`). -/
+  trackPen : Float := 0
   /-- The line the decoder labelled this leg with. -/
   decodedLine : String := ""
   /-- Every admitted candidate per line and side (debug only; read by nothing
@@ -742,8 +918,8 @@ structure ChainLeg where
 structure ResolvedStations where
   board : Option String
   alight : Option String
-  /-- `some l` when the chain re-lines the leg: the best pair on `l` beats the
-      best on the decoded line by `MARGIN_NATS`. `none` keeps the decoded line. -/
+  /-- `some l` when the chain gives the leg another line (`settledLine`); `none`
+      keeps the decoder's. -/
   line : Option String := none
   /-- The ride's own start (end) when the chain found a wait at the board
       (alight) station (`waitBound`): the leg before it is the wait, a stay at
@@ -754,24 +930,16 @@ structure ResolvedStations where
 
 private def NEG_INF : Float := -1.0 / 0.0
 
-/-- Along-line distances from a candidate's whole station footprint. The seeds
-    are in hash order, which is safe: every seed starts at 0 and shortest
-    distances are unique, and the result is only probed by key. -/
-private def footprintSssp (g : ChainGraph) (line : String) (node : ChainNode) :
-    Std.HashMap String Float :=
-  ssspMap (lineSssp g line ((stationFootprintNodes g node).toList.map (fun id => (id, 0.0))).toArray)
-
 /-- No served-station penalty. -/
 private def SERVED_FREE : Float := 0
 
-/-- A wait at `station` at the leg's edge: the in-leg fixes from the start
+/-- A wait at a station at the leg's edge: the in-leg fixes from the start
     (board) or to the end (alight) all within `STATION_PASS_M` of it. The ride
     leaves (reaches) the station at the run's last (first) fix, not at a leg
     boundary that may sit in the dark. Only distinct positions count, since a
     re-reported position is the last one held underground. -/
-def waitBound (fixes : Array InLegFix) (station : ChainNode) (side : Side) : Option Int :=
-  let isNear := fun (f : InLegFix) =>
-    haversineMeters f.lat f.lon station.lat station.lon ≤ STATION_PASS_M
+def waitBound (fixes : Array InLegFix) (places : Array ChainNode) (side : Side) : Option Int :=
+  let isNear := fun (f : InLegFix) => placesDistM places f.lat f.lon ≤ STATION_PASS_M
   -- The run in time order, then its fixes that moved from the one before.
   let run := match side with
     | .board => fixes.toList.takeWhile isNear
@@ -790,31 +958,32 @@ private def waitStn : ChainNode := { id := "w", lat := 51.53, lon := -0.12, stat
 private def atW (t : Int) (dLat : Float) : InLegFix := ⟨t, 51.53045 + dLat, -0.12⟩
 private def awayW (t : Int) : InLegFix := ⟨t, 51.54, -0.12⟩
 -- Standing at the station, then the ride: it leaves at the last fix there.
-#guard waitBound #[atW 100 0, atW 130 0.0001, awayW 200] waitStn .board == some 130
+#guard waitBound #[atW 100 0, atW 130 0.0001, awayW 200] #[waitStn] .board == some 130
 -- The mirror at the end.
-#guard waitBound #[awayW 100, atW 160 0, atW 190 0.0001] waitStn .alight == some 160
+#guard waitBound #[awayW 100, atW 160 0, atW 190 0.0001] #[waitStn] .alight == some 160
 -- One position re-reported (held underground) is no wait.
-#guard waitBound #[atW 100 0, atW 130 0, atW 160 0, awayW 200] waitStn .board == none
+#guard waitBound #[atW 100 0, atW 130 0, atW 160 0, awayW 200] #[waitStn] .board == none
 -- The leg seen elsewhere first: no wait at its start.
-#guard waitBound #[awayW 100, atW 130 0, atW 160 0.0001] waitStn .board == none
+#guard waitBound #[awayW 100, atW 130 0, atW 160 0.0001] #[waitStn] .board == none
 
 /-- Score one side of one leg. The four channels stay separate; see `SideEval`. -/
 private def evalSide (g : ChainGraph) (line : String) (served : Option (Std.HashSet String))
-    (inLegFixes : Array InLegFix) (trackFixes : Array TrackFix) (legStartTs legEndTs : Int)
-    (c : SideCandidate) (side : Side) : SideEval :=
+    (stoodFixes : Array InLegFix) (trackFixes : Array TrackFix) (legStartTs legEndTs : Int)
+    (c : SideCandidate) (reach : Reach) (side : Side) : SideEval :=
   -- Past a wait at the station, the ride's own start (end), and the track
   -- fixes without the wait's.
-  let wait := waitBound inLegFixes c.node side
+  let wait := waitBound stoodFixes c.places side
   let startTs := if side == .board then wait.getD legStartTs else legStartTs
   let endTs := if side == .alight then wait.getD legEndTs else legEndTs
   let ride := trackFixes.filter fun tf => decide (tf.ts ≥ startTs) && decide (tf.ts ≤ endTs)
   { node := c.node
+    places := c.places
     anchorPen := c.anchorPenalty
-    dwellPen := terminalDwellPenalty inLegFixes c.node startTs endTs side
+    dwellPen := terminalDwellPenalty stoodFixes c.places startTs endTs side
     effTs := if side == .board then startTs else endTs
     trajPen :=
       if ride.isEmpty then none
-      else trajectoryPenalty ride (footprintSssp g line c.node) startTs endTs side
+      else trajectoryPenalty ride reach.dist startTs endTs side
     -- Served by name (`stationNameServed`, which sees through the National
     -- Rail "London " prefix), not by proximity to a served node: proximity
     -- took the scoreboard's stations from 15 to 5.
@@ -826,10 +995,12 @@ private def evalSide (g : ChainGraph) (line : String) (served : Option (Std.Hash
     of pairs that survive the same-station and minimum-path filters. -/
 private def buildLegOn (g : ChainGraph) (obs : Array ObsRow) (served : Option (Std.HashSet String))
     (callsBetween : String → String → Option (Array Verified.Hsmm.ServedStations.RailStop))
-    (segIndex : Nat) (seg : ChainSeg) (line : String) (firstIdx lastIdx : Nat)
-    (prev next : Option ChainSeg := none) : ChainLeg :=
-  let bAnchor := (boardAnchorAt obs firstIdx seg.startTs).map fun (a, ts) => a.pacedBy ts prev
-  let aAnchor := (alightAnchorAt obs lastIdx seg.endTs).map fun (a, ts) => a.pacedBy ts next
+    (segs : Array ChainSeg) (segIndex : Nat) (seg : ChainSeg) (line : String)
+    (firstIdx lastIdx : Nat) : ChainLeg :=
+  let prev := if segIndex == 0 then none else segs[segIndex - 1]?
+  let next := segs[segIndex + 1]?
+  let bAnchor := boardAnchorAt segs obs firstIdx seg.startTs
+  let aAnchor := alightAnchorAt segs obs lastIdx seg.endTs
   -- A boundary is observed when a fresh fix sits at it or the segment beside it
   -- carries evidence (a walk or a stay). Against a ride, unknown or nothing it
   -- is unobserved, which widens the duration term.
@@ -847,7 +1018,9 @@ private def buildLegOn (g : ChainGraph) (obs : Array ObsRow) (served : Option (S
       | some o => match o.gps with
         | none => acc
         | some gp => acc.push ⟨o.ts, gp.lat, gp.lon⟩) #[]
+  let stoodFixes := (obs.extract firstIdx (lastIdx + 1)).filterMap stoodAt
   let trackFixes := projectFixesToLine g line inLegFixes
+  let trackPen := trackPenalty g line (obs.extract firstIdx (lastIdx + 1))
   let moving : Array (Option (Float × Float × Float)) :=
     (List.range (lastIdx + 1 - firstIdx)).foldl (fun acc k =>
       acc.push ((obs[firstIdx + k]?).bind fun o => o.gps.map fun gp => (gp.lat, gp.lon, gp.speedKmh))) #[]
@@ -855,15 +1028,18 @@ private def buildLegOn (g : ChainGraph) (obs : Array ObsRow) (served : Option (S
     (trajectoryAdmits g line trackFixes seg.startTs seg.endTs .board)
   let alights := sideCandidates g line aAnchor
     (trajectoryAdmits g line trackFixes seg.startTs seg.endTs .alight)
-  let ev := evalSide g line served inLegFixes trackFixes seg.startTs seg.endTs
-  let boardEvals := boards.map (fun c => ev c .board)
-  let alightEvals := alights.map (fun c => ev c .alight)
+  let ev := evalSide g line served stoodFixes trackFixes seg.startTs seg.endTs
+  let evals := fun (cs : Array SideCandidate) (side : Side) => cs.map fun c =>
+    let reach := reachOn g line c.node
+    (ev c reach side, reach)
+  let boardEvals := evals boards .board
+  let alightEvals := evals alights .alight
   -- The cross product in board-major order, which is the order the argmax below
   -- breaks its ties in — the fourth consumer of candidate order in this module.
-  let pairs := boardEvals.foldl (fun acc b =>
-    alightEvals.foldl (fun acc a =>
+  let pairs := boardEvals.foldl (fun acc (b, bReach) =>
+    alightEvals.foldl (fun acc (a, aReach) =>
       if b.node.stationName == a.node.stationName then acc
-      else match linePathMeters g line b.node a.node with
+      else match bReach.pathTo aReach with
         | none => acc
         | some pathM =>
           if pathM < MIN_PATH_M then acc
@@ -871,15 +1047,21 @@ private def buildLegOn (g : ChainGraph) (obs : Array ObsRow) (served : Option (S
             let calls := match b.node.stationName, a.node.stationName with
               | some bn, some an => callsBetween bn an
               | _, _ => none
+            -- The line serves both stations, and none of its services both: a
+            -- change of train, not a ride (the Northern's two branches).
+            let apart := calls.isNone && match served, b.node.stationName, a.node.stationName with
+              | some sv, some bn, some an => stationNameServed sv bn && stationNameServed sv an
+              | _, _, _ => false
+            if apart then acc else
             -- The ride between the two stations' own boundaries.
             let durPen := durationPenalty (mins a.effTs b.effTs) pathM boundaryUnobserved
               (calls.map (·.size))
             let passPen := (calls.map (passPenalty moving)).getD 0
             acc.push
-            { board := b, alight := a, line, durPen, passPen
+            { board := b, alight := a, line, durPen, passPen, trackPen
               legScore := b.anchorPen + b.dwellPen + (b.trajPen.getD 0) + b.servedPen
                 + a.anchorPen + a.dwellPen + (a.trajPen.getD 0) + a.servedPen
-                + durPen + passPen }) acc) #[]
+                + durPen + passPen + trackPen }) acc) #[]
   -- The journey's pair, where the chain's candidates hold it: the pairs naming
   -- its board and its alight, each side where the journey has one. Candidates
   -- holding neither leave the field as it was — a floor, not a veto.
@@ -891,7 +1073,7 @@ private def buildLegOn (g : ChainGraph) (obs : Array ObsRow) (served : Option (S
   let sideDbg := fun (tag : String) (cs : Array SideCandidate) => cs.map fun c =>
     ({ line, side := tag, name := c.node.stationName.getD "", nodeId := c.node.id,
        anchorPen := c.anchorPenalty } : SideDebug)
-  { segIndex, startTs := seg.startTs, endTs := seg.endTs, pairs, decodedLine := line,
+  { segIndex, startTs := seg.startTs, endTs := seg.endTs, pairs, trackPen, decodedLine := line,
     sides := sideDbg "board" boards ++ sideDbg "alight" alights,
     journeyBoard := seg.journeyBoard, journeyAlight := seg.journeyAlight }
 
@@ -900,17 +1082,20 @@ private def buildLegOn (g : ChainGraph) (obs : Array ObsRow) (served : Option (S
 private def buildLeg (g : ChainGraph) (obs : Array ObsRow)
     (servedFor : String → Option (Std.HashSet String))
     (stopsFor : String → String → String → Option (Array Verified.Hsmm.ServedStations.RailStop))
-    (segIndex : Nat) (seg : ChainSeg)
-    (line : String) (altLines : List String) (firstIdx lastIdx : Nat)
-    (prev next : Option ChainSeg := none) : ChainLeg :=
-  let own := buildLegOn g obs (servedFor line) (stopsFor line) segIndex seg line firstIdx lastIdx prev next
-  -- A ride the journey paired keeps its line: the alternatives are not weighed.
-  let altLines := if seg.journeyBoard.isSome || seg.journeyAlight.isSome then [] else altLines
-  altLines.foldl (fun leg alt =>
+    (segs : Array ChainSeg) (segIndex : Nat) (seg : ChainSeg)
+    (line : String) (altLines : List String) (firstIdx lastIdx : Nat) : ChainLeg :=
+  let own := buildLegOn g obs (servedFor line) (stopsFor line) segs segIndex seg line firstIdx lastIdx
+  -- A ride the journey paired keeps its line, and so does one under
+  -- `RELINE_MIN_MINUTES`: the alternatives are not weighed.
+  let altLines := if seg.journeyBoard.isSome || seg.journeyAlight.isSome
+      || mins seg.endTs seg.startTs < RELINE_MIN_MINUTES then [] else altLines
+  let leg := altLines.foldl (fun leg alt =>
     if alt == line then leg
     else
-      let other := buildLegOn g obs (servedFor alt) (stopsFor alt) segIndex seg alt firstIdx lastIdx prev next
+      let other := buildLegOn g obs (servedFor alt) (stopsFor alt) segs segIndex seg alt firstIdx lastIdx
       { leg with pairs := leg.pairs ++ other.pairs, sides := leg.sides ++ other.sides }) own
+  if own.pairs.isEmpty && !leg.pairs.isEmpty
+  then { leg with pairs := #[placeless line seg.startTs seg.endTs own.trackPen] ++ leg.pairs } else leg
 
 /-- Forward Viterbi over pairs. `best = 0` at the chain head is not a neutral
     element standing in for an empty max: it is the initialisation, and it
@@ -954,17 +1139,38 @@ private def backwardPass (chain : Array ChainLeg) : Array (Array Float) :=
 
 /-- A side emits only when every alternative station trails by `MARGIN_NATS`,
     some channel (anchor plausibility or strong trajectory support) supports
-    the winner, and the winner is not terminal-dwell-disqualified. -/
+    the winner, the winner is not terminal-dwell-disqualified, and the line
+    calls there: a ride cut short by a dark stretch ends beside whatever station
+    the train was passing, and the Metropolitan passes Dollis Hill. -/
 private def sidePlausible (s : SideEval) : Bool :=
   (s.anchorPen > ABS_ANCHOR_FLOOR || (match s.trajPen with
     | some t => t > TRAJ_SUPPORT_FLOOR
     | none => false))
   && s.dwellPen > DWELL_DISQUALIFY
+  && s.servedPen == SERVED_FREE
 
-/-- Emit for one leg of a chain, given its max-marginals. -/
-private def emitLegOn (leg : ChainLeg) (through : Array Float) : Option (Nat × ResolvedStations) :=
+/-- Does `other` stand against `best` as the ride's station? Not under a second
+    name for the same place that the line does not call at: the Underground's
+    King's Cross St Pancras is the railway's London St Pancras. -/
+private def standsAgainst (other best : SideEval) : Bool :=
+  other.node.stationName != best.node.stationName
+    && !(best.servedPen == SERVED_FREE && other.servedPen != SERVED_FREE
+      && placesDistM best.places other.node.lat other.node.lon ≤ SAME_STATION_M)
+
+private def sideAt (name : String) (lon servedPen : Float) : SideEval :=
+  let node : ChainNode := ⟨name, 51.5, lon, some name, []⟩
+  { node, places := #[node], anchorPen := 0, dwellPen := 0, trajPen := none, servedPen }
+-- 70 m apart and the line passes the second: one place. It calls at both, or
+-- they are 700 m apart: two.
+#guard !standsAgainst (sideAt "Alpha Central" 0.001 NOT_SERVED_PENALTY) (sideAt "Alpha" 0 SERVED_FREE)
+#guard standsAgainst (sideAt "Alpha Central" 0.001 SERVED_FREE) (sideAt "Alpha" 0 SERVED_FREE)
+#guard standsAgainst (sideAt "Bravo" 0.01 NOT_SERVED_PENALTY) (sideAt "Alpha" 0 SERVED_FREE)
+
+/-- The stations of one leg, all its pairs on one line, given their
+    max-marginals. -/
+private def emitLeg (leg : ChainLeg) (through : Array Float) : ResolvedStations :=
   match leg.pairs[0]? with
-  | none => none
+  | none => { board := none, alight := none }
   | some p0 =>
     -- First-wins argmax (strict `>`), so the cross product's board-major order
     -- decides a tie.
@@ -980,8 +1186,8 @@ private def emitLegOn (leg : ChainLeg) (through : Array Float) : Option (Nat × 
       match through[p.val]? with
       | none => acc
       | some t =>
-      ( if pr.board.node.stationName != best.board.node.stationName && t > acc.1 then t else acc.1
-      , if pr.alight.node.stationName != best.alight.node.stationName && t > acc.2 then t else acc.2 ))
+      ( if t > acc.1 && standsAgainst pr.board best.board then t else acc.1
+      , if t > acc.2 && standsAgainst pr.alight best.alight then t else acc.2 ))
       (NEG_INF, NEG_INF)
     let clears (alt : Float) := alt == NEG_INF ||
       (match through[bestP]? with | some tb => tb - alt ≥ MARGIN_NATS | none => false)
@@ -993,45 +1199,24 @@ private def emitLegOn (leg : ChainLeg) (through : Array Float) : Option (Nat × 
     let alight := match alight, leg.journeyAlight with | none, some a => some a | a, _ => a
     let boardTs := if board == best.board.node.stationName && best.board.effTs > leg.startTs then some best.board.effTs else none
     let alightTs := if alight == best.alight.node.stationName && best.alight.effTs < leg.endTs then some best.alight.effTs else none
-    if board.isNone && alight.isNone then none
-    else some (leg.segIndex, { board, alight, boardTs, alightTs })
+    { board, alight, boardTs, alightTs }
 
-/-- Emit for one leg: its line, then its stations on that line. The line is
-    the best pair's when that pair beats every pair on the decoded line by
-    `MARGIN_NATS`, the leg lasts `RELINE_MIN_MINUTES`, and a station resolves on
-    the new line; otherwise the decoded line stands. -/
-private def emitLeg (leg : ChainLeg) (through : Array Float) : Option (Nat × ResolvedStations) :=
-  let idx := List.range leg.pairs.size
-  let bestOf (keep : PairCandidate → Bool) : Option (Nat × Float) :=
-    idx.foldl (fun acc p =>
-      match leg.pairs[p]?, through[p]? with
-      | some pr, some t => if !keep pr then acc else (match acc with
-          | none => some (p, t)
-          | some (_, tb) => if t > tb then some (p, t) else acc)
-      | _, _ => acc) none
-  let decodedBest := bestOf (·.line == leg.decodedLine)
-  let longEnough := mins leg.endTs leg.startTs ≥ RELINE_MIN_MINUTES
-  let candidate : String := if !longEnough then leg.decodedLine else
-    match bestOf (fun _ => true), decodedBest with
-    | some (p, t), some (_, td) =>
-      let l := (leg.pairs[p]?.map (·.line)).getD leg.decodedLine
-      if l != leg.decodedLine && t - td ≥ MARGIN_NATS then l else leg.decodedLine
-    | some (p, _), none => (leg.pairs[p]?.map (·.line)).getD leg.decodedLine
-    | none, _ => leg.decodedLine
-  let on (l : String) : Option (Nat × ResolvedStations) :=
-    let keepIdx := idx.filter (fun p => (leg.pairs[p]?.map (·.line)) == some l)
-    emitLegOn { leg with pairs := (keepIdx.filterMap (leg.pairs[·]?)).toArray }
-      (keepIdx.filterMap (through[·]?)).toArray
-  if candidate == leg.decodedLine then on leg.decodedLine
-  else match on candidate with
-    | some (i, r) => some (i, { r with line := some candidate })
-    | none => on leg.decodedLine
+/-- The legs as chains: consecutive ones, broken by a leg with no valid pair
+    (its neighbours must not hand over across an opaque ride) or a gap past
+    `CHAIN_GAP_MAX_S`. -/
+private def linkLegs (legs : Array ChainLeg) : Array (Array ChainLeg) :=
+  let st := legs.foldl (fun (st : Array (Array ChainLeg) × Array ChainLeg) leg =>
+      let breaks := leg.pairs.isEmpty || (match st.2.back? with
+        | none => false
+        | some prev => leg.startTs - prev.endTs > CHAIN_GAP_MAX_S)
+      let st := if breaks && !st.2.isEmpty then (st.1.push st.2, #[]) else st
+      if leg.pairs.isEmpty then st else (st.1, st.2.push leg)) (#[], #[])
+  if st.2.isEmpty then st.1 else st.1.push st.2
 
-/-- The day's resolvable legs as chains: consecutive legs, broken by a leg with
-    no valid pair or a gap past `CHAIN_GAP_MAX_S`. -/
-private def chainsOf (g : ChainGraph) (segs : Array ChainSeg) (obs : Array ObsRow)
+/-- The day's resolvable legs, each with its pairs on every line offered. -/
+private def legsOf (g : ChainGraph) (segs : Array ChainSeg) (obs : Array ObsRow)
     (railStopRelations : Option (Array RailStopRelation))
-    (altLines : List String := []) : Array (Array ChainLeg) :=
+    (altLines : List String := []) : Array ChainLeg :=
   if obs.isEmpty then #[] else
   -- Later duplicates win, as `Map.set` does.
   let idxByTs : Std.HashMap Int Nat :=
@@ -1044,7 +1229,7 @@ private def chainsOf (g : ChainGraph) (segs : Array ChainSeg) (obs : Array ObsRo
     match railStopRelations with
     | none => none
     | some rels => Verified.Hsmm.ServedStations.intermediateCalls rels line a b
-  let legs : Array ChainLeg := (segs.foldl (fun (acc : Array ChainLeg × Nat) seg =>
+  (segs.foldl (fun (acc : Array ChainLeg × Nat) seg =>
     let i := acc.2
     let skip := (acc.1, i + 1)
     if seg.mode != "train" then skip
@@ -1054,39 +1239,41 @@ private def chainsOf (g : ChainGraph) (segs : Array ChainSeg) (obs : Array ObsRo
         if Verified.Hsmm.Emissions.isPlaceholderLine line then skip
         else match idxByTs.get? seg.startTs, idxByTs.get? (seg.endTs - 60) with
           | some firstIdx, some lastIdx =>
-            (acc.1.push (buildLeg g obs servedFor stopsFor i seg line altLines firstIdx lastIdx
-              (if i == 0 then none else segs[i - 1]?) segs[i + 1]?), i + 1)
+            (acc.1.push (buildLeg g obs servedFor stopsFor segs i seg line altLines firstIdx lastIdx), i + 1)
           | _, _ => skip) (#[], 0)).1
-  -- A leg with no valid pair stays unresolved and breaks the chain: its
-  -- neighbours must not hand over across an opaque ride.
-  let st := legs.foldl (fun (st : Array (Array ChainLeg) × Array ChainLeg) leg =>
-      let breaks := leg.pairs.isEmpty || (match st.2.back? with
-        | none => false
-        | some prev => leg.startTs - prev.endTs > CHAIN_GAP_MAX_S)
-      let st := if breaks && !st.2.isEmpty then (st.1.push st.2, #[]) else st
-      if leg.pairs.isEmpty then st else (st.1, st.2.push leg)) (#[], #[])
-  if st.2.isEmpty then st.1 else st.1.push st.2
 
-/-- Every resolvable leg with its max-marginals (the best chain total through
-    each pair), in segment order: what `resolveStationChain` emits from and the
-    debug arm prints. -/
+/-- Each leg of a chain with the best chain total through each of its pairs. -/
+private def marginals (chain : Array ChainLeg) : Array (ChainLeg × Array Float) :=
+  let fwd := forwardPass chain
+  let bwd := backwardPass chain
+  chain.mapIdx fun i leg =>
+    -- Both passes count the pair's own score.
+    (leg, leg.pairs.mapIdx fun p pr =>
+      ((fwd[i]?.bind (·[p]?)).getD 0) + ((bwd[i]?.bind (·[p]?)).getD 0) - pr.legScore)
+
+/-- The decoder's line with its prior (`DECODED_LINE_NATS`). -/
+private def favourDecoded (leg : ChainLeg) : ChainLeg :=
+  { leg with pairs := leg.pairs.map fun p =>
+      if p.line == leg.decodedLine then { p with legScore := p.legScore + DECODED_LINE_NATS } else p }
+
+/-- Every resolvable leg with its max-marginals over the pairs on every line, in
+    segment order: what the lines are chosen from, and what the debug arm prints. -/
 def chainMarginals (g : ChainGraph) (segs : Array ChainSeg) (obs : Array ObsRow)
     (railStopRelations : Option (Array RailStopRelation))
     (altLines : List String := []) : Array (ChainLeg × Array Float) :=
-  if obs.isEmpty then #[] else
-  let chains := chainsOf g segs obs railStopRelations altLines
-  chains.foldl (fun out chain =>
-    let fwd := forwardPass chain
-    let bwd := backwardPass chain
-    (List.finRange chain.size).foldl (fun out (i : Fin chain.size) =>
-      let leg := chain[i]
-      -- Max-marginal: the best chain total through this pair, less `legScore`,
-      -- which both passes count.
-      let through := (List.finRange leg.pairs.size).foldl (fun acc (p : Fin leg.pairs.size) =>
-        let f := (fwd[i.val]?.bind (·[p.val]?)).getD 0
-        let b := (bwd[i.val]?.bind (·[p.val]?)).getD 0
-        acc.push (f + b - leg.pairs[p].legScore)) #[]
-      out.push (leg, through)) out) #[]
+  (linkLegs ((legsOf g segs obs railStopRelations altLines).map favourDecoded)).flatMap marginals
+
+/-- The line of a leg: that of its best pair, the decoder's with its prior in it.
+    Another line must beat every third one by `MARGIN_NATS` besides, or it is not
+    known which. The stations have no say: his fixes can lie on a line's rails
+    where its next stations fit as well. -/
+private def settledLine (leg : ChainLeg) (through : Array Float) : String :=
+  let best : Std.HashMap String Float := (leg.pairs.zip through).foldl (fun m (p, t) =>
+    m.alter p.line fun o => some (match o with | some tb => max tb t | none => t)) {}
+  let (line, t) := best.fold (fun acc l t => if t > acc.2 then (l, t) else acc)
+    (leg.decodedLine, best.getD leg.decodedLine NEG_INF)
+  let rival := best.fold (fun acc l t => if l == line || l == leg.decodedLine then acc else max acc t) NEG_INF
+  if rival == NEG_INF || t - rival ≥ MARGIN_NATS then line else leg.decodedLine
 
 /-- `log Σ exp` over `xs`; `NEG_INF` when empty or all `NEG_INF`. -/
 private def lse (xs : List Float) : Float :=
@@ -1133,36 +1320,40 @@ private def backwardSum (chain : Array ChainLeg) : Array (Array Float) :=
 def chainPosteriors (g : ChainGraph) (segs : Array ChainSeg) (obs : Array ObsRow)
     (railStopRelations : Option (Array RailStopRelation))
     (altLines : List String := []) : Array (ChainLeg × Array Float) :=
-  if obs.isEmpty then #[] else
-  let chains := chainsOf g segs obs railStopRelations altLines
-  chains.foldl (fun out chain =>
+  (linkLegs ((legsOf g segs obs railStopRelations altLines).map favourDecoded)).flatMap fun chain =>
     let fwd := forwardSum chain
     let bwd := backwardSum chain
     let logZ := lse ((fwd.back?.getD #[]).toList)
-    (List.finRange chain.size).foldl (fun out (i : Fin chain.size) =>
-      let leg := chain[i]
-      let post := (List.finRange leg.pairs.size).foldl (fun acc (p : Fin leg.pairs.size) =>
-        let f := (fwd[i.val]?.bind (·[p.val]?)).getD NEG_INF
-        let b := (bwd[i.val]?.bind (·[p.val]?)).getD NEG_INF
-        acc.push (Float.exp (f + b - leg.pairs[p].legScore - logZ))) #[]
-      out.push (leg, post)) out) #[]
+    chain.mapIdx fun i leg => (leg, leg.pairs.mapIdx fun p pr =>
+      let f := (fwd[i]?.bind (·[p]?)).getD NEG_INF
+      let b := (bwd[i]?.bind (·[p]?)).getD NEG_INF
+      Float.exp (f + b - pr.legScore - logZ))
 
 /--
 Resolve stations for every named-line train leg in `segs`: segment index →
 pair, in order. An unconfident side is `none`; a leg with neither is absent.
 
-`altLines` are lines a leg may be re-lined to: the chain runs over pairs on
-each, and the leg takes the best pair's line when it clears `MARGIN_NATS` over
-its decoded line (`emitLeg`). The decoder picks a line minute by minute; this
-weighs the ride's timing, anchors and transfer. Empty means the decoded line.
+`altLines` are lines a leg may be re-lined to. The decoder picks a line minute by
+minute; the chain weighs the rides' timing, ends, track and transfers. The lines
+of a chain's legs are picked together, each that leaves the decoder's charged
+(`favourDecoded`): asked leg by leg, a chain that changed two was charged for one.
+The stations are then read with every line settled.
+Empty means the decoded line.
 -/
 def resolveStationChain (g : ChainGraph) (segs : Array ChainSeg) (obs : Array ObsRow)
     (railStopRelations : Option (Array RailStopRelation))
     (altLines : List String := []) : Array (Nat × ResolvedStations) :=
-  (chainMarginals g segs obs railStopRelations altLines).foldl (fun out (leg, through) =>
-    match emitLeg leg through with
-    | none => out
-    | some r => out.push r) #[]
+  let legs := legsOf g segs obs railStopRelations altLines
+  let lines : Std.HashMap Nat String :=
+    ((linkLegs (legs.map favourDecoded)).flatMap marginals).foldl (fun m (leg, through) =>
+      m.insert leg.segIndex (settledLine leg through)) {}
+  let settled := legs.map fun leg =>
+    { leg with pairs := leg.pairs.filter fun p =>
+        p.line == lines.getD leg.segIndex leg.decodedLine && p.board.node.stationName.isSome }
+  ((linkLegs settled).flatMap marginals).filterMap fun (leg, through) =>
+    let line := (lines.get? leg.segIndex).filter (· != leg.decodedLine)
+    let r := { emitLeg leg through with line }
+    if r.board.isNone && r.alight.isNone && line.isNone then none else some (leg.segIndex, r)
 
 /-! ## Guards: a synthetic line
 
@@ -1258,12 +1449,16 @@ private def T0 : Int := 1750000000
 /-- A row carrying only what the resolver reads. Every case leaves both bookends
     `none`; the harness sets them per case precisely so one cannot appear by
     accident and hand a case the anchor it meant to withhold. -/
+private def seenAt (o : ObsRow) (lat lon : Float) : ObsRow :=
+  { o with gps := some ⟨lat, lon, 0, none⟩, reported := [{ ts := o.ts, lat, lon }] }
 private def ob (i : Nat) (lon : Option Float) : ObsRow :=
+  let row : ObsRow :=
   { ts := T0 + (i : Int) * 60
-    gps := lon.map (fun l => ⟨51.5, l, 0, none⟩)
+    gps := none
     hr := none, cadence := none, hourLocal := 9, dayOfWeekLocal := 3, inBed := false
     roadDistM := none, railDistM := none
     prevGpsFix := none, nextGpsFix := none }
+  match lon with | some l => seenAt row 51.5 l | none => row
 
 private def tseg (a b : Nat) : ChainSeg :=
   ⟨"train", some "Test Line", T0 + (a : Int) * 60, T0 + (b : Int) * 60, none, none⟩
@@ -1354,5 +1549,108 @@ private def splitObs : Array ObsRow :=
 
 -- 8. Empty observations short-circuits before any leg is built.
 #guard run #[tseg 2 11] #[] == #[]
+
+-- 9. Two lines between the same stations, 120 m apart. The timing and the
+--    platforms cannot tell them apart; the fixes under the ride can, whichever
+--    line the leg was decoded on, and only while the ride has fixes.
+private def TWIN_LAT : Float := 51.5011
+private def twinEdge (i : Nat) : RouteEdge :=
+  { edgeOf i with
+    id := s!"way:{2000 + i}"
+    geometry := [⟨TWIN_LAT, LONS[i]!⟩, ⟨TWIN_LAT, LONS[i + 1]!⟩]
+    lineMemberships := ["Twin Line"]
+    startNode := KEYS[i]! ++ "'", endNode := KEYS[i + 1]! ++ "'" }
+private def twinNodes : Array ChainNode := (Array.range 5).map fun i =>
+  ⟨KEYS[i]! ++ "'", TWIN_LAT, LONS[i]!, none, [s!"way:{2000 + i}", s!"way:{1999 + i}"]⟩
+private def twinGraph : ChainGraph :=
+  mkChainGraph (testEdges ++ (Array.range 4).map twinEdge) (testNodes ++ twinNodes)
+private def twinSeg : ChainSeg := { tseg 2 11 with lineName := some "Twin Line" }
+private def lineOf (segs : Array ChainSeg) (obs : Array ObsRow) : List (Option String × Option String) :=
+  (resolveStationChain twinGraph segs obs none ["Test Line", "Twin Line"]).toList.map fun (_, r) => (r.line, r.alight)
+private def darkRide : Array ObsRow := cleanObs.mapIdx fun i o => if i ≥ 2 && i ≤ 10 then { o with gps := none, reported := [] } else o
+#guard lineOf #[twinSeg] cleanObs == [(some "Test Line", some "Delta")]
+#guard lineOf #[tseg 2 11] cleanObs == [(none, some "Delta")]
+#guard (lineOf #[twinSeg] darkRide).all (·.1.isNone)
+-- The fixes as reported are what counts, where the smoothed point lies elsewhere.
+#guard lineOf #[tseg 2 11] (cleanObs.map fun o => { o with
+    reported := (o.gps.map fun p => { ts := o.ts, lat := TWIN_LAT, lon := p.lon, accuracyM := some 10 }).toList })
+  == [(some "Twin Line", some "Delta")]
+
+--     A minute's walk past Delta's platform he is still at Delta: its other
+--     line has its node there. So the ride ended where he first stood, on this
+--     line as on that one; asked of this line's node alone, the train dwelt at
+--     Delta for six minutes and the end goes unnamed.
+private def DELTA_FAR : ChainNode := ⟨"delta'", 51.503, 0.06494, some "Delta", []⟩
+private def lingerObs : Array ObsRow := cleanObs.extract 0 10 ++
+  ((List.range 8).map fun k =>
+    seenAt (ob (10 + k) none) (if k == 0 then 51.5 else 51.5045 + 0.0001 * Verified.FloatConst.natToFloat k) LONS[3]!).toArray
+private def lingerOn (nodes : Array ChainNode) : List (Option String) :=
+  (resolveStationChain (mkChainGraph testEdges nodes) #[tseg 2 17] lingerObs none).toList.map fun (_, r) => r.alight
+#guard lingerOn (testNodes.push DELTA_FAR) == [some "Delta"]
+#guard lingerOn testNodes == [none]
+
+--     Six minutes out no fix is reported, and the smoothed point goes back to
+--     Alpha: he left it all the same.
+#guard run #[tseg 2 11] (cleanObs.modify 8 fun o => { o with gps := some ⟨51.5, 0, 0, none⟩, reported := [] })
+  == run #[tseg 2 11] cleanObs
+
+-- 10. A line whose services never run from Alpha to Delta, though each station
+--     has some: a change of train, not a ride (the Northern's two branches).
+private def service (stops : List String) : RailStopRelation :=
+  ⟨some "test", some "Test Line", (stops.map fun n => { name := some n }).toArray⟩
+private def runOn (rels : List (List String)) : Array (Nat × ResolvedStations) :=
+  resolveStationChain testGraph #[tseg 2 11] cleanObs (some (rels.map service).toArray)
+private def pairsOf (r : Array (Nat × ResolvedStations)) : List (Option String × Option String) :=
+  r.toList.map fun (_, x) => (x.board, x.alight)
+#guard pairsOf (runOn [["Alpha", "Bravo", "Charlie", "Delta", "Echo"]]) == [(some "Alpha", some "Delta")]
+#guard !(pairsOf (runOn [["Alpha", "Bravo", "Charlie"], ["Delta", "Echo", "Foxtrot"]])).contains
+  (some "Alpha", some "Delta")
+
+-- 11. The line runs through Delta and does not call there: the ride ends beside
+--     it, and its end stays unnamed.
+#guard pairsOf (runOn [["Alpha", "Bravo", "Charlie", "Echo", "Foxtrot"]]) == [(some "Alpha", none)]
+
+-- 12. One way from Alpha to Echo: no end of it lies near the stations between,
+--     so its own graph names nothing there, and the graph cut at them does.
+private def longEdge : RouteEdge :=
+  { edgeOf 0 with geometry := LONS.toList.map fun lo => ⟨51.5, lo⟩, endNode := KEYS[4]! }
+private def stationStops : List RouteGraph.RawStop :=
+  (testNodes.map fun n => { lat := n.lat, lon := n.lon, name := n.stationName, tags := [("railway", "station")] }).toList
+#guard (mkChainGraph #[longEdge] #[testNodes[0]!, testNodes[4]!]).nodes.size == 2
+#guard ((chainGraphAt #[longEdge] stationStops).nodes.filterMap (·.stationName)).size == 5
+#guard pairsOf (resolveStationChain (chainGraphAt #[longEdge] stationStops) #[tseg 2 11] cleanObs none)
+  == [(some "Alpha", some "Delta")]
+
+-- 13. Two rides, by Charlie on Test Line or by Xenon, 2 km north of it, on the
+--     Loop. In the dark the timing leans to the Loop by 0.8 nats a ride, and the
+--     decoder's line stands. One fix on the Loop's rails moves the first ride,
+--     and the second with it: nobody leaves a train at Xenon to board at Charlie.
+private def XENON : LatLon := ⟨51.518, 0.04329⟩
+private def XENON_KEY : String := "51.51800,0.04329"
+private def loopEdges : Array RouteEdge :=
+  #[{ edgeOf 0 with id := "way:3000", geometry := [⟨51.5, 0⟩, XENON], lineMemberships := ["Loop Line"], endNode := XENON_KEY },
+    { edgeOf 3 with id := "way:3001", geometry := [XENON, ⟨51.5, LONS[4]!⟩], lineMemberships := ["Loop Line"], startNode := XENON_KEY }]
+private def loopGraph : ChainGraph := mkChainGraph (testEdges ++ loopEdges)
+  ((testNodes.map fun n =>
+      if n.stationName == some "Alpha" then { n with edgeIds := "way:3000" :: n.edgeIds }
+      else if n.stationName == some "Echo" then { n with edgeIds := "way:3001" :: n.edgeIds } else n)
+    |>.push ⟨XENON_KEY, XENON.lat, XENON.lon, some "Xenon", ["way:3000", "way:3001"]⟩)
+private def LOOP_FIX : ObsRow := seenAt (ob 5 none) 51.509 0.021645
+private def twoRides (seen : Bool) : List (Option String × Option String × Option String) :=
+  let obs := #[ob 0 (some 0), ob 1 (some 0)] ++ dark 2 22 ++ #[ob 23 (some 0.08658217385953078)]
+  (resolveStationChain loopGraph #[tseg 2 11, tseg 14 23] (if seen then obs.set! 5 LOOP_FIX else obs)
+    none ["Loop Line"]).toList.map fun (_, r) => (r.line, r.board, r.alight)
+#guard twoRides false == [(none, some "Alpha", some "Charlie"), (none, some "Charlie", some "Echo")]
+#guard twoRides true
+  == [(some "Loop Line", some "Alpha", some "Xenon"), (some "Loop Line", some "Xenon", some "Echo")]
+
+-- 14. The next fix is at Echo, four minutes after a ride whose timing fits
+--     Delta, 1.5 km short of it. He walked those minutes: the ride went on to
+--     Echo. With nothing known of them either will do, and the end is unnamed.
+private def strollObs : Array ObsRow :=
+  #[ob 0 (some 0), ob 1 (some 0)] ++ dark 2 12 ++ #[ob 13 (some 0.08658217385953078)]
+#guard pairsOf (run #[tseg 2 9, { tseg 9 14 with mode := "walking", lineName := none }] strollObs)
+  == [(some "Alpha", some "Echo")]
+#guard pairsOf (run #[tseg 2 9] strollObs) == [(some "Alpha", none)]
 
 end Verified.Hsmm.StationChain
