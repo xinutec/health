@@ -66,7 +66,7 @@ pub async fn fold_day(
         let out = compute_with(&st, &user_id, &date, tz.as_deref(), walk_match).await;
         // The fold's working set — inputs, OSM answers, the Lean payload — is
         // dropped by now; only the day's answer is still held. See `trim_heap`.
-        crate::fold::trim_heap();
+        crate::fold::trim_heap().await;
         out
     })
     .await
@@ -214,8 +214,9 @@ pub async fn warm_recent(st: &AppState) {
     };
     let now = chrono::Utc::now().timestamp();
     for user in users {
-        let tz = crate::sync_state::get(&st.pool, &user, "home_tz")
-            .await
+        let tz = crate::sync_state::get(&st.pool, &user, "home_tz").await;
+        let tz = tz
+            .inspect_err(|e| tracing::warn!("walk memo warm-up: home zone not read: {e:#}"))
             .ok()
             .flatten();
         // Yesterday is a calendar day back, not 86 400 seconds: across a clock
@@ -282,7 +283,8 @@ pub async fn compute_with(
         // RSS printed, never shipped: a memory figure in `timing` would change
         // the served shape and the generated TS types.
         if std::env::var_os("FOLD_SPLIT").is_some() {
-            eprintln!("  phase {name}: RSS {} MiB", crate::fold::rss_mib());
+            let rss = tokio::task::block_in_place(crate::fold::rss_mib);
+            eprintln!("  phase {name}: RSS {rss} MiB");
         }
         phase = std::time::Instant::now();
     };

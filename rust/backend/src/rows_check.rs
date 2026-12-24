@@ -15,6 +15,7 @@
 use anyhow::{Context, Result};
 use sqlx::{MySqlPool, Row};
 
+use crate::google::health::SleepLogId;
 use crate::routes::tables::{sql_heartrate_intraday, sql_sleep_stages};
 use crate::{lean, row_json};
 
@@ -107,7 +108,7 @@ pub async fn run(pool: &MySqlPool, user: &str, since: &str, date: &str) -> Resul
     let stages = match log {
         None => Vec::new(),
         Some(row) => {
-            let log_id: i64 = row.try_get("log_id").context("sleep.log_id")?;
+            let log_id: SleepLogId = row.try_get("log_id").context("sleep.log_id")?;
             sqlx::query(sql_sleep_stages!())
                 .bind(user)
                 .bind(log_id)

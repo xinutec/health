@@ -248,10 +248,12 @@ pub async fn proxy(
     // The hour where the phone is, in the user's home zone; a device name is
     // the user id here, as `persist_motion` reads it. Unresolvable reads as
     // daytime, which is the frequent side.
-    let local_hour = match crate::sync_state::get(&st.pool, &device, "home_tz").await {
-        Ok(Some(tz)) => crate::timezone::local_hour_of(now_ts, &tz).ok(),
-        _ => None,
-    };
+    let home_tz = crate::sync_state::get(&st.pool, &device, "home_tz").await;
+    let local_hour = home_tz
+        .inspect_err(|e| tracing::warn!("home zone not read, so taken as daytime: {e:#}"))
+        .ok()
+        .flatten()
+        .and_then(|tz| crate::timezone::local_hour_of(now_ts, &tz).ok());
 
     let fixes: Vec<lean::OwntracksFix> = dev
         .history

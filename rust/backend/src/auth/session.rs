@@ -192,3 +192,16 @@ pub async fn cleanup_expired(pool: &MySqlPool, now_ms: i64) -> Result<u64> {
         .context("sweeping expired sessions")?;
     Ok(done.rows_affected())
 }
+
+/// The `Set-Cookie` value that signs a browser in, or keeps it signed in, with a
+/// `signed` session id.
+pub fn set_cookie(signed: &str) -> Result<axum::http::HeaderValue> {
+    let policy = lean::session_policy()?;
+    let cookie = format!(
+        "{}={signed}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={}",
+        policy.cookie_name, policy.cookie_max_age_s
+    );
+    cookie
+        .parse()
+        .context("the session cookie is no header value")
+}

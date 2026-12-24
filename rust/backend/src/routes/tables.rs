@@ -19,9 +19,10 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::{Row, ValueRef as _};
 
 use crate::auth::session::UserSession;
+use crate::google::health::SleepLogId;
 use crate::state::AppState;
 use crate::{lean, row_json};
 
@@ -118,16 +119,17 @@ fn empty() -> Response {
 /// a row with neither `_utc` nor a convertible zone cannot be placed on a time
 /// axis and would chart as `NaN`. Only for time-axis rows; [`SQL_SLEEP`] keeps
 /// the night and nulls the instant.
-fn placed_rows(rows: Vec<sqlx::mysql::MySqlRow>, what: &str) -> Vec<sqlx::mysql::MySqlRow> {
+fn placed_rows(
+    rows: Vec<sqlx::mysql::MySqlRow>,
+    what: &str,
+) -> sqlx::Result<Vec<sqlx::mysql::MySqlRow>> {
     let total = rows.len();
-    let placed: Vec<_> = rows
-        .into_iter()
-        .filter(|r| {
-            r.try_get_raw("ts_utc")
-                .map(|v| !sqlx::ValueRef::is_null(&v))
-                .unwrap_or(false)
-        })
-        .collect();
+    let mut placed = Vec::with_capacity(total);
+    for row in rows {
+        if !row.try_get_raw("ts_utc")?.is_null() {
+            placed.push(row);
+        }
+    }
     if placed.len() != total {
         tracing::warn!(
             "{what}: {} of {total} row(s) have no instant and no convertible zone — \
@@ -135,7 +137,7 @@ fn placed_rows(rows: Vec<sqlx::mysql::MySqlRow>, what: &str) -> Vec<sqlx::mysql:
             total - placed.len()
         );
     }
-    placed
+    Ok(placed)
 }
 
 /// True when a share recipient may not see this single date.
@@ -510,7 +512,7 @@ async fn sleep_stages_run(st: &AppState, session: &UserSession, p: DateParams) -
     let Some(log) = log else {
         return Ok(empty());
     };
-    let log_id: i64 = log.try_get("log_id").context("sleep.log_id")?;
+    let log_id: SleepLogId = log.try_get("log_id").context("sleep.log_id")?;
 
     // The wall clock does not ship: `ts` and `tz` give the instant exactly,
     // through `CONVERT_TZ` where `ts_utc` is missing.
@@ -524,7 +526,7 @@ async fn sleep_stages_run(st: &AppState, session: &UserSession, p: DateParams) -
         .fetch_all(&st.pool)
         .await?;
 
-    let placed = placed_rows(rows, "sleep stages");
+    let placed = placed_rows(rows, "sleep stages")?;
     Ok(Json(row_json::rows_to_json(&placed)?).into_response())
 }
 
@@ -581,6 +583,6 @@ async fn heartrate_intraday_run(
         .bind(&next)
         .fetch_all(&st.pool)
         .await?;
-    let placed = placed_rows(rows, "heart rate intraday");
+    let placed = placed_rows(rows, "heart rate intraday")?;
     Ok(Json(row_json::rows_to_json(&placed)?).into_response())
 }

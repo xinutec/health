@@ -49,7 +49,7 @@ pub(crate) async fn freshness() -> Result<()> {
     let mut checked = 0usize;
     for row in &rows {
         let t: String = row.try_get("t").context("table name")?;
-        let lag: Option<i64> = row.try_get("lag").unwrap_or(None);
+        let lag: Option<i64> = row.try_get("lag").context("lag")?;
         checked += 1;
         match backend::freshness::stale_reason(&t, lag) {
             Some(why) => {
@@ -104,8 +104,8 @@ pub(crate) async fn zones_census() -> Result<()> {
     let days: i64 = sum.try_get("days").context("days")?;
     let zones: i64 = sum.try_get("zones").context("zones")?;
     let users: i64 = sum.try_get("users").context("users")?;
-    let lo: Option<String> = sum.try_get("lo").unwrap_or(None);
-    let hi: Option<String> = sum.try_get("hi").unwrap_or(None);
+    let lo: Option<String> = sum.try_get("lo").context("lo")?;
+    let hi: Option<String> = sum.try_get("hi").context("hi")?;
     let span = match (&lo, &hi) {
         (Some(lo), Some(hi)) => format!("{lo} → {hi}"),
         _ => "(empty)".to_string(),
@@ -173,7 +173,7 @@ pub(crate) async fn zones_census() -> Result<()> {
     .context("finding the first active heart_rate_zones date")?;
     let zero_days: i64 = bound.try_get("zero_days").context("zero_days")?;
     let flat_days: i64 = bound.try_get("flat_days").context("flat_days")?;
-    let first_active: Option<String> = bound.try_get("first_active").unwrap_or(None);
+    let first_active: Option<String> = bound.try_get("first_active").context("first_active")?;
     println!("\n{zero_days} dates sum to zero minutes across all four zones");
     println!("{flat_days} dates hold NOTHING outside `Out of Range` — no heart rate was recorded");
     println!(
@@ -232,10 +232,10 @@ pub(crate) async fn coverage() -> Result<()> {
     println!("{:<22} {:>10}  earliest → latest", "table", "rows");
     for row in rows {
         use sqlx::Row as _;
-        let t: String = row.try_get("t").unwrap_or_else(|_| "?".into());
-        let n: i64 = row.try_get("n").unwrap_or(-1);
-        let lo: Option<String> = row.try_get("lo").unwrap_or(None);
-        let hi: Option<String> = row.try_get("hi").unwrap_or(None);
+        let t: String = row.try_get("t").context("t")?;
+        let n: i64 = row.try_get("n").context("n")?;
+        let lo: Option<String> = row.try_get("lo").context("lo")?;
+        let hi: Option<String> = row.try_get("hi").context("hi")?;
         match (lo, hi) {
             // An empty table is said out loud. A blank span beside a zero
             // count reads as a failed query.

@@ -114,6 +114,7 @@ fn block<T: Send>(
 ) -> T {
     std::thread::scope(|sc| {
         sc.spawn(|| handle.block_on(f))
+            // dev-lint: allow-blocks-runtime only a day's fold asks, and it runs on a blocking thread
             .join()
             .expect("walk memo thread")
     })

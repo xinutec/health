@@ -219,19 +219,13 @@ pub async fn callback(
         Err(e) => oops(&e, "completing the Nextcloud login"),
         Ok(signed) => {
             let target = lean::validate_return_to(pending.return_to.as_deref())
+                .inspect_err(|e| tracing::error!("where to return to, not checked: {e:#}"))
                 .unwrap_or_else(|_| "/".to_string());
-            let policy = match lean::session_policy() {
-                Ok(pl) => pl,
-                Err(e) => return oops(&e, "reading the session policy"),
-            };
             let mut headers = HeaderMap::new();
-            let set = format!(
-                "{}={signed}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={}",
-                policy.cookie_name, policy.cookie_max_age_s
-            );
-            if let Ok(v) = set.parse() {
-                headers.append(header::SET_COOKIE, v);
-            }
+            match session::set_cookie(&signed) {
+                Ok(v) => headers.append(header::SET_COOKIE, v),
+                Err(e) => return oops(&e, "setting the session cookie"),
+            };
             // The login is over: drop the pending cookie so a stale one cannot
             // be replayed inside its remaining TTL.
             if let Ok(v) = format!("{PENDING_COOKIE}=; Path=/; HttpOnly; Secure; Max-Age=0").parse()
@@ -333,9 +327,12 @@ async fn finish_nextcloud_login(
 
 /// `POST /logout` — destroy the session row and clear the cookie.
 pub async fn logout(State(st): State<AppState>, jar: CookieJar) -> Response {
+    let name = match lean::session_policy() {
+        Ok(policy) => policy.cookie_name,
+        Err(e) => return oops(&e, "reading the session policy"),
+    };
     if let Some(secret) = st.cfg.session_secret.as_deref()
-        && let Ok(policy) = lean::session_policy()
-        && let Some(c) = jar.get(&policy.cookie_name)
+        && let Some(c) = jar.get(&name)
     {
         // The row goes, not just the cookie. Clearing only the cookie would
         // leave a valid session id that anyone holding a copy could keep using.
@@ -344,9 +341,6 @@ pub async fn logout(State(st): State<AppState>, jar: CookieJar) -> Response {
         }
     }
     let mut headers = HeaderMap::new();
-    let name = lean::session_policy()
-        .map(|p| p.cookie_name)
-        .unwrap_or_else(|_| "session".to_string());
     if let Ok(v) = format!("{name}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0").parse() {
         headers.insert(header::SET_COOKIE, v);
     }

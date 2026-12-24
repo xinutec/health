@@ -690,13 +690,9 @@ pub async fn coverage_rows(
                 // `decideCoverage`. Mapping it to 0 re-fetches the whole mirror.
                 // A superseded box (kept only where it is held) is as old as
                 // can be: read, and refreshed.
-                fetched_at: if vocab.is_some_and(|v| {
-                    r.try_get::<Option<String>, _>("vocab")
-                        .ok()
-                        .flatten()
-                        .as_deref()
-                        != Some(v)
-                }) {
+                fetched_at: if vocab.is_some()
+                    && r.try_get::<Option<String>, _>("vocab")?.as_deref() != vocab
+                {
                     Some(0)
                 } else {
                     r.try_get::<Option<i64>, _>("fetched_s")?.map(|s| s * 1000)

@@ -10,53 +10,52 @@
 
 use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
-use sqlx::{MySqlPool, Row};
+use sqlx::{MySqlPool, Row, TypeInfo as _, ValueRef as _};
 
 /// A numeric column as `f64`, however the driver hands it over: float,
 /// integer, unsigned, or a numeric string. Anything else is an error, never a
 /// default.
-///
-/// DECIMAL columns are cast to CHAR in the SQL and parsed here: sqlx cannot
-/// decode a DECIMAL without the `rust_decimal` feature, and a correctly rounded
-/// `parse::<f64>` yields the double the text denotes.
 fn num(row: &sqlx::mysql::MySqlRow, col: &str) -> Result<f64> {
-    if let Ok(v) = row.try_get::<f64, _>(col) {
-        return Ok(v);
-    }
-    if let Ok(v) = row.try_get::<i64, _>(col) {
-        return Ok(v as f64);
-    }
-    // `focus_places.id` is an unsigned BIGINT, a distinct sqlx type.
-    if let Ok(v) = row.try_get::<u64, _>(col) {
-        return Ok(v as f64);
-    }
-    let raw: String = row
-        .try_get::<String, _>(col)
-        .with_context(|| format!("{col} is not a float, an integer, an unsigned, or a string"))?;
-    raw.parse::<f64>()
-        .with_context(|| format!("{col} came back as {raw:?}, which is not a number"))
+    num_opt(row, col)?.with_context(|| format!("{col} is NULL"))
 }
 
 /// The same, for a column that may be NULL. `None` stays `None`; a value that
 /// will not decode is still an error.
+///
+/// Decoded as the type the server says it is, since sqlx decodes a column only as
+/// that. DECIMAL columns are cast to CHAR in the SQL and parsed here: sqlx cannot
+/// decode a DECIMAL without the `rust_decimal` feature, and a correctly rounded
+/// `parse::<f64>` yields the double the text denotes.
 fn num_opt(row: &sqlx::mysql::MySqlRow, col: &str) -> Result<Option<f64>> {
-    if let Ok(v) = row.try_get::<Option<f64>, _>(col) {
-        return Ok(v);
+    let value = row
+        .try_get_raw(col)
+        .with_context(|| format!("reading {col}"))?;
+    if value.is_null() {
+        return Ok(None);
     }
-    if let Ok(v) = row.try_get::<Option<i64>, _>(col) {
-        return Ok(v.map(|x| x as f64));
-    }
-    if let Ok(v) = row.try_get::<Option<u64>, _>(col) {
-        return Ok(v.map(|x| x as f64));
-    }
-    match row.try_get::<Option<String>, _>(col) {
-        Ok(None) => Ok(None),
-        Ok(Some(raw)) => raw
-            .parse::<f64>()
-            .map(Some)
-            .with_context(|| format!("{col} came back as {raw:?}, which is not a number")),
-        Err(e) => Err(anyhow::Error::new(e).context(format!("decoding {col}"))),
-    }
+    let kind = value.type_info().name().to_owned();
+    let decoded: Result<f64> = match kind.as_str() {
+        "FLOAT" | "DOUBLE" => row.try_get(col).map_err(Into::into),
+        // `focus_places.id` is one: a distinct sqlx type.
+        k if k.ends_with("UNSIGNED") => row
+            .try_get::<u64, _>(col)
+            .map(|v| v as f64)
+            .map_err(Into::into),
+        k if k == "BOOLEAN" || k.ends_with("INT") => row
+            .try_get::<i64, _>(col)
+            .map(|v| v as f64)
+            .map_err(Into::into),
+        _ => row
+            .try_get::<String, _>(col)
+            .map_err(Into::into)
+            .and_then(|raw| {
+                raw.parse()
+                    .with_context(|| format!("{raw:?} is not a number"))
+            }),
+    };
+    decoded
+        .map(Some)
+        .with_context(|| format!("decoding {col}, a {kind}"))
 }
 
 /// A `f64` rendered as `JSON.stringify` renders a JS number: an integral value
@@ -335,16 +334,15 @@ pub async fn rail_route_cache(pool: &MySqlPool) -> Result<Value> {
         .fetch_all(pool)
         .await
         .context("reading rail_route_cache")?;
-    let out: Vec<Value> = rows
-        .iter()
+    rows.iter()
         .map(|r| {
-            json!({
-                "routeKey": r.try_get::<String, _>("route_key").unwrap_or_default(),
-                "geometryJson": r.try_get::<String, _>("geometry_json").unwrap_or_default(),
-            })
+            Ok(json!({
+                "routeKey": r.try_get::<String, _>("route_key").context("route_key")?,
+                "geometryJson": r.try_get::<String, _>("geometry_json").context("geometry_json")?,
+            }))
         })
-        .collect();
-    Ok(Value::Array(out))
+        .collect::<Result<_>>()
+        .map(Value::Array)
 }
 
 /// The day's `motion_log` rows: per-fix heading, velocity and accuracy.
@@ -392,7 +390,7 @@ pub async fn bus_route_cache(pool: &MySqlPool) -> Result<Value> {
     .context("reading bus_route_cache")?;
     let mut out: Vec<Value> = Vec::with_capacity(rows.len());
     for r in &rows {
-        let Some(stops) = stops_array(r, "stops_json") else {
+        let Some(stops) = stops_array(r, "stops_json")? else {
             continue;
         };
         out.push(json!({
@@ -418,7 +416,7 @@ pub async fn rail_stops_cache(pool: &MySqlPool) -> Result<Value> {
     .context("reading rail_stops_cache")?;
     let mut out: Vec<Value> = Vec::with_capacity(rows.len());
     for r in &rows {
-        let Some(stops) = stops_array(r, "stops_json") else {
+        let Some(stops) = stops_array(r, "stops_json")? else {
             continue;
         };
         out.push(json!({
@@ -443,10 +441,10 @@ pub fn parse_stops(raw: &str) -> Option<Value> {
     Some(parsed)
 }
 
-/// `parse_stops` against a column, dropping a row the driver will not hand over
-/// as text at all.
-fn stops_array(row: &sqlx::mysql::MySqlRow, col: &str) -> Option<Value> {
-    parse_stops(&row.try_get::<String, _>(col).ok()?)
+/// `parse_stops` against a column.
+fn stops_array(row: &sqlx::mysql::MySqlRow, col: &str) -> Result<Option<Value>> {
+    let raw: String = row.try_get(col).with_context(|| col.to_owned())?;
+    Ok(parse_stops(&raw))
 }
 
 /// The day's stored HSMM decode, or `null` if it was never decoded. Any

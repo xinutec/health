@@ -25,10 +25,6 @@ pub const REVERSE_URL: &str = "https://nominatim.openstreetmap.org/reverse";
 /// The policy floor between two requests: one per second, absolute.
 pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
 
-/// How long a failed fetch suppresses a retry, as `withCache`'s negative
-/// sentinel did. Long enough to survive a rate-limit recovery.
-pub const NEGATIVE_TTL: Duration = Duration::from_secs(5 * 60);
-
 /// Rounded to 4 decimals (~11 m), as `osm_cache` is declared, by
 /// `floor(x + 0.5)` (see the module header).
 #[must_use]
@@ -100,14 +96,13 @@ pub fn narrow(body: &str) -> Option<Geocode> {
     })
 }
 
-/// What a cache row holds: an answer (possibly the valid `null`), or a
-/// suppressed failure.
+/// What a cache row holds: an answer (possibly the valid `null`), or a failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cached {
     /// A fetched answer. `None` is Nominatim saying nothing is there.
     Answer(Option<Geocode>),
     /// A failure recorded at this epoch-millisecond, with the status that caused
-    /// it. Suppresses a re-fetch for [`NEGATIVE_TTL`].
+    /// it. Not an answer: a fold asks for it again.
     Failed { status: u16, at_ms: i64 },
 }
 

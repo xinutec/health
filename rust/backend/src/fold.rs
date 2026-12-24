@@ -178,23 +178,29 @@ pub fn run_day(cap: &Value, inputs: &Value, answerer: &mut dyn Answerer) -> Resu
 
 /// Give the heap a fold freed back to the kernel, and log what that moved:
 /// glibc's arenas otherwise keep it, enough to OOM a pod after a few heavy
-/// folds. `malloc_trim(0)` costs milliseconds. Linux/glibc only; elsewhere the
-/// same figure logs twice.
-pub fn trim_heap() {
-    let before = rss_mib();
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
+/// folds. `malloc_trim(0)` costs milliseconds and reading the size runs a
+/// process, so both happen on a blocking thread. Linux/glibc only; elsewhere
+/// the same figure logs twice.
+pub async fn trim_heap() {
+    let trimmed = tokio::task::spawn_blocking(|| {
+        let before = rss_mib();
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            unsafe extern "C" {
+                fn malloc_trim(pad: usize) -> i32;
+            }
+            // SAFETY: glibc's `malloc_trim` has no preconditions; it releases only
+            // memory the allocator already holds as free.
+            unsafe {
+                malloc_trim(0);
+            }
         }
-        // SAFETY: glibc's `malloc_trim` has no preconditions; it releases only
-        // memory the allocator already holds as free.
-        unsafe {
-            malloc_trim(0);
-        }
+        let after = rss_mib();
+        tracing::info!(before_mib = before, after_mib = after, "fold heap trimmed");
+    });
+    if let Err(e) = trimmed.await {
+        tracing::warn!(error = %e, "the fold heap was not trimmed");
     }
-    let after = rss_mib();
-    tracing::info!(before_mib = before, after_mib = after, "fold heap trimmed");
 }
 
 /// This process's own cgroup, as the kernel accounts it: `(peak MiB, oom kills)`

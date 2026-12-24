@@ -630,7 +630,7 @@ pub fn start(pool: MySqlPool) {
                 let outcome = fill_one(&pool, &c).await;
                 // Before the slot goes: the next fold needs the pod's memory.
                 crate::lean_worker::drop_idle();
-                crate::fold::trim_heap();
+                crate::fold::trim_heap().await;
                 outcome
             };
             let refused = match outcome {

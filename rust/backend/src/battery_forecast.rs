@@ -91,16 +91,16 @@ pub async fn both(pool: &MySqlPool, user_id: &str, now: i64) -> Result<Both> {
             .into_iter()
             .map(|(ts, l)| (ts, l as f64))
             .collect();
-    Ok(Both {
-        phone: if phone.is_empty() {
-            None
-        } else {
-            forecast(&phone, &hours, true)?
-        },
-        watch: if watch.is_empty() {
-            None
-        } else {
-            forecast(&watch, &hours, false)?
-        },
+    tokio::task::spawn_blocking(move || {
+        let of = |readings: &[(i64, f64)], pace| match readings {
+            [] => Ok(None),
+            _ => forecast(readings, &hours, pace),
+        };
+        Ok(Both {
+            phone: of(&phone, true)?,
+            watch: of(&watch, false)?,
+        })
     })
+    .await
+    .context("the Lean call panicked")?
 }

@@ -91,5 +91,9 @@ pub async fn load_with(
         wire.push(json!([ts, level, device]));
     }
 
-    lean::watch_battery_series_with(&wire, start_utc, end_utc, keep_last)
+    tokio::task::spawn_blocking(move || {
+        lean::watch_battery_series_with(&wire, start_utc, end_utc, keep_last)
+    })
+    .await
+    .context("the Lean call panicked")?
 }

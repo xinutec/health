@@ -88,18 +88,3 @@ pub fn tail_after(points: &[TailPoint], since: f64) -> Vec<TailPoint> {
     let drop = kept.len().saturating_sub(max);
     kept[drop..].to_vec()
 }
-
-/// How long a started OAuth handshake may take: ten minutes, as the pending-login
-/// cookie. Long enough to read the consent screen, short enough not to leave a
-/// PKCE verifier redeemable.
-pub const OAUTH_STATE_TTL_MS: i64 = 10 * 60 * 1000;
-
-impl<T: Clone> LocationCache<T> {
-    /// Read and remove an entry if still fresh: single-use, so an OAuth verifier
-    /// cannot be replayed. Expired entries are removed too.
-    pub fn take(&self, key: &str, now_ms: i64) -> Option<T> {
-        let mut entries = self.entries.lock().ok()?;
-        let e = entries.remove(key)?;
-        (e.at_ms <= now_ms && now_ms - e.at_ms < OAUTH_STATE_TTL_MS).then_some(e.value)
-    }
-}

@@ -5,6 +5,9 @@ edition.workspace = true
 publish = false
 description = "The types health's internal API speaks, shared with the services that call it"
 
+[package.metadata.dev-lint]
+used_by = "coach and travel, pinned by commit"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 # For a caller that stores a [`v1::PlaceId`] in its own tables.

@@ -101,15 +101,13 @@ pub async fn require_session(
             let mut res = next.run(req).await;
             // A renewed session's cookie goes back with a fresh `Max-Age`, so a
             // cookie set with a shorter one is not dropped while its row lives.
-            if let Some(signed) = renewed
-                && let Ok(policy) = crate::lean::session_policy()
-                && let Ok(v) = format!(
-                    "{}={signed}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age={}",
-                    policy.cookie_name, policy.cookie_max_age_s
-                )
-                .parse()
-            {
-                res.headers_mut().append(axum::http::header::SET_COOKIE, v);
+            if let Some(signed) = renewed {
+                match session::set_cookie(&signed) {
+                    Ok(v) => {
+                        res.headers_mut().append(axum::http::header::SET_COOKIE, v);
+                    }
+                    Err(e) => tracing::error!("a renewed session's cookie was not sent: {e:#}"),
+                }
             }
             res
         }

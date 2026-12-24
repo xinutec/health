@@ -33,12 +33,8 @@ pub async fn get(pool: &MySqlPool, user_id: &str, key: &str) -> Result<Option<St
 }
 
 /// Upsert one key with `ON DUPLICATE KEY UPDATE`, safe even if two runs overlap.
-pub async fn set(pool: &MySqlPool, user_id: &str, key: &str, value: &str) -> Result<()> {
-    set_with(pool, user_id, key, value).await
-}
-
-/// The same upsert against any executor, so `refresh-focus-places` can write
-/// `home_tz` inside the transaction of the rows it derives from.
+/// On any executor, so `refresh-focus-places` can write `home_tz` inside the
+/// transaction of the rows it derives from.
 pub async fn set_with<'e, E>(exec: E, user_id: &str, key: &str, value: &str) -> Result<()>
 where
     E: sqlx::Executor<'e, Database = sqlx::MySql>,

@@ -2,10 +2,10 @@
 //!
 //! The fold records each lookup it has no data for in `osm_fetch_queue`
 //! (`fetch_queue`); this drains both halves, Nominatim and Overpass, on demand
-//! rather than on a daily cron (the user's call). [`watch`] polls every
-//! [`WATCH_INTERVAL`], so a day served with declines is complete on its next
-//! view, and queues the ground around fixes arriving since its last tick
-//! (`motion_log`), so a travel day is right the first time it is opened.
+//! rather than on a daily cron (the user's call). [`watch`] polls every few
+//! seconds, so a day served with declines is complete on its next view, and
+//! queues the ground around fixes arriving since its last tick (`motion_log`),
+//! so a travel day is right the first time it is opened.
 //!
 //! A sidecar of the `health-auth` pod (kubes `dhall/apps/health.dhall`), not the
 //! serving process: an Overpass body is ~5 MB of JSON and a fold peaks near
@@ -23,10 +23,6 @@ use anyhow::{Context, Result};
 use sqlx::MySqlPool;
 
 use crate::{fetch_queue, lean, nominatim, osm_mirror, overpass};
-
-/// How often the queue is looked at: set by the view (a served day with
-/// declines is cached five minutes), and a poll costs one small `GROUP BY`.
-pub const WATCH_INTERVAL: Duration = Duration::from_secs(15);
 
 /// How far back the first tick looks for fixes after a start. A restart happens
 /// on every deploy; an hour re-asks the coverage gate for the ground he has
@@ -379,7 +375,7 @@ pub async fn precover(
     Ok((newest.max(since_s), queued))
 }
 
-/// Run the drain until SIGTERM: every [`WATCH_INTERVAL`], the ground around new
+/// Run the drain until SIGTERM: every `interval`, the ground around new
 /// fixes, then the Overpass half, then Nominatim. A failed tick is logged and
 /// the next runs (the queue holds the work). Quiet when idle, so a failure line
 /// is not skimmed past.
