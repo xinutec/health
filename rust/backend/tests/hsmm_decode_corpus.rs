@@ -204,8 +204,8 @@ fn segment_diffs(name: &str, got: &[Value], want: &[Value]) -> Vec<String> {
 ///
 /// The last part replays the day as it is served while in progress: the first
 /// request also carries its instant, so its decode ends at its last
-/// observation. The whole request then has more minutes, and must still decode
-/// to the frozen day.
+/// observation. The whole request then has more minutes, and must decode to the
+/// frozen day from what the shorter one left.
 const INC_CUTS: [usize; 1] = [1320];
 const INC_EVERY: usize = 16;
 
@@ -229,13 +229,13 @@ fn a_day_decoded_in_progress_then_whole_is_the_frozen_decode() {
     incremental_corpus(3, true);
 }
 
-/// `req` as it stood before minute `cut`: no fix, heart rate, step or
-/// proximity row from then on.
+/// `req` as it stood before minute `cut`: no fix, as smoothed or as reported,
+/// heart rate, step or proximity row from then on.
 fn cut_request(req: &Value, cut: usize) -> Value {
     let mut r = req.clone();
     let start = r["observation"]["startUtc"].as_i64().expect("startUtc");
     let cut_ts = start + (cut as i64) * 60;
-    for k in ["points", "hr", "steps"] {
+    for k in ["points", "reported", "hr", "steps"] {
         if let Some(a) = r["observation"][k].as_array_mut() {
             a.retain(|x| x["ts"].as_i64().is_some_and(|t| t < cut_ts));
         }
@@ -325,10 +325,8 @@ fn incremental_corpus(part: usize, in_progress: bool) {
     drop(stdin);
     let _ = child.wait();
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
-    // A day in progress has fewer minutes than the whole one, which today
-    // decodes in full: only the same-length replay must reuse.
     assert!(
-        names.is_empty() || in_progress || reused > 0,
+        names.is_empty() || reused > 0,
         "no run reused a frontier over {} day(s): the incremental path went untested",
         names.len()
     );

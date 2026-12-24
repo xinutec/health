@@ -368,7 +368,7 @@ pub fn request(fx: &Value) -> Result<Value> {
             }))
         })
         .collect();
-    let (edges, nodes) = crate::lean::build_wire_graph(&ways, &stops)?;
+    let crate::lean::WireGraph { edges, nodes } = crate::lean::build_wire_graph(&ways, &stops)?;
 
     // Sparse proximity: fixture `[ts, {railDistM, roadDistM, roadMaxKmh?}]` →
     // wire `[ts, road, rail, roadMax]` — the order the parser documents.

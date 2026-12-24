@@ -361,9 +361,10 @@ pub async fn network(pool: &MySqlPool, key: &str, rides: &[Vec<(f64, f64)>]) -> 
     })
 }
 
-/// The route between the key's two stations over `net`, weighted to follow the
-/// pooled `fixes` (`RailSnap`), then over the named line alone. `None` leaves
-/// it raw.
+/// The route between the key's two stations, weighted to follow the pooled
+/// `fixes` (`RailSnap`): over the named line's own rails, then over any. Where
+/// two lines' stations share a name, a route over any rails sets off on the
+/// other line and loops back. `None` leaves it raw.
 fn snap(
     key: &str,
     start_ts: f64,
@@ -371,7 +372,7 @@ fn snap(
     net: &Network,
     fixes: &[(f64, f64)],
 ) -> Result<Option<Vec<Value>>> {
-    for on_line in [false, true] {
+    for on_line in [true, false] {
         if let Some(path) = crate::lean::rail_snap(
             key,
             start_ts,

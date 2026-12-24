@@ -48,7 +48,7 @@ const UNANSWERED_KINDS: [&str; 6] = [
 /// so a shard can check it and it says which day grew. A change moving stays
 /// or walks derives new `reverseGeocode` keys and moves this table in the same
 /// commit; `DAY_UNANSWERED_OUT=<path>` prints what a run measured.
-const UNANSWERED_BY_DAY: [(&str, usize); 44] = [
+const UNANSWERED_BY_DAY: [(&str, usize); 59] = [
     ("2026-04-29", 8),
     ("2026-04-30", 6),
     ("2026-05-11", 2),
@@ -97,6 +97,22 @@ const UNANSWERED_BY_DAY: [(&str, usize); 44] = [
     // answer for (`recapture-asks` answered every other key).
     ("2026-10-07", 1),
     ("2026-10-08", 1),
+    // Platform waits, and the walks to them, end at spots the recordings never asked.
+    ("2026-05-10", 1),
+    ("2026-05-16", 1),
+    ("2026-05-17", 1),
+    ("2026-07-19", 1),
+    ("2026-07-31", 2),
+    ("2026-08-10", 1),
+    ("2026-08-11", 1),
+    ("2026-08-25", 1),
+    ("2026-09-27", 4),
+    ("2026-10-11", 4),
+    ("2026-10-20", 1),
+    ("2026-10-25", 2),
+    ("2026-10-27", 2),
+    ("2026-11-01", 1),
+    ("2026-11-03", 1),
 ];
 
 fn ceiling_for(date: &str) -> usize {

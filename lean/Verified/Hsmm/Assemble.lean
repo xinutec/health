@@ -112,6 +112,10 @@ structure ModelContext where
   pairPref : Array (Array Float) := #[]
   /-- Per minute `t`, the score of pair `(t, t+1)` across a boundary. -/
   pairBoundary : Array Float := #[]
+  /-- The same where a ride ends (`SegmentEmission.RidePair`); empty without. -/
+  pairOff : Array Float := #[]
+  /-- The same across a platform wait's end (`SegmentEmission.Platform.leaving`). -/
+  pairLeaving : Array Float := #[]
   /-- Per place, its count of visits (stay beginnings), when the request
       carries them. -/
   visitCounts : Std.HashMap Int Float := {}
@@ -235,6 +239,8 @@ def ACCURACY_DEFAULT_M : Float := 10
 
 private def KMH_PER_MS : Float := 3.6
 private def MIN_ONE : Float := 1
+/-- Likelier carried than on foot. -/
+private def CARRIED : Float := 0.5
 private def SECONDS_PER_MINUTE_F : Float := 60
 
 /-- A span's speed `v` (km/h, squared GPS noise `noise`) under a mode's prior:
@@ -279,11 +285,21 @@ def pairSpan (obs : Array ObsRow) (t : Nat) : Option (Float × Float) := do
   pure (FloatScore.haversineMeters a.lat a.lon b.lat b.lon * perS,
     (ea * ea + eb * eb) * perS * perS)
 
+/-- A boundary pair of `v` km/h: exponential of mean `m`, a share `e` uniform
+    over 0–`uMaxKmh`. -/
+def boundaryScore (c : ModelContext) (v m e : Float) : Float :=
+  c.weights.base * Float.log ((MIN_ONE - e) * Float.exp (SEG_ZERO - v / m) / m + e / c.segEm.p.uMaxKmh)
+
+/-- A pair of `v` km/h into a ride, a share `fast` of them the train's. -/
+def intoRideScore (c : ModelContext) (r : SegmentEmission.RidePair) (fast v : Float) : Float :=
+  let exp := fun (m : Float) => Float.exp (SEG_ZERO - v / m) / m
+  c.weights.base * Float.log ((MIN_ONE - fast) * exp r.onSlowKmh + fast * exp r.onFastKmh)
+
 /-- The pair tables: per state, prefix sums of each pair's score (with the
     mode's outlier share); per minute, its cross-boundary pair's score,
-    exponential at `pairBoundaryMeanKmh`, else uniform over 0–`uMaxKmh`. Empty
-    without the flag. -/
-def pairTables (c : ModelContext) : Array (Array Float) × Array Float :=
+    exponential at `pairBoundaryMeanKmh`, else uniform over 0–`uMaxKmh`; the
+    same where a ride ends (`ridePair`), and where a platform wait does. -/
+def pairTables (c : ModelContext) : Array (Array Float) × Array Float × Array Float × Array Float :=
   let q := c.segEm
   let spans := (Array.range c.obs.size).map (pairSpan c.obs)
   let pref := c.states.map fun st =>
@@ -298,17 +314,129 @@ def pairTables (c : ModelContext) : Array (Array Float) × Array Float :=
       acc.push (acc.back! + x)) #[SEG_ZERO]
   let bound := spans.map fun sp =>
     match sp, q.p.pairBoundaryMeanKmh with
-    | some (v, _), some m =>
-      let e := q.p.pairBoundaryEps.getD SEG_ZERO
-      c.weights.base * Float.log ((MIN_ONE - e) * Float.exp (SEG_ZERO - v / m) / m + e / q.p.uMaxKmh)
+    | some (v, _), some m => boundaryScore c v m (q.p.pairBoundaryEps.getD SEG_ZERO)
     | some _, none => c.weights.base * (SEG_ZERO - Float.log q.p.uMaxKmh)
     | none, _ => SEG_ZERO
-  (pref, bound)
+  let off := match q.p.ridePair with
+    | none => #[]
+    | some r => spans.map fun sp => match sp with
+      | some (v, _) => boundaryScore c v r.offMeanKmh r.offEps
+      | none => SEG_ZERO
+  let leaving := match q.p.ridePair, q.p.journey.bind (·.platform) with
+    | some r, some p => spans.map fun sp => match sp with
+      | some (v, _) => intoRideScore c r p.leaving v
+      | none => SEG_ZERO
+    | _, _ => #[]
+  (pref, bound, off, leaving)
+
+/-- Whether a state is the platform wait. -/
+def isWait (x : State) : Bool := x.lineName == some WAIT_MARK
+
+/-- The law of a platform wait's minutes, for its state. -/
+def platformOf (c : ModelContext) (x : State) : Option SegmentEmission.Platform :=
+  if isWait x then c.segEm.p.journey.bind (·.platform) else none
+
+/-- The pair across the end of a segment of `x` whose last minute is `i`. -/
+def boundaryAt (c : ModelContext) (x : State) (i : Nat) : Float :=
+  let pairs := if x.mode == .train && !c.pairOff.isEmpty then c.pairOff
+    else if isWait x && !c.pairLeaving.isEmpty then c.pairLeaving else c.pairBoundary
+  (pairs[i]?).getD SEG_ZERO
+
+/-- What a ride straight after a walk, its first minute `t`, adds to the pair
+    across the walk's end: that pair is one into a ride (`ridePair`). -/
+def boardingPairAt (c : ModelContext) (t : Nat) : Float :=
+  match c.segEm.p.ridePair, (if t == 0 then none else pairSpan c.obs (t - 1)) with
+  | some r, some (v, _) => intoRideScore c r r.onFastShare v - (c.pairBoundary[t - 1]?).getD SEG_ZERO
+  | _, _ => SEG_ZERO
+
+/-- `P(the speed is not his own | on foot)`: the walk's outlier share against
+    its pace, as `SegmentEmission.speedRobust` mixes them. -/
+def carriedShare (p : SegmentEmission.Params) (walk : Emissions.ModePrior) (v : Float) : Float :=
+  let eps := ((p.speedEps.find? (·.1 == .walking)).map (·.2)).getD SEG_ZERO
+  let other := eps / p.uMaxKmh
+  let own := (MIN_ONE - eps) * Float.exp (FloatScore.logNormalPdf v walk.speedMean walk.speedStd)
+  if own + other > SEG_ZERO then other / (own + other) else SEG_ZERO
+
+private def FOOT : State := ⟨.walking, none, none⟩
+
+/-- `P(he was carried from minute t to the next)`: with a fix in both, that the
+    way is not at his own pace; within a gap, that the gap's is not, as far as a
+    train at its mean speed leaves no minute of it to spare: steps in the dark
+    are a change of trains wherever there was time for one. -/
+def carriedBetween (c : ModelContext) (t : Nat) : Float :=
+  let share := carriedShare c.segEm.p (Emissions.priorOf c.priors FOOT)
+  match pairSpan c.obs t with
+  | some (v, _) => share v
+  | none => match (c.obs[t]?).bind (·.prevGpsFix), (c.obs[t + 1]?).bind (·.nextGpsFix) with
+    | some a, some b =>
+      if b.ts ≤ a.ts then SEG_ZERO else
+      let seconds := Float.ofInt (b.ts - a.ts)
+      let v := FloatScore.haversineMeters a.lat a.lon b.lat b.lon / seconds * KMH_PER_MS
+      let spare := seconds / SECONDS_PER_MINUTE_F * (MIN_ONE - v / (c.priors .train).speedMean)
+      share v * max SEG_ZERO (MIN_ONE - max SEG_ZERO spare)
+    | _, _ => SEG_ZERO
+
+/-- How surely he was carried into a minute, and out of it. -/
+abbrev Carried := Float × Float
+
+def carriedAt (c : ModelContext) (t : Nat) : Carried :=
+  (if t == 0 then SEG_ZERO else carriedBetween c (t - 1), carriedBetween c t)
+
+/-- Whether the way from minute `t` to the next is faster than he walks. -/
+def carriedOn (c : ModelContext) (t : Nat) : Bool :=
+  match pairSpan c.obs t with
+  | some (v, _) => carriedShare c.segEm.p (Emissions.priorOf c.priors FOOT) v > CARRIED
+  | none => false
+
+/-- A train minute's steps (`SegmentEmission.Aboard`): carried into it and out
+    of it they are steps aboard, carried off in it the few of a passenger as
+    the train leaves; arriving or standing the mode's prior stays. -/
+def trainSteps (a : SegmentEmission.Aboard) (prior : Emissions.ModePrior) (carried : Carried)
+    (steps : Float) : Float :=
+  let (into, out) := carried
+  let through := into * out
+  let off := out * (MIN_ONE - into)
+  Float.log ((MIN_ONE - out) * Float.exp (Emissions.logCadencePdf steps prior)
+    + through * a.through.pdf steps + off * a.off.pdf steps)
+
+/-- A minute's steps under a state: the mode's prior, a train's by how much of
+    the minute he was carried (`trainSteps`). -/
+def stepsTerm (q : SegmentEmission.Prepared) (c : ModelContext) (st : State) (o : ObsRow)
+    (carried : Carried) : Float :=
+  match o.cadence with
+  | none => SEG_ZERO
+  | some k =>
+    let prior := Emissions.priorOf c.priors st
+    match st.mode, q.p.aboard with
+    | .train, some a => trainSteps a prior carried k
+    | _, _ => Emissions.logCadencePdf k prior
+
+/-- What minute `t`'s steps add where a ride begins in it: as far as he is
+    carried into it he boarded in it, and they are a boarding's
+    (`SegmentEmission.Aboard.boarding`). -/
+def boardingStepsAt (c : ModelContext) (t : Nat) : Float :=
+  match c.segEm.p.aboard, (c.segEm.p.aboard.bind (·.boarding)), (c.obs[t]?).bind (·.cadence) with
+  | some a, some b, some k =>
+    let carried := carriedAt c t
+    let into := carried.1
+    let ride := trainSteps a (c.priors .train) carried k
+    c.weights.base * (Float.log (into * b.pdf k + (MIN_ONE - into) * Float.exp ride) - ride)
+  | _, _, _ => SEG_ZERO
+
+/-- What minute `t`'s steps add where a platform wait begins in it: they are an
+    arrival's (`SegmentEmission.Platform.arrival`), not a stay's. -/
+def arrivalStepsAt (c : ModelContext) (t : Nat) : Float :=
+  match c.segEm.p.journey.bind (·.platform), (c.obs[t]?).bind (·.cadence) with
+  | some p, some k => c.weights.base * (Float.log (p.arrival.pdf k)
+      - Emissions.logCadencePdf k (c.priors .stationary))
+  | _, _ => SEG_ZERO
 
 /-- The base emission terms a minute keeps under `SegmentEmission`: cadence,
     the bed, a listed place's distance, a fitless mode's presence and heart
-    rate, and a fixless minute's speed. The segment scores the rest. -/
-def segBaseAt (q : SegmentEmission.Prepared) (c : ModelContext) (st : State) (o : ObsRow) : Float :=
+    rate, and a fixless minute's speed. The segment scores the rest. `carried`
+    (`carriedAt`) is read by a train's steps alone. -/
+def segBaseAt (q : SegmentEmission.Prepared) (c : ModelContext) (st : State) (o : ObsRow)
+    (carried : Carried) : Float :=
   let thin := EmissionFull.toThin o
   let prior := Emissions.priorOf c.priors st
   let fitted := q.p.byMode.any (·.1 == st.mode)
@@ -316,7 +444,7 @@ def segBaseAt (q : SegmentEmission.Prepared) (c : ModelContext) (st : State) (o 
   let keepHr := if o.inBed then q.p.asleep.isNone else !fitted
   let hr := if keepHr then Emissions.hrTerm st thin prior else SEG_ZERO
   let speed := if o.gps.isSome then SEG_ZERO else Emissions.speedTerm st thin prior
-  let cad := match o.cadence with | none => SEG_ZERO | some k => Emissions.logCadencePdf k prior
+  let cad := stepsTerm q c st o carried
   let bed := if o.inBed then Float.log (Emissions.inBedProbByMode st.mode) else SEG_ZERO
   let placeCoord := match st.placeId with | some pid => c.placeCoords.get? pid | none => none
   let centred := st.placeId.isNone && q.p.unlistedCentre.isSome
@@ -325,14 +453,17 @@ def segBaseAt (q : SegmentEmission.Prepared) (c : ModelContext) (st : State) (o 
   presence + speed + hr + cad + bed + place
 
 /-- What `SegmentEmission` adds per minute: the fix chain's class given the
-    minute before (a train's `TrainRail` minute when fitted), and a train's
+    minute before (a train's `TrainRail` minute when fitted, a platform wait's
+    own chain), and a train's
     best line-proximity rank. -/
 def segMinuteAt (q : SegmentEmission.Prepared) (c : ModelContext) (t : Nat) (st : State)
     (o : ObsRow) : Float :=
   let prev := if t == 0 then none else c.obs[t - 1]?
-  let chain := match st.mode, q.p.trainRail with
-    | .train, some tr => SegmentEmission.trainRailMinute tr o prev
-    | _, _ => (SegmentEmission.obsMinute q.p st.mode (SegmentEmission.obsClass o)
+  let chain := match st.mode, q.p.trainRail, platformOf c st with
+    | .train, some tr, _ => SegmentEmission.trainRailMinute tr o prev
+    | _, _, some p => SegmentEmission.chainMinute p.chain (SegmentEmission.obsClass o)
+        (prev.map SegmentEmission.obsClass)
+    | _, _, none => (SegmentEmission.obsMinute q.p st.mode (SegmentEmission.obsClass o)
         (prev.map SegmentEmission.obsClass)).getD SEG_ZERO
   let rank :=
     if st.mode == .train then
@@ -341,9 +472,10 @@ def segMinuteAt (q : SegmentEmission.Prepared) (c : ModelContext) (t : Nat) (st 
   chain + rank
 
 /-- `emission(s, obs[t])` — the full composed emission. Coverage does not reach
-    it: the per-minute line factors stay live on a
-    generator-covered minute; see `EmissionFull`. -/
-def emitAt (c : ModelContext) (t s : Nat) : Float :=
+    it: the per-minute line factors stay live on a generator-covered minute;
+    see `EmissionFull`. With `gap := false` a dark minute's share of its gap
+    (`Geometric.gapTerm`) is left out. -/
+def emitAt (c : ModelContext) (t s : Nat) (gap : Bool := true) : Float :=
   -- A minute or state off the model is impossible, hence `−∞` — the tensors
   -- are built over exactly `obs.size × states.size`, so it is never asked.
   match c.obs[t]?, c.states[s]? with
@@ -355,9 +487,11 @@ def emitAt (c : ModelContext) (t s : Nat) : Float :=
       else match c.railByMinute[t]? with
         | some m => m.getD (StateSpace.stateKey st) 0.0
         | none => RouteModel.routeRailEvidence c.model c.connGraph st o false
-    c.weights.base * segBaseAt c.segEm c st o
+    let carried : Carried := if st.mode == .train && c.segEm.p.aboard.isSome then carriedAt c t else (SEG_ZERO, SEG_ZERO)
+    let w := if gap then c.weights else { c.weights with gap := SEG_ZERO }
+    c.weights.base * segBaseAt c.segEm c st o carried
       + EmissionFull.emissionRestWith c.modeledLines minute railEv c.placeCoords c.continuity
-          st o c.priors c.weights
+          st o c.priors w
       + segMinuteAt c.segEm c t st o
   | _, _ => negInf
 
@@ -437,7 +571,7 @@ def entryAt (c : ModelContext) (t s : Nat) : Float :=
   -- The wait's station is the ride's: the ride's entry prices the journey
   -- from it, once. A stay's entry (the share of stays at no listed place)
   -- is fitted on visits, a population the platform is not in.
-  if st.lineName == some WAIT_MARK then SEG_ZERO else
+  if isWait st then SEG_ZERO else
   let covered := coveredAt c o.ts
   let profile := match st.placeId with | some pid => c.hourProfiles.get? pid | none => none
   let weight := match st.placeId with | some pid => c.visitWeights.get? pid | none => none
@@ -468,10 +602,9 @@ def durPriorWith (logp : Float → GammaFit → Float → Float → Float)
     let fit := match c.mainlineFit with
       | some f => if Emissions.isMainline st then f else c.fits st.mode
       | none => c.fits st.mode
-    let isWait := st.lineName == some WAIT_MARK
-    let fit := if isWait then c.waitFit.getD fit else fit
+    let fit := if isWait st then c.waitFit.getD fit else fit
     c.weights.duration * logp (Verified.FloatConst.natToFloat d) fit
-      (if isWait then c.waitMin else Duration.minDurationByMode st.mode)
+      (if isWait st then c.waitMin else Duration.minDurationByMode st.mode)
       Duration.HARD_FLOOR_LOG_PROB
 
 def durPriorBase (c : ModelContext) (s d : Nat) : Float :=
@@ -538,12 +671,14 @@ def stayMoveAt (c : ModelContext) (x : State) (lo hi : Nat) : Float :=
   else c.stayMoveCorr.get! ((hi - lo - 1) * c.obs.size + (hi - 1))
 
 /-- A placeless stay's centre, integrated out once per segment around the
-    listed places (`unlistedCentre`). -/
+    listed places (`unlistedCentre`). A platform wait's is its station
+    (`JourneyStations`), not where the walk before and the ride after left him. -/
 def centreTerm (c : ModelContext) (x : State) (st : SegmentEmission.Stats) : Float :=
-  if x.mode != .stationary || x.placeId.isSome then SEG_ZERO else
+  if x.mode != .stationary || x.placeId.isSome || isWait x then SEG_ZERO else
   match c.segEm.p.unlistedCentre with
   | some h => SegmentEmission.centreScore st h c.placePrior true
   | none => SEG_ZERO
+
 /-- The segment-level emission of state `s` over a segment of length `d` with
     window `w` (its net displacement) and statistics `st`. -/
 def segEmFrom (c : ModelContext) (s d : Nat) (w : Option SegmentEvidence.Window)
@@ -563,10 +698,11 @@ def segEmFrom (c : ModelContext) (s d : Nat) (w : Option SegmentEvidence.Window)
            let pr := (c.pairPref[s]?).getD #[]
            -- The pairs inside `[lo, hi)`, and the one across its end.
            (pr[st.hi - 1]?).getD SEG_ZERO - (pr[st.lo]?).getD SEG_ZERO
-             + (c.pairBoundary[st.hi - 1]?).getD SEG_ZERO)
+             + boundaryAt c x (st.hi - 1))
       -- The displacement vector built once per `(d, e)` by the cells loop,
-      -- else here.
-      + (match dv with
+      -- else here. It reaches the fixes past the segment's ends: a platform
+      -- wait's lie in the ways there and on.
+      + (if isWait x then SEG_ZERO else match dv with
          | some v => SegmentEmission.dispPosteriorPrep q.p x.mode v
          | none => SegmentEmission.dispPosteriorScore q.p x.mode d w)
       + stayMoveAt c x st.lo st.hi
@@ -584,8 +720,8 @@ def segEmParts (c : ModelContext) (s d : Nat) (w : Option SegmentEvidence.Window
      ("pairs", if st.hi == 0 then SEG_ZERO else
        let pr := (c.pairPref[s]?).getD #[]
        (pr[st.hi - 1]?).getD SEG_ZERO - (pr[st.lo]?).getD SEG_ZERO),
-     ("pairBoundary", if st.hi == 0 then SEG_ZERO else (c.pairBoundary[st.hi - 1]?).getD SEG_ZERO),
-     ("disp", SegmentEmission.dispPosteriorScore q.p x.mode d w),
+     ("pairBoundary", if st.hi == 0 then SEG_ZERO else boundaryAt c x (st.hi - 1)),
+     ("disp", if isWait x then SEG_ZERO else SegmentEmission.dispPosteriorScore q.p x.mode d w),
      ("stayMove", stayMoveAt c x st.lo st.hi)]
   | none => []
 
@@ -641,11 +777,25 @@ def journeyIdx (c : ModelContext) : Option Nat := c.states.findIdx? (·.mode == 
 
 /-- A state that is a journey's leg: every moving state, and the wait. -/
 def isLegState (st : State) : Bool :=
-  (st.mode != .stationary && st.mode != .unknown) || st.lineName == some WAIT_MARK
+  (st.mode != .stationary && st.mode != .unknown) || isWait st
+
+/-- The day's named lines. -/
+def namedLines (c : ModelContext) : Array String :=
+  c.states.filterMap fun st => if st.mode == .train then st.lineName.filter (!Emissions.isPlaceholderLine ·) else none
+
+/-- The legs' states, a wait once for each line it can be for, a train of no
+    known line among them. -/
+def legsFor (c : ModelContext) : Array (Nat × Option String) :=
+  (c.states.zipIdx.filter fun (st, _) => isLegState st).flatMap fun (st, i) =>
+    if isWait st then
+      (namedLines c).push Emissions.UNKNOWN_METRO |>.map fun l => (i, some l)
+    else #[(i, none)]
 
 /-- The leg states' indices. -/
-def legIdxs (c : ModelContext) : Array Nat :=
-  (c.states.zipIdx.filter fun (st, _) => isLegState st).map (·.2)
+def legIdxs (c : ModelContext) : Array Nat := (legsFor c).map (·.1)
+
+/-- Per leg, the line a wait is for. -/
+def waitsFor (c : ModelContext) : Array (Option String) := (legsFor c).map (·.2)
 
 theorem durAtFrom_eq_W (c : ModelContext) (s d e : Nat) (base : Float) :
     durAtFrom c s d e base
@@ -746,6 +896,60 @@ private def ctxOpen : ModelContext := { ctxU with openEnd := true }
 #guard durPriorOpen ctxU statIdx 200 > durPriorBase ctxU statIdx 200 + 4
 #guard durPriorAt ctxOpen statIdx 200 1 == durPriorBase ctxU statIdx 200
 #guard durPriorAt ctxU statIdx 200 0 == durPriorBase ctxU statIdx 200
+
+-- A train's steps: carried through the minute they are a passenger's, and a
+-- hundred of them are no wonder; not carried, the mode's prior stays.
+private def riding : SegmentEmission.Aboard := { through := ⟨0.735, 13.7⟩, off := ⟨0.85, 8⟩ }
+#guard trainSteps riding (Emissions.modePriors .train) (0, 0) 96
+  == Emissions.logCadencePdf 96 (Emissions.modePriors .train)
+#guard trainSteps riding (Emissions.modePriors .train) (1, 1) 96
+  > trainSteps riding (Emissions.modePriors .train) (0, 0) 96 + 20
+#guard trainSteps riding (Emissions.modePriors .train) (0, 1) 20
+  < trainSteps riding (Emissions.modePriors .train) (1, 1) 20
+-- Four kilometres in the dark: over four minutes he rode it all; over fifteen
+-- there was time to change trains.
+private def segWalk : SegmentEmission.Params := { segNone with speedEps := [(.walking, 0.05)] }
+private def darkFor (min : Int) : ModelContext :=
+  let row := fun (ts : Int) (at? : Option Float) => { obsTrain with
+    ts, gps := at?.map fun lat => ⟨lat, 0, 0, none⟩, prevGpsFix := some ⟨0, 51.5, 0⟩, nextGpsFix := some ⟨min * 60, 51.536, 0⟩ }
+  buildContext #[row 0 (some 51.5), row 60 none, row 120 none] jm places {} {} none segWalk
+#guard carriedBetween (darkFor 4) 1 > 0.95
+#guard carriedBetween (darkFor 15) 1 == 0
+
+-- A pair at 27 km/h out of a ride is an arriving train's, out of a walk an
+-- outlier; from a walk into a ride it is a train that left at once.
+private def moved (steps : Float) (p : SegmentEmission.Params) : ModelContext :=
+  let row := fun (ts : Int) (lat k : Float) => { obsTrain with ts, gps := some ⟨lat, 0, 0, none⟩, cadence := some k }
+  let c := buildContext #[row 0 51.5 100, row 60 51.504 steps, row 120 51.504 0] jm places {} {} none p
+  let (_, pairBoundary, pairOff, pairLeaving) := pairTables c
+  { c with pairBoundary, pairOff, pairLeaving }
+private def edged : ModelContext := moved 0 { segNone with
+  pairBoundaryMeanKmh := some 2.1, pairBoundaryEps := some 0.14, ridePair := some ⟨27, 0, 2.25, 28, 0.26⟩ }
+#guard boundaryAt edged jub 0 > boundaryAt edged FOOT 0 + 3
+#guard boardingPairAt edged 1 > 1.5 && boardingPairAt edged 2 < 0.5
+-- The steps of a ride's first minute, when it carried him in, are a boarding's.
+private def boarded (steps : Float) : Float :=
+  boardingStepsAt (moved steps { segWalk with aboard := some { riding with boarding := some ⟨0.84, 12⟩ } }) 1
+#guard boarded 36 > 2 && boarded 0 < 0
+
+-- A platform wait's end at 27 km/h is the train's leaving, where a stay's is an
+-- outlier; a fix lost beside the track is no surprise there, nor are the last steps
+-- of the walk in its first minute; and it has no centre of its own.
+private def WAITING : State := ⟨.stationary, none, some WAIT_MARK⟩
+private def RESTING : State := ⟨.stationary, none, none⟩
+private def onPlatform (steps : Float) : ModelContext := moved steps { segNone with
+  pairBoundaryMeanKmh := some 2.1, pairBoundaryEps := some 0.14, ridePair := some ⟨27, 0, 2.25, 28, 0.26⟩
+  obsChain := [(.stationary, #[#[0.98, 0.01, 0.01], #[0.01, 0.98, 0.01], #[0.01, 0.01, 0.98]])], unlistedCentre := some 300
+  journey := some { maxJ := 60, firstLeg := [], lastLeg := []
+                    platform := some ⟨⟨0.46, 23⟩, #[#[0.7, 0.2, 0.1], #[0.1, 0.8, 0.1], #[0.1, 0.1, 0.8]], 0.85, 23, 0.03⟩ } }
+#guard boundaryAt (onPlatform 0) WAITING 0 > boundaryAt (onPlatform 0) RESTING 0 + 2
+#guard arrivalStepsAt (onPlatform 40) 1 > 3 && arrivalStepsAt (onPlatform 0) 1 < 0
+private def lostFix : ObsRow := { obsTrain with gps := none }
+#guard segMinuteAt (onPlatform 0).segEm (onPlatform 0) 1 WAITING lostFix > segMinuteAt (onPlatform 0).segEm (onPlatform 0) 1 RESTING lostFix + 1
+private def far : SegmentEmission.Stats :=
+  { n := 2, hrN := 0, hrSum := 0, hrSq := 0, fixN := 2, posW := 2, anchorW := 1, anchorWX := 900 }
+private def listed : ModelContext := { onPlatform 0 with placePrior := #[(0, 0)] }
+#guard centreTerm listed WAITING far == 0 && centreTerm listed RESTING far < -1
 
 -- transAt: the `−∞` hard-zero short-circuit survives the chain-context layer.
 #guard transAt ctxU statIdx noneIdx 0 == negInf  -- stat@5 → stat@none

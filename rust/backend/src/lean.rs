@@ -15,6 +15,7 @@ use anyhow::{Context, Result, anyhow};
 use health_api::v1::PlaceId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 pub use crate::lean_worker::{Answerer, Ask, Called, Chain, NoAnswers};
 
@@ -25,13 +26,20 @@ pub fn init() -> Result<()> {
 
 /// One decision, sent as `{"mode":"backend","req":…}` through [`serve`] so a
 /// traced run records it. Wrapped, not merged: some ops carry their own `mode`.
-fn call_raw(request: &Value) -> Result<String> {
-    let req = serde_json::json!({ "mode": "backend", "req": request });
-    serve(&req.to_string())
+fn call_raw(request: &impl Serialize) -> Result<String> {
+    #[derive(Serialize)]
+    struct Wrapped<'a, T> {
+        mode: &'static str,
+        req: &'a T,
+    }
+    serve(&serde_json::to_string(&Wrapped {
+        mode: "backend",
+        req: request,
+    })?)
 }
 
 /// A dispatch that failed inside Lean reports `{"error": …}`; surface it as one.
-fn call_json<T: for<'de> Deserialize<'de>>(request: &Value) -> Result<T> {
+fn call_json<T: for<'de> Deserialize<'de>>(request: &impl Serialize) -> Result<T> {
     let raw = call_raw(request)?;
     if let Ok(e) = serde_json::from_str::<LeanError>(&raw) {
         return Err(anyhow!("lean: {}", e.error));
@@ -1958,19 +1966,24 @@ pub fn rail_match(
 ///
 /// `Ok(None)` is the degenerate case Lean reports (no viable path), an answer
 /// distinct from an error.
-pub fn assemble_segments(input: &serde_json::Value) -> Result<Option<serde_json::Value>> {
+pub fn assemble_segments(input: &impl Serialize) -> Result<Option<serde_json::Value>> {
     Ok(assemble_response(input)?.map(|v| v["segments"].clone()))
 }
 
 /// The whole `assemblesegments` answer — `segments`, `best`,
 /// `longestJourneyMin` — or `None` when the decode is degenerate. The decode
 /// corpus reads the longest journey against the journey bound.
-pub fn assemble_response(input: &serde_json::Value) -> Result<Option<serde_json::Value>> {
-    let mut req = input.clone();
-    req.as_object_mut()
-        .context("assemblesegments input is not an object")?
-        .insert("mode".into(), serde_json::json!("assemblesegments"));
-    let out = serve(&serde_json::to_string(&req)?)?;
+pub fn assemble_response(input: &impl Serialize) -> Result<Option<serde_json::Value>> {
+    #[derive(Serialize)]
+    struct Asked<'a, T> {
+        #[serde(flatten)]
+        day: &'a T,
+        mode: &'static str,
+    }
+    let out = serve(&serde_json::to_string(&Asked {
+        day: input,
+        mode: "assemblesegments",
+    })?)?;
     let v: serde_json::Value =
         serde_json::from_str(&out).context("assemblesegments answer is not JSON")?;
     if let Some(e) = v.get("error") {
@@ -2226,25 +2239,46 @@ fn decode_serve<T: for<'de> Deserialize<'de>>(raw: &str, what: &str) -> Result<T
     serde_json::from_value(v).with_context(|| format!("decoding {what}: {raw}"))
 }
 
-/// Raw OSM rows → the `{edges, nodes}` the assemble modes read, via
+/// A list of JSON values kept as their text. The rail map of a day across a
+/// country is 40 MB of it, and ten times that as a tree of `Value`s.
+pub type Texts = Vec<Box<RawValue>>;
+
+/// The day's rail map as `buildWireGraph` answers it and the assemble modes
+/// read it; nothing on this side looks inside.
+#[derive(Serialize, Deserialize)]
+pub struct WireGraph {
+    pub edges: Texts,
+    pub nodes: Texts,
+}
+
+/// Raw OSM rows → the [`WireGraph`], via
 /// `Verified.Hsmm.RouteGraph.buildWireGraph`. Every decision (underground,
 /// line memberships, junction fusion, the 150 m station merge) is Lean's; this
 /// side parses WKT.
-pub fn build_wire_graph(
-    ways: &[serde_json::Value],
-    stops: &[serde_json::Value],
-) -> Result<(serde_json::Value, serde_json::Value)> {
-    #[derive(Deserialize)]
-    struct Wire {
-        edges: serde_json::Value,
-        nodes: serde_json::Value,
+pub fn build_wire_graph<T: Serialize>(ways: &[T], stops: &[T]) -> Result<WireGraph> {
+    #[derive(Serialize)]
+    struct Op<'a, T> {
+        op: &'static str,
+        ways: &'a [T],
+        stops: &'a [T],
     }
-    let w: Wire = call_json(&serde_json::json!({
-        "op": "buildWireGraph",
-        "ways": ways,
-        "stops": stops,
-    }))?;
-    Ok((w.edges, w.nodes))
+    call_json(&Op {
+        op: "buildWireGraph",
+        ways,
+        stops,
+    })
+}
+
+/// A day's decode request, its rail map as text beside the rest.
+#[derive(Serialize)]
+pub struct DecodeRequest {
+    #[serde(flatten)]
+    pub day: Value,
+    #[serde(flatten)]
+    pub graph: WireGraph,
+    /// Every station point: the nodes hold only the stations a way ends near,
+    /// and a ride is named on a graph with all of them.
+    pub stops: Texts,
 }
 
 // ---------------------------------------------------------------------------

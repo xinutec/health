@@ -111,11 +111,23 @@ observation and no further (`Observation.observedMinutes`). Filled to
 midnight, its tail was the model's guess and was served as the present: "at
 home" while still walking there, a ride's alight moved to suit.
 
-Its length now grows from run to run, which `todayFrontier` reads as a
-day-wide difference (`T`), so every run of today decodes in full. That day as
-it stood, on the Mac: 2.3 s at 09:30, 4.9 s at 14:00, 9 s at 21:37; filled, it
-took 4.5 s reusing and 14 to 18 s not. Reuse returns once the tables indexed
-`k·T + t` are compared and copied by minute across two lengths.
+So each run of today is longer than the one before, and knows more: the map is
+read around the day's fixes and brings its stations, and the legs they give,
+with it. Until 2026-12-24 any difference in length decoded in full. Now the two
+runs' tables are compared over the minutes both have, row by row by what a row
+is (a leg by its name and its station's place, a ride's end by its station and
+lines), not by where it was filed; what is finished is copied into the longer
+layout. Besides a table that changed, the frontier is bounded by
+
+- the earlier day's end: what ends in its last minute was scored as still
+  under way;
+- a leg only one of the runs has: the first minute it may begin at;
+- a state only one of them has, a line or a place that came into play: the
+  whole day, since the rows are laid out by state.
+
+Six days replayed as they grew, their map with them (2026-12-24, 607 runs):
+each answer equals the full decode's, one to three runs a day start over, where
+new ground brings a line or a place, and the computing is 43 % of what it was.
 
 The incremental state is a stopgap (his word, 2026-11-03): the direction is a
 decoder fast enough to compute any day on read, past days included, so that no

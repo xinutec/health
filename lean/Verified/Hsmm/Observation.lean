@@ -87,6 +87,9 @@ structure ObsRow where
       a fix a minute, the smoother carries it hundreds of metres off a track the
       fix itself lies on. -/
   reported : List ReportedFix := []
+  /-- `gps` is of the fixes as reported, the smoother having kept none: enough to
+      say where he passed, too coarse to say that he stood there. -/
+  restored : Bool := false
   deriving Inhabited, BEq
 
 /-- `mean` — sum in original (insertion) order / length. Empty → 0. Order is
@@ -108,6 +111,26 @@ def bucketize {α : Type} (startUtc : Int) (minutes : Nat) (tsOf : α → Int) (
     match bucketIndex startUtc endUtc (tsOf x) with
     | none => buckets
     | some m => buckets.modify m (·.push x)) (Array.replicate minutes #[])
+
+/-- How far ahead (s) the next fix may lie for a speed on to it. -/
+def AHEAD_MAX_S : Int := 600
+private def R_EARTH_M : Float := 6371000
+private def KMH_PER_MS : Float := 3.6
+
+/-- The fixes as reported, each with the speed on to the next (0 where none
+    follows in time): what the smoother gives a fix it starts anew from. -/
+def asPoints (reported : List ReportedFix) : List GpsPoint :=
+  let on := fun (a : ReportedFix) (b? : Option ReportedFix) => match b? with
+    | some b =>
+      let dt := b.ts - a.ts
+      if dt ≤ 0 || dt ≥ AHEAD_MAX_S then 0 else
+      let rad := Verified.FloatConst.pi / 180
+      let dy := (b.lat - a.lat) * rad * R_EARTH_M
+      let dx := (b.lon - a.lon) * rad * R_EARTH_M * Float.cos (a.lat * rad)
+      Float.sqrt (dy * dy + dx * dx) / Float.ofInt dt * KMH_PER_MS
+    | none => 0
+  (reported.zip (reported.tail.map some ++ [none])).map fun (a, b?) =>
+    ⟨a.ts, a.lat, a.lon, on a b?, a.accuracyM⟩
 
 private def ceilDiv (a b : Int) : Int := (a + b - 1) / b
 
@@ -140,16 +163,24 @@ private def nextAliveDist (alive : Array Bool) : Array (Option Nat) :=
     `localCtx m = (hourLocal, dayOfWeek)` and
     `proximityAt ts = some (roadDistM?, railDistM?, roadMaxKmh?)` (`none` for a
     minute not asked) are caller-resolved (tz / OSM);
-    everything else is computed here. -/
+    everything else is computed here. `raw` is `reported` as points (`asPoints`),
+    cleaned like `points`. -/
 def buildObservationTensor
     (startUtc : Int) (minutes : Nat)
     (points : List GpsPoint) (hr : List HrPoint) (steps : List StepPoint)
     (sleep : List SleepRec)
     (localCtx : Nat → Nat × Nat)
     (proximityAt : Int → Option (Option Float × Option Float × Option Float))
-    (reported : List ReportedFix := []) : Array ObsRow :=
-  let gpsB := bucketize startUtc minutes GpsPoint.ts points
+    (reported : List ReportedFix := []) (raw : List GpsPoint := []) : Array ObsRow :=
   let reportedB := bucketize startUtc minutes ReportedFix.ts reported
+  let rawB := bucketize startUtc minutes GpsPoint.ts raw
+  -- The smoother drops a fix it cannot follow, and those are the first out of a
+  -- tunnel: a minute it leaves without a point is read as reported.
+  let smoothB := bucketize startUtc minutes GpsPoint.ts points
+  let gpsB := smoothB.mapIdx fun m rows => if rows.isEmpty then rawB[m]?.getD #[] else rows
+  let ends := gpsB.mapIdx fun m rows => match rawB[m]? with
+    | some raw => if raw.isEmpty then rows else raw
+    | none => rows
   let hrB := bucketize startUtc minutes HrPoint.ts hr
   let stepB := bucketize startUtc minutes StepPoint.ts steps
   let inBed := markInBed startUtc minutes sleep
@@ -204,12 +235,13 @@ def buildObservationTensor
       hourLocal := hour, dayOfWeekLocal := dow, inBed := inBed[m]?.getD false,
       roadDistM := road, railDistM := rail, proxKnown := prox.isSome, roadMaxKmh := roadMax,
       prevGpsFix := prevArr[m]?.getD none, nextGpsFix := nextArr[m]?.getD none,
-      reported := (reportedB[m]?.getD #[]).toList,
-      firstFix := (gpsB[m]?.getD #[]).foldl (fun (acc : Option Fix) p =>
+      reported := (reportedB[m]?.getD #[]).toList
+      restored := (smoothB[m]?.getD #[]).isEmpty && (gpsArr[m]?.getD none).isSome,
+      firstFix := (ends[m]?.getD #[]).foldl (fun (acc : Option Fix) p =>
         match acc with
         | some f => if p.ts < f.ts then some ⟨p.ts, p.lat, p.lon⟩ else acc
         | none => some ⟨p.ts, p.lat, p.lon⟩) none,
-      lastFix := (gpsB[m]?.getD #[]).foldl (fun (acc : Option Fix) p =>
+      lastFix := (ends[m]?.getD #[]).foldl (fun (acc : Option Fix) p =>
         match acc with
         | some f => if p.ts > f.ts then some ⟨p.ts, p.lat, p.lon⟩ else acc
         | none => some ⟨p.ts, p.lat, p.lon⟩) none }) #[]
@@ -281,6 +313,21 @@ private def proj (o : ObsRow) :
   (some (51.61, -0.21, 2), none, some 30, some (480, 51.61, -0.21), some (480, 51.61, -0.21))
 #guard proj tensor[9]! ==
   (none, none, none, some (480, 51.61, -0.21), none)
+
+-- The smoother kept nothing of minutes 2 and 3: they are read as reported, each
+-- fix with its speed on to the next; minute 7 keeps its point, and its last fix
+-- is the reported one.
+private def said : List ReportedFix :=
+  [⟨1784156400 + 130, 51.5, -0.1, some 20⟩, ⟨1784156400 + 160, 51.501, -0.1, some 30⟩,
+   ⟨1784156400 + 190, 51.501, -0.1, none⟩, ⟨1784156400 + 430, 51.7, -0.3, none⟩]
+private def tensorRaw : Array ObsRow :=
+  buildObservationTensor 1784156400 1440 pts hrs stps [] (fun _ => (0, 0)) (fun _ => none) said (asPoints said)
+#guard (asPoints said).map (fun p => (p.speedKmh * 10).round / 10) == [13.3, 0, 391.5, 0]
+#guard tensorRaw[2]!.gps.map (fun g => (g.lat, g.accuracyM)) == some (51.5005, some 25)
+#guard tensorRaw[3]!.gps.map (·.accuracyM) == some none
+#guard tensorRaw[3]!.restored && !tensorRaw[7]!.restored && !tensorRaw[4]!.restored
+#guard tensorRaw[7]!.gps == tensor[7]!.gps && tensorRaw[7]!.lastFix.map (·.lat) == some 51.7
+#guard tensorRaw[4]!.prevGpsFix.map (·.ts) == some (1784156400 + 180)
 
 -- The same day before its last two fixes arrived: the fix at minute 7 reaches
 -- back over the dark minutes 2–6 (`nextGpsFix`), so they are the first to move.

@@ -236,7 +236,7 @@ fn a_null_continuity_is_a_chain_start() {
 #[test]
 fn the_wire_graph_is_accepted_in_the_encoding_it_is_produced_in() {
     setup();
-    let (edges, nodes) = lean::build_wire_graph(
+    let graph = lean::build_wire_graph(
         &[serde_json::json!({
             "id": "w1",
             // `[latBits, lonBits]` pairs in (`parse_linestring_wkt`), `{lat, lon}`
@@ -252,15 +252,16 @@ fn the_wire_graph_is_accepted_in_the_encoding_it_is_produced_in() {
         &[],
     )
     .expect("buildWireGraph");
+    let graph = serde_json::to_value(graph).expect("the graph is JSON");
     // Asserted, not assumed: the whole point is that this side is strings.
     assert!(
-        edges[0]["geometry"][0]["lat"].is_string(),
+        graph["edges"][0]["geometry"][0]["lat"].is_string(),
         "the producer emits bit patterns, and that is what makes this a test"
     );
 
     let mut r = request(serde_json::json!([]), serde_json::json!([]));
-    r["edges"] = edges;
-    r["nodes"] = nodes;
+    r["edges"] = graph["edges"].clone();
+    r["nodes"] = graph["nodes"].clone();
     lean::assemble_segments(&r)
         .expect("the decoder must accept the graph the graph builder produces");
 }

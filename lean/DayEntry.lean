@@ -791,10 +791,17 @@ private def isVehicle (mode : String) : Bool :=
   mode == "train" || mode == "driving" || mode == "bus" || mode == "cycling"
 private def isAfoot (mode : String) : Bool := mode == "walking" || mode == "stationary"
 
+/-- The fastest anyone walks, km/h: the worldline's hard bound on a walk's true
+speed (`docs/design/probabilistic-principles.md`, C2). -/
+def WALK_MAX_KMH : Float := 12
+
 /-- A vehicle/walk or vehicle/stay boundary at fix resolution inside the
 decoder's minute grid: among the fix-pair speeds within `DECODER_BOUNDARY_SLACK_S`,
 the split with the least squared deviation either side, kept when the vehicle's
-side is faster; else the minute stands. -/
+side is faster; else the minute stands. A ride ends at the fix that shows it
+over. It begins inside its first pair, which can span minutes: he left after the
+one fix and in time to reach the other, and the decoder's minute stands between
+those. -/
 def refineBoundary (pts : Array Verified.SpeedFix) (b : Int) (vehicleFirst : Bool) : Int := Id.run do
   -- The fixes within the slack, and the one either side of it: the pair across
   -- the slack's edge can be where the speeds part.
@@ -815,14 +822,25 @@ def refineBoundary (pts : Array Verified.SpeedFix) (b : Int) (vehicleFirst : Boo
     let n := Verified.FloatConst.natToFloat xs.size
     let m := xs.foldl (· + ·) ZERO_F / n
     (m, xs.foldl (fun a x => a + (x - m) * (x - m)) ZERO_F)
-  let mut best : Option (Float × Int) := none
+  let mut best : Option (Float × Nat) := none
   for k in [1:v.size] do
     let (ml, sl) := stats (v.extract 0 k)
     let (mr, sr) := stats (v.extract k v.size)
     let faster := if vehicleFirst then ml > mr else mr > ml
     if faster && (best.all fun (s, _) => sl + sr < s) then
-      best := some (sl + sr, (w[k]?).map (·.ts) |>.getD b)
-  return (best.map (·.2)).getD b
+      best := some (sl + sr, k)
+  let some (_, split) := best | return b
+  -- A pair past the split at more than a walk's pace is the ride's as well.
+  let mut k := split
+  if vehicleFirst then
+    while k < v.size && v[k]! > WALK_MAX_KMH do k := k + 1
+    return (w[k]?.map (·.ts)).getD b
+  while k > 0 && v[k - 1]! > WALK_MAX_KMH do k := k - 1
+  let some a := w[k]? | return b
+  let some c := w[k + 1]? | return b
+  let way := (Verified.Hsmm.JourneyBuild.leastSeconds
+    (Verified.Hsmm.FloatScore.haversineMeters a.lat a.lon c.lat c.lon)).ceil.toInt64.toInt
+  return min (max a.ts (c.ts - way)) (max a.ts b)
 
 -- A train pulling in at 48 km/h, then a walk at 5: the boundary moves to the
 -- fix where the speeds part (the decoder's minute put it 30 s early).
@@ -833,10 +851,17 @@ private def rbPts : Array Verified.SpeedFix :=
 #guard refineBoundary rbPts 970 true == 1000
 #guard refineBoundary rbPts 970 false == 970
 #guard refineBoundary #[] 970 true == 970
+-- A train braking: its last 170 m in 15 s are no walk's, though nearer to one's pace
+-- than to the train's before.
+private def rbBraking : Array Verified.SpeedFix :=
+  #[rbFix 940 51.5, rbFix 970 51.5075, rbFix 985 51.509, rbFix 1000 51.5091, rbFix 1015 51.5092, rbFix 1030 51.5093]
+#guard refineBoundary rbBraking 1000 true == 985
+-- At rest till 930, the next fix a kilometre on at 1060: he left between then and
+-- 1008, in the decoder's minute if it lies there.
+private def rbLeft : Array Verified.SpeedFix :=
+  #[rbFix 870 51.5, rbFix 900 51.5, rbFix 930 51.5, rbFix 1060 51.509, rbFix 1075 51.512]
+#guard [900, 960, 1020].map (refineBoundary rbLeft · false) == [930, 960, 1008]
 
-/-- The fastest anyone walks, km/h: the worldline's hard bound on a walk's true
-speed (`docs/design/probabilistic-principles.md`, C2). -/
-def WALK_MAX_KMH : Float := 12
 /-- The fewest pairs of fixes a walk's speed is read from. -/
 private def WALK_SPEED_MIN_PAIRS : Nat := 3
 

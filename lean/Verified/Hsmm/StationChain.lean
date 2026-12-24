@@ -455,7 +455,7 @@ private def dwellZ (excessMin : Float) : Float :=
     smoothed point goes back to a station in the dark after it. A minute without a
     smoothed point has only fixes too coarse to show him at a station. -/
 def stoodAt (o : ObsRow) : Option InLegFix :=
-  if o.gps.isNone || o.reported.isEmpty then none
+  if o.gps.isNone || o.restored || o.reported.isEmpty then none
   else some ⟨o.ts, Verified.FloatConst.median (o.reported.map (·.lat)),
     Verified.FloatConst.median (o.reported.map (·.lon))⟩
 

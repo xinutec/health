@@ -1,6 +1,6 @@
 ---
 created: 2026-10-10
-status: SHIPPED at the flip (2026-10-22) — the decoder heads the served fold on every decoded day, with the journey state on the shipped record (`CLASSIFIER_VERSION` 11)
+status: SHIPPED at the flip (2026-10-22) — the decoder heads the served fold on every decoded day, with the journey state on the shipped record; on every station of the map since `CLASSIFIER_VERSION` 21
 references:
   - decoder-roadmap.md
   - 2026-10-shared-levels.md
@@ -27,35 +27,78 @@ Inside a journey (an outer `.unknown` state whose cell is an inner sweep over
 legs sharing the base states' emissions, `Verified/Hsmm/Journey.lean`):
 
 - **S2, a ride that knows where it boarded.** A `train L@σ` leg per named line
-  L and station σ within reach of the day's fixes (400 m, a fix no staler than
-  six minutes). It begins only at a minute σ is within reach; its duration is
-  priced against the pair's ride time instead of the train's duration prior —
-  the along-line path from σ's footprint to the alight's, the served calls
-  between, the chain's ride-time form. The alight is another station by name
-  on the line, the one nearest the first fix that lies beyond σ's reach within
-  the stale window (a track that sits where he boarded is the phone repeating
-  itself underground). A station is on a line when the line's track reaches
-  its 200 m footprint (`stationOnLine`): King's Cross's six nodes carry
-  Victoria, Piccadilly and untagged edges, and the Met's track runs through
-  its footprint.
-- **S1, the platform wait.** A wait leg per station within reach, on a
-  stationary base (`WAIT_MARK`), its duration `durationFits.wait`: fitted by
-  `fit_emissions` on the narrated waits before a ride (a stationary row with no
-  place after a walk and before a train or bus — three, of 4, 5 and 14 minutes)
-  with the shortest as its floor, the fit's third number. The pair rule: a wait
-  at σ is followed by a ride boarding at σ and by nothing else, and never ends
-  a journey. A decoded wait leaves the assembler with its station
-  (`boardStation`) and the fold serves it as a stay at that station.
+  L and station σ he came near (`JourneyStations`), on the graph with every
+  station of the map. A station is a place, every node that bears its name
+  there; a line has its own node on its own track, and of two names for one stop
+  of it (Liverpool Street, London Liverpool Street) its own. Its duration is the
+  pair's ride time instead of the train's prior: the along-line path, the served
+  calls between, the chain's ride-time form. A named ride that begins or ends at
+  no station pays 6 nats: with every station on the map, a ride from nowhere is
+  a wrong reading more often than a lost fix.
+- **Near** is 400 m of a fix, and in the dark as much further as the steps since
+  the last fix, or to the next, carry him: 0.60 ± 0.13 m a step as the crow
+  flies, 0.82 m at most in 95 of 100 (over 5,000 stretches of 3 to 15 minutes on
+  foot). Of several stations the one that suits the steps best is preferred
+  (`misfit`), for the board and for the alight.
+- **A ride must make its way** (`rideWay`): from the board station to its first
+  fix, and from its last fix to the alight, in no less than the lines' trains
+  need (90 km/h, 1.1 m/s²). It costs nothing until a train would have to beat
+  itself: of 246 such ways 95 in 100 are under 80 km/h. A fix held underground
+  counts from when it was new; one still at the board station says nothing.
+- **S1, the platform wait.** A leg per station and line: a wait at σ for L is
+  followed by L boarding at σ and by nothing else, and never ends a journey; a
+  train of no known line is waited for where no known one calls. It may begin in
+  the dark before the fix that shows him there. Its duration is
+  `durationFits.wait`, by `fit_emissions` on the narrated waits before a ride on a
+  named line (28, mean 4.3 minutes), the shortest as its floor; its minutes are its
+  own too ("A platform wait's own minutes" below). A decoded wait leaves the
+  assembler with its station (`boardStation`) and the fold serves it as a stay there.
+- **A change of trains** (`Tables.opens`). Straight after a ride the next ride or
+  wait begins where it ended, and not on a line whose track the first train may
+  itself have run on: without a step between them, a second train on the first
+  one's track is the first one, standing. Lines on one track read alike to the
+  last nat, and the first known one is taken.
+- **A walk is a leg for each thing its ends say** (`Walk`). A dark minute pays its
+  share of the way between the fixes either side of its gap; across a gap that
+  holds a ride that way is the train's, and a walk beside it was charged a
+  train's distance. So a walk with a fix pays, in its dark ends, the way on foot
+  from the station the ride before ended at and to the one it leads to; one
+  without a fix is at the station a ride ended at until the next leaves, and has
+  no way to pay; or leads from where he was last seen to a station; or, between
+  neither, pays its share. After a ride whose end is known no other train leaves
+  from elsewhere.
+- **Steps aboard** (`trainSteps`). A train's step prior was a walk's reverse: a
+  hundred steps in one minute cost 46 nats, and cut rides in two. Carried through
+  a minute, by the speed into it and out of it, his steps are a passenger's (none
+  in 74 of 100 minutes, else exponential, mean 14). In the dark that holds as far
+  as a train at its mean speed leaves no minute of the gap to spare: steps in the
+  dark are a change of trains wherever there was time for one.
+- **How a ride begins and ends** ("A ride's edges" below): the one-minute step
+  across its edges as a train makes it (`ridePair`), the steps of the minute he
+  boards in (`aboard.boarding`), and the station he must be at (`edgeTable`).
+- **A train sets out from a station** (`besideStay`). A ride straight after a stay,
+  or straight into one, pays for the way between the stay's fix and its station,
+  since nobody walked it; one of no known line, to the nearest. The steps inside the
+  stay had counted as that way, so a stay at home could hold the walk to the station,
+  and two minutes of a nameless train could part a stay far from any.
+- **A change of trains has its own length** (`journey.change`, a gamma on 17 narrated
+  walks from one line to another, mean 3.6 minutes), lit or dark; a walk's went from
+  a minute to an hour.
+- **What follows what** (`journey.next`): the narrated counts, a ride or a wait
+  after a walk, a walk, a wait or the next train after a ride.
+- **A minute the smoother left empty is read as reported.** The Kalman filter
+  drops a fix it cannot follow, up to three in a row, and those are the first out
+  of a tunnel, the ones that say where the train surfaced: twelve minutes on a
+  day of rides. They have passed the quality filter and the outlier filter.
 - **Under the decoder head the tail names and does not re-draw.** The head's
   tail (`DECODER_TAIL`) has no `finalMerge`, and `boardingStayLabels` names the
   waits after their station without folding the walk between two of them.
 - **The record.** The journey state's additions beside a fitter record are in
   golden `fits/journey-record-2026-10-19.json` (the `unknown` level, the journey
-  params, `durationFits.unknown`); the wait's duration is the fitter's own
-  (nine narrated platform waits on the 2026-10-20 narratives, floor two
-  minutes). The shipped record is golden `fits/decoder-params.json`: the
-  in-sample fit with those additions laid over it, the Secret's one line.
-  Decode time +50% a day.
+  params, `durationFits.unknown`). The shipped record is golden
+  `fits/decoder-params.json`: the in-sample fit with those additions laid over
+  it, the Secret's one line; the wait's duration, the steps aboard
+  (`segEmission.aboard`) and `journey.next` are the fitter's own.
 - **The gate folds what production folds.** A day fixture's own `hsmmDecode`
   is a replaced decoder's row; the corpus gate folds each day on its frozen
   decode twin's blessed rows (`decode_fixture::stored_decode`, the row
@@ -371,12 +414,6 @@ both went from Jubilee to Metropolitan.
 
 Refuted on the way:
 
-- **The decoder's legs on the full graph**: six narrated rows lost, none gained.
-  A train standing at a station decodes as a change onto its own line, an
-  18-minute stay as a wait for a train no service runs. Its ride times and waits
-  are fitted on the graph without those stations; it needs them refitted, a prior
-  against changing onto the line just left, and the service rule. Worth having:
-  it finds short rides the decoder now misses.
 - **The track term in the decoder's minutes**: level on the narrated days, and
   on the smoothed points worse (lines 67 → 66, stations 75 → 73).
 - **The fixes against the stretch between the pair**, not the line: at the
@@ -387,6 +424,110 @@ Refuted on the way:
   only at the far entrance of a long station).
 - **Every reported fix for the wait at a station**: a train pulling out leaves two
   within its 300 m, and a hundred departures moved by seconds.
+
+## The decoder on every station
+
+`CLASSIFIER_VERSION` 21. The legs had stations only where a way ends beside one, so
+a change at Bond Street or Finchley Road was two rides without a station, or one.
+Against version 20, on the 74 frozen days: stations 75 → 78 of 97, missing 18 → 13,
+journeys, leg modes, lines and phantoms equal; confirmed rows 636 → 639 (a
+two-minute wait lost; a Jubilee ride, a change at Finchley Road and both hops of
+11-08 gained). Of 209 further days 97 move, 64 of them by more than a minute or in a
+name. Every ride that appears, vanishes or changes its name since June was read
+against the raw minutes: twelve one-stop hops found, five rides no longer cut in two
+by steps aboard, the waits before five rides seen, two invented rides gone; worse
+are an arrival two minutes late (08-10) and a ride ten minutes late (07-22). Before
+June, on a fix a quarter hour, it is better more often than not. A decode costs a
+fifth more.
+
+Refuted on the way:
+
+- **The wait's own steps** (none in 62 of 100 minutes, against a stay's 99): waits
+  took over every stay with some moving about in it, each followed by a minute's
+  train, phantoms 2 → 47. It needs the stay's steps refitted with it.
+- **Two widths for the ride time**, late against early: 31 nats better over 630
+  decoded rides, from the shift of the mode alone, which is not the short rides':
+  two one-stop hops went to the longer line.
+- **The train's gap likelihood for a ride's ways**: it charges a typical way 0.7
+  nats, and real hops hang on less.
+- **The walked reach with walks that know no station**: after a ride a second one
+  began kilometres from where the first had ended.
+
+### A ride's edges
+
+A walk and a stay meet at rest; a train does not. Three observations the narrated
+rides give, each in place of a term made for something else:
+
+- **The step across an edge** (`SegmentEmission.RidePair`). The pair of minutes
+  either side of a boundary had one law, 2 km/h and an outlier share, so an
+  arrival by train paid 7.7 nats as an outlier. Out of a ride the step is 29 km/h
+  on average (61 narrated); from a walk into one the train mostly stands a while,
+  and in 38 of 100 leaves at once (49).
+- **The minute he boards in** (`Aboard.boarding`): when the train carried him into
+  a ride's first minute, its steps are those before the doors closed (none in 84
+  of 100, else 12 on average, 32 minutes), not a passenger's impossible ones.
+- **He is at the station** (`JourneyStations.edgeTable`). Reach alone, 400 m, let a
+  ride end where two sharp fixes lay 290 m from its station. Of the new fixes in
+  the minutes either side of an edge one is there, within 15 m and its own
+  accuracy; the ride pays by how much less likely that makes them than a train
+  anywhere within reach. Of 674 such edges of decoded rides 98 in 100 have a fix
+  within 48 m, and the four beyond 100 m were all wrong readings.
+
+Against the same version without them, on the 74 frozen days: stations 80 → 83 of
+98, lines 69 → 70 of 73, journeys, leg modes and phantoms equal; three confirmed
+rows gained, none lost, one kinematic violation fewer. Of 209 further days 42 move,
+34 of them by a minute at one edge.
+
+Refuted on the way: **a match as evidence for the ride** (a train that runs
+through is at the station too, so through rides changed trains on the way); **an
+arriving minute's steps by their own law** (every ride a minute longer, a real
+change gone).
+
+### A platform wait's own minutes
+
+A wait was scored as a stay, whose numbers are a home's. What sets it apart
+(`SegmentEmission.Platform`, `journey.platform`, on the 28 narrated waits):
+
+- **Its first minute** (`arrival`) holds the last steps of the walk there: none in 46
+  of 100, else 23 on average, where a stay's are none in 99. The minutes after keep
+  the stay's law (see the refuted "wait's own steps" above).
+- **Its fixes** (`chain`): a stay loses its fix in one lit minute of a hundred and has
+  hardly one beside a railway; a wait loses it in eight. Four narrated minutes follow
+  a dark one, so the prior is the modes' own chains, as wide as they differ: without
+  it a wait in the dark was over in two minutes.
+- **Its end** (`leaving`): the step across it is the train's leaving in 80 of 100
+  (20), by the two laws of a step into a ride. As an outlier of a stay's it cost 7.7
+  nats.
+- **It lies at its station** (`Journey.Standing`). A stay's centre is held to the
+  fixes either side of it, which for a wait are the walk's last and the ride's first.
+  Its own fixes centre within 23 m of the station's point, or, one wait in 28,
+  anywhere within reach: the platforms of a large station can be 200 m from it. It
+  pays for being less likely there than anywhere within reach, and for the way across
+  a gap inside it, or a wait ran on past the fix that shows the next station.
+
+The served start of a ride (`refineBoundary`) lay at the last fix on the platform,
+which the next can follow by minutes. He left after that fix and in time for a train
+to reach the next; between those the decoder's minute stands.
+
+The fixes themselves judge the start: where he is at rest for 45 s and more than
+60 m on within the next 75 s, the train has left in between. Of 69 such departures
+the decoded start is within 30 s of 26, where it had been of 6, and within a minute
+of 51 (39). On the 74 frozen days the scoreboard is level (131/331/70/83/2) and the
+confirmed rows go from 642 to 650. Without the station's part three invented rides
+come back, without the first minute's sixteen waits go, without the end's 5 of 12
+departures; without a wait's own fixes four waits lie worse and two better.
+
+Refuted on the way: **the walk's, the stay's and the train's steps by their own
+measured laws**, together or alone (walks stretch over stays, changes merge into
+rides); **steps in runs**, a chain over none, some and a walk's (the same, and one
+change in three swallowed); **the way a walk's steps carry him** (level); **the
+minutes of a wait by their own steps** again, with all the rest in place (phantoms 2
+→ 17: it is the stay's law that is too strict).
+
+Open: a change at a station no fix saw reads as one ride; a stay's dark minutes
+after a ride still pay the train's distance; both only where fixes are rare. Speeds
+above 250 km/h are dropped as outliers and the train's prior has never seen one, so
+a TGV is dark.
 
 ### A change of trains is at its station
 

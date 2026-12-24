@@ -77,7 +77,9 @@ geo = { version = "0.34", default-features = false }
 # JavaScript iterates in INSERTION order where serde_json's default Map is sorted.
 # Lean builds a HashMap and does not care; the comparison against the TypeScript
 # does, and a diff that is really a sort hides a diff that is not.
-serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+#
+# raw_value: a day's rail map goes from Lean to Lean as text (`lean::Texts`).
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

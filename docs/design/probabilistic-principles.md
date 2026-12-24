@@ -567,6 +567,10 @@ If you find yourself:
   behave → it names a missing model (Rule 8); and if the term
   misbehaves with a segment's length, the missing model is the
   correlation (Rule 7).
+- Crediting a hypothesis for something its rival predicts as well
+  (a fix at a station, for a ride that ends there: a train that
+  runs through is there too) → credit nothing. A term's zero is
+  what the rival would show; charge only what falls short of it.
 - Refitting one per-minute constant because its value is
   measurably wrong → the fit is right and will still lose; the
   form is wrong (Rule 7).

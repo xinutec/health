@@ -59,13 +59,14 @@ theorem firstBest_mem {α : Type} {xs : List α} {cand : α → Float} {a : α}
   · exact absurd h' (by simp)
   · exact h'
 
-/-- Whether leg `l` may come straight after leg `a`: the pair rule between the
-    legs (`pairOk`: a wait continues only into a ride from its station) and the
-    rule between their bases (`baseOk`: no ride straight into a ride in another
-    kind of vehicle). -/
-def mayFollow (tb : Tables) (a l : Nat) : Bool :=
+/-- Whether leg `l` may come straight after leg `a` ending at minute `e`: the
+    pair rule between the legs (`pairOk`: a wait continues only into a ride from
+    its station), the rule between their bases (`baseOk`: no ride straight into
+    a ride in another kind of vehicle), and the train (`meets`: straight after a
+    ride, a ride or a wait begins where it ended and on another train). -/
+def mayFollow (tb : Tables) (a l e : Nat) : Bool :=
   tb.pairOk[a * tb.legs.size + l]! &&
-    tb.baseOk.getD (tb.baseOf[a]! * tb.nBase + tb.baseOf[l]!) true
+    tb.baseOk.getD (tb.baseOf[a]! * tb.nBase + tb.baseOf[l]!) true && tb.meets a l e
 
 /-- Whether a leg `l` of `d` minutes ending at offset `i` of the window from
     `s0` is one the tables admit: at least a minute, no longer than `maxJ`,
@@ -138,10 +139,15 @@ def cellOf (rows : Array Row) (i l : Nat) : Option Cell :=
 def intoOf (rows : Array Row) (k l : Nat) : Option (Nat × Float) :=
   ((rows[k]?).bind (·.into[l]?)).join
 
+/-- What it costs to go on from leg `a`, ending at offset `k` of the window
+    from `s0`, into leg `l`: the transition, and what a walk is given back. -/
+def stepTo (tb : Tables) (s0 k l a : Nat) (v : Float) : Float :=
+  v + tb.trans.get! (((s0 + k + 1) * tb.nBase + tb.baseOf[a]!) * tb.nBase + tb.baseOf[l]!)
+    + gapBack tb a l (s0 + k)
+
 /-- The score of the path ending in leg `a` at offset `k` (`c`, its cell)
     continued into leg `l` at the next minute. -/
-def stepScore (tb : Tables) (s0 k l a : Nat) (c : Cell) : Float :=
-  c.val + tb.trans.get! (((s0 + k + 1) * tb.nBase + tb.baseOf[a]!) * tb.nBase + tb.baseOf[l]!)
+def stepScore (tb : Tables) (s0 k l a : Nat) (c : Cell) : Float := stepTo tb s0 k l a c.val
 
 /-- A row's legs that a path ends in, with their cells, ascending. -/
 def alive (cells : Array (Option Cell)) : List (Nat × Cell) :=
@@ -150,7 +156,7 @@ def alive (cells : Array (Option Cell)) : List (Nat × Cell) :=
 /-- The best leg to come before `l`, among the other legs a path ends in at
     offset `k` (`live`) that `l` may follow. -/
 def intoAt (tb : Tables) (live : List (Nat × Cell)) (s0 k l : Nat) : Option (Nat × Float) :=
-  (firstBest (live.filter fun p => p.1 != l && mayFollow tb p.1 l)
+  (firstBest (live.filter fun p => p.1 != l && mayFollow tb p.1 l (s0 + k))
     fun p => stepScore tb s0 k l p.1 p.2).map fun p => (p.1, stepScore tb s0 k l p.1 p.2)
 
 /-- The score of a journey from `s0` whose first leg is `l` over `d` minutes. -/
@@ -227,11 +233,12 @@ def walk (rows : Array Row) : Nat → Nat → Nat → List (Nat × Nat)
       | none => [(l, c.d)]
       | some a => (l, c.d) :: walk rows fuel (i - c.d) a
 
-/-- A path, last leg first, in which every leg is another than the one before
-    it in time and may follow it. -/
-def pairsOk (tb : Tables) : List (Nat × Nat) → Bool
-  | (l, _) :: (a, d) :: rest => a != l && mayFollow tb a l && pairsOk tb ((a, d) :: rest)
-  | _ => true
+/-- A path, last leg first and ending at offset `i`, in which every leg is
+    another than the one before it in time and may follow it. -/
+def pairsOk (tb : Tables) (s0 : Nat) : Nat → List (Nat × Nat) → Bool
+  | i, (l, dl) :: (a, d) :: rest =>
+    a != l && mayFollow tb a l (s0 + (i - dl)) && pairsOk tb s0 (i - dl) ((a, d) :: rest)
+  | _, _ => true
 
 /-- A path, last leg first and ending at offset `i`, whose every leg is
     `legOk` where it lies. -/
@@ -246,9 +253,7 @@ def scoreRev (tb : Tables) (s0 : Nat) : Nat → List (Nat × Nat) → Float
   | _, [] => negInf
   | _, [(l, d)] => firstScore tb s0 l d
   | i, (l, d) :: (a, d') :: rest =>
-    scoreRev tb s0 (i - d) ((a, d') :: rest)
-      + tb.trans.get! (((s0 + (i - d) + 1) * tb.nBase + tb.baseOf[a]!) * tb.nBase + tb.baseOf[l]!)
-      + ownScore tb l d (s0 + i)
+    stepTo tb s0 (i - d) l a (scoreRev tb s0 (i - d) ((a, d') :: rest)) + ownScore tb l d (s0 + i)
 
 /-- What the pass's rows state about themselves: every cell is a leg the
     tables admit; a first leg spans the window so far; any other follows a leg
@@ -261,7 +266,7 @@ structure Sound (tb : Tables) (s0 : Nat) (rows : Array Row) : Prop where
   later : ∀ i l c a, cellOf rows i l = some c → c.prev = some a →
     c.d ≤ i ∧ ∃ x, intoOf rows (i - c.d) l = some (a, x) ∧ c.val = x + ownScore tb l c.d (s0 + i)
   into : ∀ k l a x, intoOf rows k l = some (a, x) →
-    a ≠ l ∧ mayFollow tb a l = true ∧ ∃ c, cellOf rows k a = some c ∧ x = stepScore tb s0 k l a c
+    a ≠ l ∧ mayFollow tb a l (s0 + k) = true ∧ ∃ c, cellOf rows k a = some c ∧ x = stepScore tb s0 k l a c
 
 theorem rowsUpTo_size (tb : Tables) (s0 : Nat) : ∀ n, (rowsUpTo tb s0 n).size = n
   | 0 => rfl
@@ -310,7 +315,7 @@ theorem rowAt_cell {tb : Tables} {rows : Array Row} {s0 i l : Nat} {c : Cell}
     cell in that row, and the score that cell continues at. -/
 theorem rowAt_into {tb : Tables} {rows : Array Row} {s0 i l a : Nat} {x : Float}
     (h : ((rowAt tb rows s0 i).into[l]?).join = some (a, x)) :
-    a ≠ l ∧ mayFollow tb a l = true ∧
+    a ≠ l ∧ mayFollow tb a l (s0 + i) = true ∧
     ∃ c, ((rowAt tb rows s0 i).cells[a]?).join = some c ∧ x = stepScore tb s0 i l a c := by
   simp only [rowAt, Array.getElem?_map] at h
   by_cases hl : l < tb.legs.size
@@ -425,7 +430,7 @@ theorem walk_sound {tb : Tables} {s0 : Nat} {rows : Array Row} (h : Sound tb s0 
       (∃ rest, walk rows fuel i l = (l, c.d) :: rest) ∧
       ((walk rows fuel i l).map (·.2)).sum = i + 1 ∧
       legsOk tb s0 i (walk rows fuel i l) = true ∧
-      pairsOk tb (walk rows fuel i l) = true ∧
+      pairsOk tb s0 i (walk rows fuel i l) = true ∧
       scoreRev tb s0 i (walk rows fuel i l) = c.val := by
   intro fuel
   induction fuel with
@@ -462,10 +467,10 @@ theorem walk_sound {tb : Tables} {s0 : Nat} {rows : Array Row} (h : Sound tb s0 
 
 /-- The leg a journey ending at offset `i` ends in, with its cell: the best,
     with the last-leg prior, among the legs a journey may end in (`mayEnd`). -/
-def lastAt (tb : Tables) (rows : Array Row) (i : Nat) : Option (Nat × Cell) :=
+def lastLeg (tb : Tables) (rows : Array Row) (s0 i : Nat) : Option (Nat × Cell) :=
   firstBest ((List.range tb.legs.size).filterMap fun l =>
       if tb.mayEnd.getD l true then (cellOf rows i l).map fun c => (l, c) else none)
-    fun p => p.2.val + tb.last[p.1]!
+    fun p => p.2.val + tb.lastAt p.1 (s0 + i)
 
 /-- The decoded journey over `[s0, e]`: its legs, last first, as `(leg,
     length)`, and its score with the last-leg prior. The last leg is the best
@@ -474,7 +479,7 @@ def lastAt (tb : Tables) (rows : Array Row) (i : Nat) : Option (Nat × Cell) :=
 def decodeRev (tb : Tables) (s0 e : Nat) : Option (List (Nat × Nat) × Float) :=
   let i := e - s0
   let rows := rowsUpTo tb s0 (i + 1)
-  (lastAt tb rows i).map fun p => (walk rows (i + 1) i p.1, p.2.val + tb.last[p.1]!)
+  (lastLeg tb rows s0 i).map fun p => (walk rows (i + 1) i p.1, p.2.val + tb.lastAt p.1 (s0 + i))
 
 /-- **Every decoded journey is a legal leg path, and its score is that path's
     own.** Whatever the scores compared as:
@@ -490,11 +495,11 @@ def decodeRev (tb : Tables) (s0 e : Nat) : Option (List (Nat × Nat) × Float) :
 theorem decodeRev_sound {tb : Tables} {s0 e : Nat} {path : List (Nat × Nat)} {score : Float}
     (h : decodeRev tb s0 e = some (path, score)) :
     (path.map (·.2)).sum = e - s0 + 1 ∧
-    pairsOk tb path = true ∧
+    pairsOk tb s0 (e - s0) path = true ∧
     legsOk tb s0 (e - s0) path = true ∧
     ∃ l d rest, path = (l, d) :: rest ∧ tb.mayEnd.getD l true = true ∧
-      score = scoreRev tb s0 (e - s0) path + tb.last[l]! := by
-  simp only [decodeRev, lastAt, Option.map_eq_some_iff, Prod.mk.injEq] at h
+      score = scoreRev tb s0 (e - s0) path + tb.lastAt l (s0 + (e - s0)) := by
+  simp only [decodeRev, lastLeg, Option.map_eq_some_iff, Prod.mk.injEq] at h
   obtain ⟨p, hp, rfl, rfl⟩ := h
   have hm := firstBest_mem hp
   simp only [List.mem_filterMap, List.mem_range] at hm
@@ -523,7 +528,7 @@ structure LegScore where
   prev : Float
   emit : Float
   entry : Float
-  /-- The board station against the fix before the leg (`Tables.boardAt`). -/
+  /-- Its two ends (`endsTerm`). -/
   board : Float
   cell : Float
   expectedMin : Float
@@ -561,20 +566,20 @@ def scoreLegs (tb : Tables) (s0 : Nat) (legs : Array (Nat × Nat)) : Array LegSc
     let e := start + d - 1
     let prev := match prevLeg with
       | none => tb.first[l]! + tb.firstCtx.get! (l * T + s0)
-      | some a => if a == l then negInf else tb.trans.get! ((start * B + tb.baseOf[a]!) * B + tb.baseOf[l]!)
-    let b := tb.baseOf[l]!
-    let emit := tb.emitPre.get! (b * (T + 1) + e + 1) - tb.emitPre.get! (b * (T + 1) + start)
-    let entry := tb.entry.get! (b * T + start)
+      | some a => if a == l then negInf else
+          tb.trans.get! ((start * B + tb.baseOf[a]!) * B + tb.baseOf[l]!) + gapBack tb a l (start - 1)
+    let emit := emitOver tb l start e
+    let entry := tb.entry.get! (tb.baseOf[l]! * T + start)
     let cell := legCell tb l d e
     let (cellDur, cellSeg, cellStop, cellOpen) := legCellParts tb l d e
-    let board := if tb.boardAt.size == 0 then HALF - HALF else tb.boardAt.get! (l * T + start)
+    let board := endsTerm tb l d e
     out := out.push { leg := l, start, d, prev, emit, entry, board, cell, expectedMin := tb.expectedMin.get! (l * T + e),
                       cellDur, cellSeg, cellStop, cellOpen }
     total := total + prev + emit + entry + board + cell
     start := e + 1
     prevLeg := some l
   match prevLeg with
-  | some l => total := total + tb.last[l]!
+  | some l => total := total + tb.lastAt l (start - 1)
   | none => pure ()
   return (out, total)
 
@@ -633,7 +638,7 @@ def tableFaults (tb : Tables) : Array (Nat × Nat × Float × Float) := Id.run d
     let w := min tb.maxJ (tb.T - s0)
     let rows := rowsUpTo tb s0 w
     for i in [0:w] do
-      let legs := ((lastAt tb rows i).map fun p => p.2.val + tb.last[p.1]!).getD negInf
+      let legs := ((lastLeg tb rows s0 i).map fun p => p.2.val + tb.lastAt p.1 (s0 + i)).getD negInf
       let table := tb.cell.get! (i * tb.T + (s0 + i))
       if table != legs then out := out.push (s0, s0 + i, table, legs)
   return out
@@ -680,6 +685,16 @@ private def paired : Tables :=
 -- The two programs agree on every journey's score.
 #guard (tableFaults { paired with cell := best paired }).isEmpty
 #guard Float.abs ((best paired).get! (1 * 3 + 2) - (-1 + 2 - 2 + 5 + pairLogPdf 2 2)) < 1e-9
+-- Straight after a ride on line 2 that ended at station 3: line 1 from there,
+-- but neither line 2, nor line 1 from elsewhere; on foot from anywhere.
+private def changing : Tables :=
+  { one with endKeys := #[(0, 0), (3, 2)], boardOf := #[3, 3, 4, 0], lineOf := #[1, 2, 1, 0] }
+#guard (List.range 4).map (changing.opens 1 ·) == [true, false, false, true]
+#guard (List.range 4).all (changing.opens 0 ·)
+-- A walk's two legs: one holds a fix, the other none.
+private def onFootTwice : Tables := { one with walk := #[.lit, .dark], nextLit := #[1, 1, 3] }
+#guard isWalk onFootTwice 0 0 1 && !isWalk onFootTwice 1 0 1
+#guard !isWalk onFootTwice 0 2 2 && isWalk onFootTwice 1 2 2
 
 
 end Verified.Hsmm.Journey

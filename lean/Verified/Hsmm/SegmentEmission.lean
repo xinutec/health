@@ -70,6 +70,53 @@ structure SleepParams where
   diffSd : Float := ZERO
   deriving Inhabited
 
+/-- What follows a walk and a ride inside a journey (`JourneyParams.next`), as
+    log ratios counted on the narratives. The mode-to-mode matrix counts the
+    outer day, where what follows a walk is mostly a stay; inside a journey a
+    stay is only ever the wait for a ride. -/
+structure NextLeg where
+  /-- The wait for a ride against boarding it straight away. -/
+  waitAfterWalk : Float
+  /-- A wait, and another train, against the walk that follows a ride. -/
+  waitAfterRide : Float
+  rideAfterRide : Float
+  deriving Inhabited
+
+/-- `NextLeg` from the counts, by the rule of succession. -/
+def NextLeg.ofCounts (walkRide walkWait rideWalk rideWait rideRide : Float) : NextLeg :=
+  let ratio := fun (a b : Float) => Float.log ((a + ONE) / (b + ONE))
+  { waitAfterWalk := ratio walkWait walkRide, waitAfterRide := ratio rideWait rideWalk
+    rideAfterRide := ratio rideRide rideWalk }
+
+/-- A passenger's steps in a minute: none with `zero`, else exponential with
+    `mean`. -/
+structure Steps where
+  zero : Float
+  mean : Float
+  deriving Inhabited
+
+def Steps.pdf (s : Steps) (steps : Float) : Float :=
+  if steps == ZERO then s.zero else (ONE - s.zero) * Float.exp (ZERO - steps / s.mean) / s.mean
+
+/-- What sets a platform wait's minutes apart from a stay's, fitted on the narrated
+    ones (`fitPlatform`): a stay's are those of a home, with no railway by and a fix
+    hardly ever lost. Its steps after the first minute stay a stay's: with a likelier
+    law of its own every stay with steps in it, near a station, is a wait. -/
+structure Platform where
+  /-- The steps of its first minute: half of the waits begin with the last of the
+      walk there. -/
+  arrival : Steps
+  /-- Its fixes, as `Params.obsChain` has a mode's. -/
+  chain : Array (Array Float)
+  /-- How often the pair across its end is the train's leaving
+      (`RidePair.onFastKmh`). -/
+  leaving : Float
+  /-- How far its fixes' centre lies from its station's point (m, per axis), and
+      the share of waits that lie anywhere within reach of it. -/
+  spreadM : Float
+  apart : Float
+  deriving Inhabited
+
 /-- The journey state's parameters (`Params.journey`). -/
 structure JourneyParams where
   /-- The longest journey the inner pass considers (minutes); longer decodes as
@@ -84,12 +131,23 @@ structure JourneyParams where
   /-- `log P(a journey continues into another)`: a journey longer than `maxJ`
       decodes as two back to back at this price; `−∞` forbids it. -/
   continueLog : Float := Verified.FloatConst.negInf
-  /-- The platform wait as a leg (S1): on when the record fits a wait
-      duration (`durationFits.wait`). -/
+  /-- The platform wait as a leg (S1): on when the record fits its duration
+      (`durationFits.wait`) and its minutes (`platform`). -/
   wait : Bool := false
   /-- A train leg's evidence at the stations it passes (`StopCalls`): on when
       the record fits it (`journey.stops`). -/
   stops : Option Verified.Hsmm.StopCalls.Params := none
+  /-- What follows a walk and a ride; without it the mode-to-mode matrix says. -/
+  next : Option NextLeg := none
+  /-- How far (m) from its station a ride begins or ends, beside the fixes' own
+      accuracy (`JourneyStations.edgeTable`); without it nothing is asked. -/
+  edgeM : Option Float := none
+  /-- A platform wait's minutes and where it lies. -/
+  platform : Option Platform := none
+  /-- How long a change of trains lasts, as the shape and rate of a gamma: the walk
+      at a station from the ride that ended there to the next one or its wait
+      (`Journey.Walk.at`). Without it such a walk is a dark one, and as long as any. -/
+  change : Option (Float × Float) := none
   deriving Inhabited
 
 /-- The train generator's evidence at a train leg's first minute, fitted
@@ -131,6 +189,35 @@ structure DrivingLimit where
   sd : Float
   deriving Inhabited
 
+/-- Steps taken aboard a train (`Params.aboard`), fitted on the narrated ride
+    minutes (`fitAboard`): a quarter of the minutes at speed hold some. A minute
+    he was not carried through keeps the train's own step prior, since steps
+    there are a walk through the station and what parts two rides: with the
+    arriving minutes' own, every ride ended a minute late. -/
+structure Aboard where
+  /-- A minute he is carried into and out of. -/
+  through : Steps
+  /-- A minute he is carried off in. -/
+  off : Steps
+  /-- A ride's first minute, when he is carried into it: the steps before the
+      doors closed. -/
+  boarding : Option Steps := none
+  deriving Inhabited
+
+/-- The one-minute pair across a ride's edges (`Params.ridePair`). Any other
+    boundary is one at rest, and at that pair's price a ride ended a minute late
+    rather than while the train still moved. -/
+structure RidePair where
+  /-- Out of a ride: exponential, with a share uniform over 0–`uMaxKmh`. -/
+  offMeanKmh : Float
+  offEps : Float
+  /-- From a walk into a ride: the train mostly stands a while, and in a share of
+      them leaves at once; an exponential each. -/
+  onSlowKmh : Float
+  onFastKmh : Float
+  onFastShare : Float
+  deriving Inhabited
+
 structure Params where
   sigmaW : Float
   rho : Float
@@ -146,6 +233,8 @@ structure Params where
   pairBoundaryMeanKmh : Option Float := none
   /-- The boundary pair's outlier share, uniform over 0–`uMaxKmh`. -/
   pairBoundaryEps : Option Float := none
+  /-- The pair across a ride's edges; without it the shared one. -/
+  ridePair : Option RidePair := none
   /-- A minute as no fix, a fix within `RAIL_NEAR_M` of a railway, or a fix
       elsewhere, scored by a 3×3 chain per mode on the minute before: fix
       presence and rail adjacency together. A listed mode skips the
@@ -155,6 +244,8 @@ structure Params where
   trainRail : Option TrainRail := none
   /-- Driving speed as a share of the road's limit, where one is known. -/
   drivingLimit : Option DrivingLimit := none
+  /-- Steps aboard a train; without it every train minute has the mode's prior. -/
+  aboard : Option Aboard := none
   /-- Asleep minutes' heart rate per segment, one physiology for every state
       (`hrMean`, `hrTau`, `sigmaW`, `rho`). A state-dependent per-minute mean
       made a night at Home want to become a placeless stay at waking. -/
@@ -564,13 +655,16 @@ def obsClass (o : ObsRow) : Nat :=
     | some d => if d < RAIL_NEAR_M then 1 else 2
     | none => 2
 
-/-- A minute's class under the mode's chain, given the minute before (`none` at
-    the day's first minute: a third). `none` when the mode has no chain. -/
+/-- A minute's class under a chain, given the minute before (`none` at the day's
+    first minute: a third). -/
+def chainMinute (m : Array (Array Float)) (cls : Nat) (prev : Option Nat) : Float :=
+  match prev with
+  | some i => Float.log (((m[i]?).bind (·[cls]?)).getD ONE_THIRD)
+  | none => Float.log ONE_THIRD
+
+/-- `chainMinute` under the mode's chain; `none` when it has none. -/
 def obsMinute (p : Params) (mode : Mode) (cls : Nat) (prev : Option Nat) : Option Float :=
-  (p.obsChain.find? (·.1 == mode)).map fun (_, m) =>
-    match prev with
-    | some i => Float.log (((m[i]?).bind (·[cls]?)).getD ONE_THIRD)
-    | none => Float.log ONE_THIRD
+  (p.obsChain.find? (·.1 == mode)).map fun (_, m) => chainMinute m cls prev
 
 private def TWO_THIRDS : Float := 2 / 3
 private def ONE_HALF : Float := 1 / 2

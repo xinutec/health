@@ -104,27 +104,40 @@ def passes (g : StationChain.ChainGraph) (obs : Array Observation.ObsRow) : Arra
 #guard segmentDistM 51.505 (-0.0928) 51.5 (-0.1) 51.51 (-0.1) > 450
 #guard segmentDistM 51.505 (-0.0928) 51.5 (-0.1) 51.51 (-0.1) < 550
 
-/-- Per minute, the calling evidence for `line` at the passes whose run begins
-    in that minute, leaving out the passes at `skip` (a leg's own board
-    station): `calls` answers whether the line calls at a station. -/
-def lineEvidence (p : StopCalls.Params) (ps : Array Pass) (T : Nat)
-    (calls : String → Bool) (skip : Option String := none) : FloatArray := Id.run do
-  let mut out := Verified.FloatConst.floats T 0
+/-- A line's passes, one per stop: two stations whose names stand for one stop
+    of the line (West Hampstead and West Hampstead Thameslink) are one call.
+    `stopOf` gives the stop a station's name stands for and whether the name is
+    its own; the own name is kept, else the first. -/
+def atStops (ps : Array Pass) (stopOf : String → Option (String × Bool)) : Array (Pass × String) := Id.run do
+  let mut out : Array (Pass × String × Bool) := #[]
   for q in ps do
-    if skip == some q.station then continue
-    if q.first < T && calls q.station then
+    let some (stop, own) := stopOf q.station | continue
+    match out.findIdx? fun (r, s, _) => s == stop && r.first ≤ q.last && q.first ≤ r.last with
+    | some i => if own && !out[i]!.2.2 then out := out.set! i (q, stop, own)
+    | none => out := out.push (q, stop, own)
+  return out.map fun (q, s, _) => (q, s)
+
+/-- Per minute, the calling evidence at a line's passes (`atStops`) whose run
+    begins in that minute, leaving out those at the stop `skip` (a leg's own
+    board station). -/
+def lineEvidence (p : StopCalls.Params) (ps : Array (Pass × String)) (T : Nat)
+    (skip : Option String := none) : FloatArray := Id.run do
+  let mut out := Verified.FloatConst.floats T 0
+  for (q, stop) in ps do
+    if skip == some stop then continue
+    if q.first < T then
       out := out.set! q.first (out.get! q.first + StopCalls.callRatio p q.speedKmh)
   return out
 
 /-- Per minute `e`, the evidence of the passes whose run is under way at `e`
     (begun before it, not yet over), and the earliest such run's first minute:
     what a leg ending at `e` takes back from `lineEvidence`'s sum. -/
-def activeEvidence (p : StopCalls.Params) (ps : Array Pass) (T : Nat)
-    (calls : String → Bool) (skip : Option String := none) : FloatArray × Array Nat := Id.run do
+def activeEvidence (p : StopCalls.Params) (ps : Array (Pass × String)) (T : Nat)
+    (skip : Option String := none) : FloatArray × Array Nat := Id.run do
   let mut sum := Verified.FloatConst.floats T 0
   let mut first := Array.replicate T T
-  for q in ps do
-    if skip == some q.station || !calls q.station then continue
+  for (q, stop) in ps do
+    if skip == some stop then continue
     for e in [q.first + 1 : min T (q.last + 1)] do
       sum := sum.set! e (sum.get! e + StopCalls.callRatio p q.speedKmh)
       first := first.set! e (min first[e]! q.first)

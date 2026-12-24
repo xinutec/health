@@ -106,8 +106,8 @@ const POST_TS: &[&str] = &[
 /// The blessed totals over the files not in [`POST_TS`]. Each change since the
 /// blessing is explained in the commit that made it (`git log -p` on this file).
 const TS_FILES: usize = 31;
-const TS_ROWS: usize = 443;
-const TS_ENFORCEABLE: usize = 418;
+const TS_ROWS: usize = 444;
+const TS_ENFORCEABLE: usize = 419;
 const TS_UNPARSEABLE: usize = 4;
 /// Narratives whose `Times:` is not London: 04-29 (Amsterdam), 05-10
 /// (Brussels), 06-24 (UTC), and 10-02 to 10-07 (Madrid).
@@ -115,12 +115,12 @@ const TS_DECLARED_TZ: usize = 9;
 /// `groundTruthJourneys` over the same corpus and source. A stay the day boards
 /// a ride from is that trip's wait.
 const TS_JOURNEYS: usize = 91;
-const TS_LEGS: usize = 248;
+const TS_LEGS: usize = 249;
 /// The histogram, not just the total. The leg total could be reached with the
 /// modes shuffled — a `line` assigned to a walk, or `sleeping` failing to fold
 /// to `stationary`, changes what a leg is without changing how many there are.
 const TS_LEG_MODES: [(&str, usize); 4] =
-    [("bus", 3), ("driving", 6), ("train", 82), ("walking", 157)];
+    [("bus", 3), ("driving", 6), ("train", 83), ("walking", 157)];
 
 #[test]
 fn the_narrative_corpus_matches_its_blessed_shape() {

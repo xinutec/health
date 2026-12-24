@@ -4,6 +4,7 @@
 use anyhow::{Context, Result};
 use backend::rail_route::{RAIL_CORRIDOR_LINE_LIMIT, halves, line_bits, parse_point_wkt};
 use backend::{db, decode_fixture};
+use serde_json::value::to_raw_value;
 
 /// Persist a day's HSMM decode, overwriting any row. `classifier_version` is
 /// read back: a mismatch makes readers re-decode, so a wrong number fails
@@ -222,7 +223,7 @@ pub(crate) async fn decode_one(
     // ── the route graph, from the mirror ────────────────────────────────────
     let (ways, stops) = route_graph_rows(pool, user_id, &obs).await?;
     step("graph rows", &mut steps);
-    let (edges, nodes) = backend::lean::build_wire_graph(&ways, &stops)?;
+    let graph = backend::lean::build_wire_graph(&ways, &stops)?;
     step("graph wire", &mut steps);
     // The graph's size is evidence: `emitLeg` is a margin test, so the stations
     // in range decide whether a leg resolves.
@@ -230,9 +231,10 @@ pub(crate) async fn decode_one(
         "graph {date}: {} ways, {} stops -> {} edges, {} nodes",
         ways.len(),
         stops.len(),
-        edges.as_array().map_or(0, Vec::len),
-        nodes.as_array().map_or(0, Vec::len)
+        graph.edges.len(),
+        graph.nodes.len()
     );
+    drop(ways);
 
     // ── the observation tensor's raw materials ──────────────────────────────
     // Lean builds the tensor from the day's fixes and two impure lookups (a
@@ -278,7 +280,8 @@ pub(crate) async fn decode_one(
                 "accuracyM": p.accuracy_m
             })).collect::<Vec<_>>(),
             // The same fixes as reported: the points are smoothed, and which
-            // line a ride is on is read off the rails under the fix itself.
+            // line a ride is on is read off the rails under the fix itself. A
+            // minute the smoother left without a point is read from them too.
             "reported": obs.get("displayFixes").cloned().unwrap_or(serde_json::json!([])),
             "hr": obs.get("hr").cloned().unwrap_or(serde_json::json!([])),
             "steps": obs.get("steps").cloned().unwrap_or(serde_json::json!([])),
@@ -286,11 +289,6 @@ pub(crate) async fn decode_one(
             "localCtx": backend::timezone::local_ctx_table(bounds.start_utc, bounds.end_utc, tz)?,
             "proximity": osm.proximity,
         },
-        "edges": edges,
-        "nodes": nodes,
-        // Every station point: the nodes hold only the stations a way ends
-        // near, and a ride is named on a graph with all of them.
-        "stops": stops,
         "places": places,
         // Absent is not neutral: a missing `placeNearLine` drops every
         // place→line hard zero, permitting forbidden boardings plausibly.
@@ -323,11 +321,27 @@ pub(crate) async fn decode_one(
     // `DECODE_HANDOFF=<path>`: the request and what its inputs are complete
     // through, for the decode watch's own worker to decode from the day's
     // previous run (`decode_today`); nothing decodes or writes here.
-    if let Ok(path) = std::env::var("DECODE_HANDOFF") {
-        let handoff = serde_json::json!({
-            "request": req, "inputsThrough": reach.inputs, "stepsThrough": reach.steps,
-            "dayOver": reach.over,
-        });
+    let handoff = std::env::var("DECODE_HANDOFF").ok();
+    if handoff.is_some() {
+        req["mode"] = "assemblesegmentsinc".into();
+        req["todayKey"] = format!(
+            "{user_id}|{date}|{}+v{CLASSIFIER_VERSION}",
+            std::env::var("GIT_SHA").unwrap_or_else(|_| "dev".into())
+        )
+        .into();
+    }
+    let req = backend::lean::DecodeRequest {
+        day: req,
+        graph,
+        stops,
+    };
+    if let Some(path) = handoff {
+        let handoff = Handoff {
+            inputs_through: reach.inputs,
+            steps_through: reach.steps,
+            day_over: reach.over,
+            request: req,
+        };
         std::fs::write(&path, serde_json::to_vec(&handoff)?)
             .with_context(|| format!("writing {path}"))?;
         return Ok(0);
@@ -338,7 +352,7 @@ pub(crate) async fn decode_one(
     // differently.
     if let Ok(dir) = std::env::var("DECODE_REQ_DUMP") {
         let path = std::path::Path::new(&dir).join(format!("{date}.json"));
-        std::fs::write(&path, req.to_string())
+        std::fs::write(&path, serde_json::to_vec(&req)?)
             .with_context(|| format!("writing {}", path.display()))?;
     }
     // `DECODE_CAPTURE=<dir>`: the day as a frozen decoder fixture (the request
@@ -675,7 +689,7 @@ pub(crate) async fn route_graph_rows(
     pool: &sqlx::MySqlPool,
     user_id: &str,
     obs: &serde_json::Value,
-) -> Result<(Vec<serde_json::Value>, Vec<serde_json::Value>)> {
+) -> Result<(backend::lean::Texts, backend::lean::Texts)> {
     use sqlx::Row as _;
 
     // The track is boxed by the day: a day away from home would otherwise
@@ -706,13 +720,13 @@ pub(crate) async fn route_graph_rows(
         }
         let ty: String = r.try_get("osm_type")?;
         let id: i64 = r.try_get("osm_id")?;
-        ways.push(serde_json::json!({
+        ways.push(to_raw_value(&serde_json::json!({
             "id": format!("{ty}:{id}"),
             "geometry": geom,
             "name": r.try_get::<Option<String>, _>("name")?,
             "subtype": r.try_get::<Option<String>, _>("subtype")?,
             "tags": tag_pairs(r.try_get::<Option<String>, _>("tags_json")?.as_deref()),
-        }));
+        }))?);
     }
 
     // The stations are not boxed by the day: `emitLeg` is a margin test, so a
@@ -762,12 +776,12 @@ pub(crate) async fn route_graph_rows(
         let Some((lat, lon)) = parse_point_wkt(&wkt) else {
             continue;
         };
-        stops.push(serde_json::json!({
+        stops.push(to_raw_value(&serde_json::json!({
             "latBits": backend::fold_payload::bits(lat),
             "lonBits": backend::fold_payload::bits(lon),
             "name": r.try_get::<Option<String>, _>("name")?,
             "tags": tag_pairs(r.try_get::<Option<String>, _>("tags_json")?.as_deref()),
-        }));
+        }))?);
     }
     Ok((ways, stops))
 }
@@ -1072,7 +1086,8 @@ impl TodayWorker {
         })
     }
 
-    fn call(&mut self, req: &serde_json::Value) -> Result<serde_json::Value> {
+    /// `req`: a request on one line.
+    fn call(&mut self, req: &str) -> Result<serde_json::Value> {
         use std::io::Write;
         writeln!(self.stdin, "{req}").context("writing to today's worker")?;
         self.stdin.flush().context("flushing today's worker")?;
@@ -1103,6 +1118,17 @@ async fn is_today(pool: &sqlx::MySqlPool, user_id: &str, date: &str) -> Result<b
     Ok(backend::timezone::local_date_at(chrono::Utc::now().timestamp(), Some(&tz))? == date)
 }
 
+/// What the child hands the decode watch: today's request and what its inputs
+/// are complete through ([`backend::decode_freshness::Reach`]).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Handoff<R> {
+    inputs_through: i64,
+    steps_through: i64,
+    day_over: bool,
+    request: R,
+}
+
 /// Today's handed-off request, decoded on `worker` from the day's previous run
 /// and written as `decode_one` writes it. The note says what was reused.
 async fn decode_today(
@@ -1112,32 +1138,25 @@ async fn decode_today(
     date: &str,
     handoff: &[u8],
 ) -> Result<String> {
-    let handoff: serde_json::Value = serde_json::from_slice(handoff).context("the hand-off")?;
+    let Handoff {
+        inputs_through,
+        steps_through,
+        day_over,
+        request,
+    } = serde_json::from_slice::<Handoff<Box<serde_json::value::RawValue>>>(handoff)
+        .context("the hand-off")?;
     let reach = backend::decode_freshness::Reach {
-        inputs: handoff["inputsThrough"]
-            .as_i64()
-            .context("the hand-off has no inputsThrough")?,
-        steps: handoff["stepsThrough"]
-            .as_i64()
-            .context("the hand-off has no stepsThrough")?,
-        over: handoff["dayOver"]
-            .as_bool()
-            .context("the hand-off has no dayOver")?,
+        inputs: inputs_through,
+        steps: steps_through,
+        over: day_over,
     };
-    let mut req = handoff["request"].clone();
-    req["mode"] = "assemblesegmentsinc".into();
-    req["todayKey"] = format!(
-        "{user_id}|{date}|{}+v{CLASSIFIER_VERSION}",
-        std::env::var("GIT_SHA").unwrap_or_else(|_| "dev".into())
-    )
-    .into();
     let w = match worker.take() {
         Some(w) => w,
         None => TodayWorker::spawn()?,
     };
     let (w, answer) = tokio::task::spawn_blocking(move || {
         let mut w = w;
-        let a = w.call(&req);
+        let a = w.call(request.get());
         (w, a)
     })
     .await
