@@ -1,5 +1,6 @@
-import { Component, effect, ElementRef, input, type OnDestroy, signal, viewChild, ChangeDetectionStrategy } from "@angular/core";
+import { Component, effect, ElementRef, inject, input, type OnDestroy, signal, viewChild, ChangeDetectionStrategy } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
+import { ChartTheme } from "../../chart-theme";
 import { modeStyle } from "../../modes";
 import { displayTzAt, effectiveMode, type VelocityData } from "../../services/health.service";
 
@@ -12,6 +13,7 @@ import { displayTzAt, effectiveMode, type VelocityData } from "../../services/he
 	styleUrl: './speed-chart.component.scss',
 })
 export class SpeedChartComponent implements OnDestroy {
+	private readonly colours = inject(ChartTheme).colours;
 	readonly data = input<VelocityData | null>(null);
 	readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>("canvas");
 	timeLabels = signal<string[]>([]);
@@ -25,6 +27,7 @@ export class SpeedChartComponent implements OnDestroy {
 	constructor() {
 		effect(() => {
 			this.redrawTick();
+			const c = this.colours();
 			const vel = this.data();
 			const canvasEl = this.canvasRef();
 			if (canvasEl && !this.resizeObs) {
@@ -80,8 +83,8 @@ export class SpeedChartComponent implements OnDestroy {
 			this.uniqueModes.set([...modesSet]);
 
 			// Draw Y-axis grid lines and labels
-			ctx.strokeStyle = "rgba(255,255,255,0.08)";
-			ctx.fillStyle = "rgba(255,255,255,0.4)";
+			ctx.strokeStyle = c.ink(0.08);
+			ctx.fillStyle = c.ink(0.4);
 			ctx.font = "11px sans-serif";
 			ctx.textAlign = "right";
 			const ySteps = maxSpeed > 100 ? 50 : maxSpeed > 30 ? 10 : 5;
@@ -95,7 +98,7 @@ export class SpeedChartComponent implements OnDestroy {
 			}
 
 			// Draw speed line
-			ctx.strokeStyle = "#e2e8f0";
+			ctx.strokeStyle = c.line;
 			ctx.lineWidth = 1.5;
 			ctx.beginPath();
 			for (let i = 0; i < points.length; i++) {

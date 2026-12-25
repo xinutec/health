@@ -1,9 +1,9 @@
-import { Component, input, effect, ChangeDetectionStrategy, signal } from "@angular/core";
+import { Component, inject, input, effect, ChangeDetectionStrategy, signal } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
 import { BaseChartDirective } from "ng2-charts";
 import type { ChartConfiguration } from "chart.js";
 import type { BreathingDay } from "../../services/health.service";
-import { chartColors, gridColor, tickColor, formatDay } from "../../chart-theme";
+import { ChartTheme, GRID, TICK, faded, formatDay } from "../../chart-theme";
 
 /** A DECIMAL off the wire (a string), or a gap. */
 const rate = (v: number | string | null): number | null => {
@@ -19,6 +19,7 @@ const rate = (v: number | string | null): number | null => {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class BreathingChartComponent {
+  private readonly colours = inject(ChartTheme).colours;
   readonly breathing = input<BreathingDay[]>([]);
 
   private static readonly PAD = 1;
@@ -32,7 +33,7 @@ export class BreathingChartComponent {
       responsive: true,
       maintainAspectRatio: true,
       plugins: {
-        legend: { display: true, labels: { color: tickColor } },
+        legend: { display: true, labels: { color: this.colours().ink(TICK) } },
         // A gap is `null`; `.toFixed` on it would throw inside the tooltip.
         tooltip: {
           callbacks: {
@@ -44,10 +45,10 @@ export class BreathingChartComponent {
         },
       },
       scales: {
-        x: { ticks: { color: tickColor }, grid: { display: false } },
+        x: { ticks: { color: this.colours().ink(TICK) }, grid: { display: false } },
         y: {
-          ticks: { color: tickColor, callback: (v) => `${v} /min` },
-          grid: { color: gridColor },
+          ticks: { color: this.colours().ink(TICK), callback: (v) => `${v} /min` },
+          grid: { color: this.colours().ink(GRID) },
           min,
           max,
         },
@@ -57,13 +58,14 @@ export class BreathingChartComponent {
 
   constructor() {
     effect(() => {
+      const c = this.colours();
       const data = this.breathing();
       const fullVals = data.map((d) => rate(d.full_sleep_rate));
       const stages = [
-        // The Sleep chart's stage colours; its deep navy is lifted to read as a line.
-        { label: "Deep", vals: data.map((d) => rate(d.deep_sleep_rate)), color: "#4a6fa5" },
-        { label: "Light", vals: data.map((d) => rate(d.light_sleep_rate)), color: chartColors.blue },
-        { label: "REM", vals: data.map((d) => rate(d.rem_sleep_rate)), color: chartColors.purple },
+        // The Sleep chart's stage colours.
+        { label: "Deep", vals: data.map((d) => rate(d.deep_sleep_rate)), color: c.deepBlueLine },
+        { label: "Light", vals: data.map((d) => rate(d.light_sleep_rate)), color: c.blue },
+        { label: "REM", vals: data.map((d) => rate(d.rem_sleep_rate)), color: c.purple },
       ];
       const allVals = [fullVals, ...stages.map((st) => st.vals)]
         .flat()
@@ -90,8 +92,8 @@ export class BreathingChartComponent {
           {
             label: "Overall",
             data: fullVals,
-            borderColor: chartColors.amber,
-            backgroundColor: "rgba(245, 158, 11, 0.1)",
+            borderColor: c.amber,
+            backgroundColor: faded(c.amber, 0.1),
             fill: true,
             tension: 0.3,
             pointRadius: 3,

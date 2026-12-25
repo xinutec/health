@@ -1,12 +1,9 @@
 import { ChangeDetectionStrategy, Component, ElementRef, Injector, type OnDestroy, afterNextRender, computed, effect, inject, input, signal, viewChild } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
+import { ChartTheme, faded } from "../../chart-theme";
 import type { BatteryForecasts, BatterySample, VelocityData } from "../../services/health.service";
 import { browserTimezone } from "../../time-utils";
 import { batteryMarker, batteryTimeLabels, batteryXRangeMulti, forecastLine } from "./battery-chart.logic";
-
-/** Phone color (PhoneTrack series) + watch color (Fitbit device series). */
-const PHONE_COLOR = "#22c55e";
-const WATCH_COLOR = "#3b82f6";
 
 /** Phone- and watch-battery level over the day, on one shared axis. The phone
  *  series comes from the `battery` field PhoneTrack records on each GPS fix; the
@@ -36,8 +33,10 @@ export class BatteryChartComponent implements OnDestroy {
 	});
 	readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>("canvas");
 	timeLabels = signal<string[]>([]);
-	readonly phoneColor = PHONE_COLOR;
-	readonly watchColor = WATCH_COLOR;
+	private readonly colours = inject(ChartTheme).colours;
+	/** The phone's line (PhoneTrack) and the watch's (Fitbit). */
+	readonly phoneColor = computed(() => this.colours().green);
+	readonly watchColor = computed(() => this.colours().blue);
 
 	/** Bumped by the ResizeObserver to re-run the draw effect when the
 	 *  canvas resizes — including 0→visible after this tab is shown. */
@@ -56,6 +55,9 @@ export class BatteryChartComponent implements OnDestroy {
 	constructor() {
 		effect(() => {
 			this.redrawTick();
+			const c = this.colours();
+			const phoneColor = this.phoneColor();
+			const watchColor = this.watchColor();
 			const phone = this.data()?.battery ?? [];
 			const watch = this.data()?.watchBattery ?? [];
 			this.hasData.set(phone.length > 0 || watch.length > 0);
@@ -108,8 +110,8 @@ export class BatteryChartComponent implements OnDestroy {
 					ctx.clearRect(0, 0, w, h);
 
 					// Y-axis grid lines + labels at every 25%.
-					ctx.strokeStyle = "rgba(255,255,255,0.08)";
-					ctx.fillStyle = "rgba(255,255,255,0.4)";
+					ctx.strokeStyle = c.ink(0.08);
+					ctx.fillStyle = c.ink(0.4);
 					ctx.font = "11px sans-serif";
 					ctx.textAlign = "right";
 					for (let level = 0; level <= 100; level += 25) {
@@ -166,8 +168,8 @@ export class BatteryChartComponent implements OnDestroy {
 
 					// Phone keeps its filled area; the watch rides on top as a plain line
 					// so the two are distinguishable where they overlap.
-					drawSeries(phone, PHONE_COLOR, "rgba(34, 197, 94, 0.14)");
-					drawSeries(watch, WATCH_COLOR, null);
+					drawSeries(phone, phoneColor, faded(phoneColor, 0.14));
+					drawSeries(watch, watchColor, null);
 
 					// Time labels along the X axis (timestamps are absolute epoch; render
 					// in the viewer's local time zone).

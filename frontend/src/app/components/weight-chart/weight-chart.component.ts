@@ -1,8 +1,8 @@
-import { Component, effect, input, ChangeDetectionStrategy, signal } from "@angular/core";
+import { Component, effect, inject, input, ChangeDetectionStrategy, signal } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
 import type { ChartConfiguration, ChartDataset } from "chart.js";
 import { BaseChartDirective } from "ng2-charts";
-import { chartColors, formatDay, gridColor, localDay, tickColor } from "../../chart-theme";
+import { ChartTheme, GRID, TICK, faded, formatDay, localDay } from "../../chart-theme";
 import type { BodyBefore, BodyDay } from "../../services/health.service";
 import { dayAxis, placeOnDays, type DaySeries } from "./weight-chart.logic";
 
@@ -17,6 +17,7 @@ const ESTIMATE = "(estimate)";
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class WeightChartComponent {
+  private readonly colours = inject(ChartTheme).colours;
   readonly body = input<BodyDay[]>([]);
   readonly before = input<BodyBefore | null>(null);
 
@@ -45,7 +46,7 @@ export class WeightChartComponent {
         legend: {
           display: true,
           // The estimate lines are part of their series, not series of their own.
-          labels: { color: tickColor, filter: (item) => !item.text.endsWith(ESTIMATE) },
+          labels: { color: this.colours().ink(TICK), filter: (item) => !item.text.endsWith(ESTIMATE) },
         },
         tooltip: {
           callbacks: {
@@ -58,17 +59,17 @@ export class WeightChartComponent {
         },
       },
       scales: {
-        x: { ticks: { color: tickColor }, grid: { display: false } },
+        x: { ticks: { color: this.colours().ink(TICK) }, grid: { display: false } },
         y: {
-          ticks: { color: tickColor, callback: (v) => `${v} kg` },
-          grid: { color: gridColor },
+          ticks: { color: this.colours().ink(TICK), callback: (v) => `${v} kg` },
+          grid: { color: this.colours().ink(GRID) },
           min,
           max,
         },
         fat: {
           display: fat !== null,
           position: "right",
-          ticks: { color: tickColor, callback: (v) => `${v} %` },
+          ticks: { color: this.colours().ink(TICK), callback: (v) => `${v} %` },
           grid: { display: false },
           min: fat?.min,
           max: fat?.max,
@@ -125,6 +126,7 @@ export class WeightChartComponent {
 
   constructor() {
     effect(() => {
+      const c = this.colours();
       // DECIMALs arrive as strings; coerce and drop blank or non-positive values.
       const read = (pick: (d: BodyDay) => number | string | null) =>
         this.body()
@@ -163,14 +165,14 @@ export class WeightChartComponent {
             {
               label: "Weight",
               data: [],
-              borderColor: chartColors.green,
-              backgroundColor: "rgba(34, 197, 94, 0.1)",
+              borderColor: c.green,
+              backgroundColor: faded(c.green, 0.1),
               fill: true,
               tension: 0.3,
               pointRadius: 2,
               spanGaps: true,
             },
-            chartColors.green,
+            c.green,
           ),
           ...(fatRange === null
             ? []
@@ -180,15 +182,15 @@ export class WeightChartComponent {
                   label: "Body fat",
                   data: [],
                   yAxisID: "fat",
-                  borderColor: chartColors.amber,
-                  backgroundColor: chartColors.amber,
+                  borderColor: c.amber,
+                  backgroundColor: c.amber,
                   fill: false,
                   tension: 0.3,
                   pointRadius: 2,
                   borderWidth: 1.5,
                   spanGaps: true,
                 },
-                chartColors.amber,
+                c.amber,
               )),
         ],
       });

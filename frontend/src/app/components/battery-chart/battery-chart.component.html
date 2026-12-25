@@ -5,9 +5,9 @@
       <p class="no-data">No battery data available</p>
     } @else {
       <div class="legend">
-        <span class="legend-item"><span class="swatch" [style.background]="phoneColor"></span>Phone</span>
+        <span class="legend-item"><span class="swatch" [style.background]="phoneColor()"></span>Phone</span>
         @if (hasWatch()) {
-          <span class="legend-item"><span class="swatch" [style.background]="watchColor"></span>Watch</span>
+          <span class="legend-item"><span class="swatch" [style.background]="watchColor()"></span>Watch</span>
         }
       </div>
       @for (line of forecastLines(); track $index) {

@@ -1,5 +1,6 @@
-import { Component, effect, ElementRef, input, type OnDestroy, signal, viewChild, ChangeDetectionStrategy } from "@angular/core";
+import { Component, effect, ElementRef, inject, input, type OnDestroy, signal, viewChild, ChangeDetectionStrategy } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
+import { type ChartColours, ChartTheme, GRID } from "../../chart-theme";
 import type { SleepStage } from "../../services/health.service";
 import { wallClockInZone } from "../../time-utils";
 
@@ -11,14 +12,11 @@ const STAGE_Y: Record<string, number> = {
   deep: 3,
 };
 
-const STAGE_COLORS: Record<string, string> = {
-  wake: "#f472b6",   // pink
-  awake: "#f472b6",
-  rem: "#67e8f9",    // cyan
-  restless: "#f472b6",
-  light: "#60a5fa",  // blue
-  asleep: "#60a5fa",
-  deep: "#a78bfa",   // purple
+const STAGE_COLORS: Record<string, keyof ChartColours["stages"]> = {
+  wake: "awake", awake: "awake",
+  rem: "rem", restless: "awake",
+  light: "light", asleep: "light",
+  deep: "deep",
 };
 
 const STAGE_LABELS = ["Awake", "REM", "Light", "Deep"];
@@ -32,6 +30,7 @@ const STAGE_LABELS = ["Awake", "REM", "Light", "Deep"];
   styleUrl: './hypnogram.component.scss',
 })
 export class HypnogramComponent implements OnDestroy {
+  private readonly colours = inject(ChartTheme).colours;
   readonly stages = input<SleepStage[]>([]);
   readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>("canvas");
   readonly stageLabels = STAGE_LABELS;
@@ -45,6 +44,7 @@ export class HypnogramComponent implements OnDestroy {
   constructor() {
     effect(() => {
       this.redrawTick();
+      const c = this.colours();
       const data = this.stages();
       const canvasEl = this.canvasRef();
       if (canvasEl && !this.resizeObs) {
@@ -99,7 +99,7 @@ export class HypnogramComponent implements OnDestroy {
       ctx.clearRect(0, 0, w, h);
 
       // Draw grid lines
-      ctx.strokeStyle = "rgba(255,255,255,0.06)";
+      ctx.strokeStyle = c.ink(GRID);
       ctx.lineWidth = 1;
       for (let i = 0; i < 4; i++) {
         const y = padTop + i * laneH + laneH / 2;
@@ -118,7 +118,7 @@ export class HypnogramComponent implements OnDestroy {
         const x1 = ((stageStart - firstTime) / totalMs) * w;
         const x2 = ((stageEnd - firstTime) / totalMs) * w;
         const level = STAGE_Y[stage.stage] ?? 2;
-        const color = STAGE_COLORS[stage.stage] ?? "#60a5fa";
+        const color = c.stages[STAGE_COLORS[stage.stage] ?? "light"];
 
         const y = padTop + level * laneH + 2;
         const barH = laneH - 4;
@@ -128,7 +128,7 @@ export class HypnogramComponent implements OnDestroy {
       }
 
       // Draw connecting lines between stages
-      ctx.strokeStyle = "rgba(255,255,255,0.3)";
+      ctx.strokeStyle = c.ink(0.3);
       ctx.lineWidth = 1;
       for (let i = 1; i < data.length; i++) {
         const prev = data[i - 1];

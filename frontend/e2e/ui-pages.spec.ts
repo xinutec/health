@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 import {
 	expectBackGoesUp,
 	expectBackClosesOverlay,
+	expectCanvasLegible,
 	expectCleanLayout,
 	expectViewportIsPhone,
 	expectIconFontLoaded,
@@ -363,6 +364,68 @@ test("dashboard Trends tab — no text overlaps @ phone width", async ({ page },
 	await page.getByText("Blood Oxygen (SpO2)").waitFor();
 	await page.getByText("30d", { exact: true }).waitFor(); // the range toggle row (mat-button-toggle)
 	await expectCleanLayout(page, testInfo);
+});
+
+/** A day with a track, which the speed and battery charts are drawn from. */
+const TRACK = {
+	...VELOCITY,
+	points: [0, 4, 5, 0, 22, 61, 35, 0, 5, 18, 30, 0].map((speed_kmh, i) => ({
+		ts: DAY0 + 7 * 3600 + i * 600,
+		lat: 51.5,
+		lon: -0.12,
+		speed_kmh,
+		bearing: 0,
+	})),
+	battery: Array.from({ length: 24 }, (_, i) => ({ ts: DAY0 + i * 3600, level: 100 - i * 3 })),
+	watchBattery: Array.from({ length: 12 }, (_, i) => ({ ts: DAY0 + i * 7200, level: 90 - i * 4 })),
+} satisfies VelocityData;
+
+/** Open the day with every chart in place and drawn. Chart.js grows a line from its
+ *  axis over a second of the page's clock, so the test moves that clock: a slow
+ *  machine is then not measured in mid-growth. */
+async function openCharts(page: Page, scheme: "light" | "dark"): Promise<void> {
+	await page.clock.install();
+	await page.emulateMedia({ colorScheme: scheme });
+	await mockApi(page);
+	await page.route("**/api/velocity*", (r) => r.fulfill({ json: TRACK }));
+	await page.goto("/");
+	await chartsDrawn(page, 4);
+}
+
+async function chartsDrawn(page: Page, count: number): Promise<void> {
+	await expect(page.locator("canvas")).toHaveCount(count);
+	await page.waitForLoadState("networkidle");
+	await page.clock.runFor(2_000);
+}
+
+// A canvas takes nothing from the stylesheet: a colour picked for the dark page is
+// near nothing on the light one, and only the pixels say so.
+for (const scheme of ["light", "dark"] as const) {
+	test(`every chart is legible on the ${scheme} page`, async ({ page }, testInfo) => {
+		await openCharts(page, scheme);
+		await expectCanvasLegible(page, testInfo);
+		await page.getByRole("tab", { name: "Trends" }).click();
+		await chartsDrawn(page, 8);
+		await expectCanvasLegible(page, testInfo);
+	});
+}
+
+test("every chart is drawn again when the phone goes dark", async ({ page }) => {
+	const pixels = () =>
+		page.locator("canvas").evaluateAll((all: HTMLCanvasElement[]) => all.map((c) => c.toDataURL()));
+	await openCharts(page, "light");
+	const light = await pixels();
+	await page.emulateMedia({ colorScheme: "dark" });
+	// The page hears of it in its own time.
+	await expect
+		.poll(
+			async () => {
+				await page.clock.runFor(1_000);
+				return (await pixels()).filter((p, i) => p === light[i]).length;
+			},
+			{ message: "charts still in the light page's colours" },
+		)
+		.toBe(0);
 });
 
 test("the overflow menu holds Log out @ phone width", async ({ page }, testInfo) => {

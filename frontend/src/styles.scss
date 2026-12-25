@@ -3,9 +3,9 @@
 // Material 3 theme — the single source of truth for colour, typography and
 // density. `mat.theme()` emits the `--mat-sys-*` system tokens that every
 // M3 component reads, so there's no hand-maintained palette and no
-// prebuilt-theme CSS (the deprecated way). `color-scheme: dark` selects the
-// dark side of the generated `light-dark()` values — this is a dark-only
-// dashboard.
+// prebuilt-theme CSS (the deprecated way). `color-scheme: light dark` lets the
+// phone or the browser choose the side of the `light-dark()` values, those of
+// this sheet included; the charts choose theirs in `chart-theme.ts`.
 //
 // Leaflet's stylesheet is loaded globally via angular.json `styles` (not a
 // Sass `@import`): it targets `.leaflet-*` elements Leaflet creates at
@@ -21,7 +21,7 @@ html {
 			density: 0,
 		)
 	);
-	color-scheme: dark;
+	color-scheme: light dark;
 
 	// Reserve the scrollbar gutter so the page width doesn't jump ~15px
 	// when the day-loading spinner replaces the cards (visible as a
@@ -59,16 +59,14 @@ body {
 
 	// Data-visualisation accents for the timeline state icons — intentional
 	// domain colours (moving / stationary / overlay), not theme-derived.
-	--color-moving: #818cf8;
-	--color-stationary: #94a3b8;
-	--color-overlay: #c4b5fd;
+	--color-moving: light-dark(#4f46e5, #818cf8);
+	--color-stationary: light-dark(#64748b, #94a3b8);
+	--color-overlay: light-dark(#7c3aed, #c4b5fd);
 
 	// Material 3 has no "warning" colour role, so this app-level amber pair
 	// fills it (the re-auth banner needs attention but isn't a hard error).
-	// Tuned for the dark surface — deep amber container, light amber
-	// foreground — rather than the light-theme amber it used to hard-code.
-	--app-warn-container: #3a2e0a;
-	--app-on-warn-container: #ffd98a;
+	--app-warn-container: light-dark(#ffe8b5, #3a2e0a);
+	--app-on-warn-container: light-dark(#5c4300, #ffd98a);
 }
 
 // Shared "no data yet" placeholder for any chart/card with nothing to show

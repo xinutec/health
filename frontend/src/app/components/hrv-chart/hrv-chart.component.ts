@@ -1,9 +1,9 @@
-import { Component, input, effect, ChangeDetectionStrategy, signal } from "@angular/core";
+import { Component, inject, input, effect, ChangeDetectionStrategy, signal } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
 import { BaseChartDirective } from "ng2-charts";
 import type { ChartConfiguration } from "chart.js";
 import type { HrvDay } from "../../services/health.service";
-import { chartColors, gridColor, tickColor, formatDay } from "../../chart-theme";
+import { ChartTheme, GRID, TICK, faded, formatDay } from "../../chart-theme";
 
 // An RMSSD of 0 ms is no reading: a gap, not a point on the axis.
 const rmssd = (v: number | string | null): number | null => {
@@ -19,6 +19,7 @@ const rmssd = (v: number | string | null): number | null => {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class HrvChartComponent {
+  private readonly colours = inject(ChartTheme).colours;
   readonly hrv = input<HrvDay[]>([]);
 
   private static readonly PAD = 2;
@@ -32,7 +33,7 @@ export class HrvChartComponent {
       responsive: true,
       maintainAspectRatio: true,
       plugins: {
-        legend: { display: true, labels: { color: tickColor } },
+        legend: { display: true, labels: { color: this.colours().ink(TICK) } },
         // `ctx.raw` is whatever went into the dataset, typed `unknown` by
         // Chart.js. Asserting `number` and calling .toFixed on a null gap
         // throws inside the tooltip, which kills the chart, not just the label.
@@ -46,10 +47,10 @@ export class HrvChartComponent {
         },
       },
       scales: {
-        x: { ticks: { color: tickColor }, grid: { display: false } },
+        x: { ticks: { color: this.colours().ink(TICK) }, grid: { display: false } },
         y: {
-          ticks: { color: tickColor, callback: (v) => `${v} ms` },
-          grid: { color: gridColor },
+          ticks: { color: this.colours().ink(TICK), callback: (v) => `${v} ms` },
+          grid: { color: this.colours().ink(GRID) },
           min,
           max,
         },
@@ -59,6 +60,7 @@ export class HrvChartComponent {
 
   constructor() {
     effect(() => {
+      const c = this.colours();
       const data = this.hrv();
       const dailyVals = data.map((d) => rmssd(d.daily_rmssd));
       const deepVals = data.map((d) => rmssd(d.deep_rmssd));
@@ -84,8 +86,8 @@ export class HrvChartComponent {
           {
             label: "Daily RMSSD",
             data: dailyVals,
-            borderColor: chartColors.purple,
-            backgroundColor: "rgba(139, 92, 246, 0.1)",
+            borderColor: c.purple,
+            backgroundColor: faded(c.purple, 0.1),
             fill: true,
             tension: 0.3,
             pointRadius: 3,
@@ -93,8 +95,8 @@ export class HrvChartComponent {
           {
             label: "Deep sleep RMSSD",
             data: deepVals,
-            borderColor: chartColors.blue,
-            backgroundColor: "rgba(59, 130, 246, 0.08)",
+            borderColor: c.blue,
+            backgroundColor: faded(c.blue, 0.08),
             fill: true,
             tension: 0.3,
             pointRadius: 3,

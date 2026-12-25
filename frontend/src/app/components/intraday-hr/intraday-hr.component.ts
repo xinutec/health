@@ -1,9 +1,9 @@
-import { Component, input, effect, ChangeDetectionStrategy, signal } from "@angular/core";
+import { Component, computed, inject, input, effect, ChangeDetectionStrategy, signal } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
 import { BaseChartDirective } from "ng2-charts";
 import type { ChartConfiguration } from "chart.js";
 import type { HeartRatePoint } from "../../services/health.service";
-import { chartColors, tickColor, gridColor } from "../../chart-theme";
+import { ChartTheme, GRID, TICK, faded } from "../../chart-theme";
 import { wallClockInZone } from "../../time-utils";
 
 @Component({
@@ -15,29 +15,31 @@ import { wallClockInZone } from "../../time-utils";
   styleUrl: './intraday-hr.component.scss',
 })
 export class IntradayHrComponent {
+  private readonly colours = inject(ChartTheme).colours;
   readonly points = input<HeartRatePoint[]>([]);
 
   readonly chartData = signal<ChartConfiguration<"line">["data"]>({ labels: [], datasets: [] });
-  readonly chartOptions = signal<ChartConfiguration<"line">["options"]>({
+  readonly chartOptions = computed((): ChartConfiguration<"line">["options"] => ({
     responsive: true,
     maintainAspectRatio: true,
     plugins: { legend: { display: false } },
     elements: { point: { radius: 0 } },
     scales: {
       x: {
-        ticks: { color: tickColor, maxTicksLimit: 12 },
+        ticks: { color: this.colours().ink(TICK), maxTicksLimit: 12 },
         grid: { display: false },
       },
       y: {
-        ticks: { color: tickColor },
-        grid: { color: gridColor },
+        ticks: { color: this.colours().ink(TICK) },
+        grid: { color: this.colours().ink(GRID) },
         suggestedMin: 40,
       },
     },
-  });
+  }));
 
   constructor() {
     effect(() => {
+      const c = this.colours();
       const data = this.points();
       if (data.length === 0) return;
 
@@ -50,8 +52,8 @@ export class IntradayHrComponent {
         labels: sampled.map((p) => wallClockInZone(Date.parse(p.ts_utc), p.tz)),
         datasets: [{
           data: sampled.map((p) => p.bpm),
-          borderColor: chartColors.red,
-          backgroundColor: "rgba(239, 68, 68, 0.08)",
+          borderColor: c.red,
+          backgroundColor: faded(c.red, 0.08),
           fill: true,
           tension: 0.2,
           borderWidth: 1.5,

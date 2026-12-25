@@ -1,9 +1,9 @@
-import { Component, input, effect, ChangeDetectionStrategy, signal } from "@angular/core";
+import { Component, inject, input, effect, ChangeDetectionStrategy, signal } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
 import { BaseChartDirective } from "ng2-charts";
 import type { ChartConfiguration } from "chart.js";
 import type { Spo2Day } from "../../services/health.service";
-import { chartColors, gridColor, tickColor, formatDay } from "../../chart-theme";
+import { ChartTheme, GRID, TICK, faded, formatDay } from "../../chart-theme";
 
 /** A DECIMAL off the wire (a string), or a gap. */
 const pct = (v: number | string | null): number | null => {
@@ -19,6 +19,7 @@ const pct = (v: number | string | null): number | null => {
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class Spo2ChartComponent {
+  private readonly colours = inject(ChartTheme).colours;
   readonly spo2 = input<Spo2Day[]>([]);
 
   private static readonly PAD = 1;
@@ -32,7 +33,7 @@ export class Spo2ChartComponent {
       responsive: true,
       maintainAspectRatio: true,
       plugins: {
-        legend: { display: true, labels: { color: tickColor } },
+        legend: { display: true, labels: { color: this.colours().ink(TICK) } },
         // A gap is `null`; `.toFixed` on it would throw inside the tooltip.
         tooltip: {
           callbacks: {
@@ -44,10 +45,10 @@ export class Spo2ChartComponent {
         },
       },
       scales: {
-        x: { ticks: { color: tickColor }, grid: { display: false } },
+        x: { ticks: { color: this.colours().ink(TICK) }, grid: { display: false } },
         y: {
-          ticks: { color: tickColor, callback: (v) => `${v}%` },
-          grid: { color: gridColor },
+          ticks: { color: this.colours().ink(TICK), callback: (v) => `${v}%` },
+          grid: { color: this.colours().ink(GRID) },
           min,
           max,
         },
@@ -57,6 +58,7 @@ export class Spo2ChartComponent {
 
   constructor() {
     effect(() => {
+      const c = this.colours();
       const data = this.spo2();
       const avgVals = data.map((d) => pct(d.avg_value));
       const minVals = data.map((d) => pct(d.min_value));
@@ -83,8 +85,8 @@ export class Spo2ChartComponent {
           {
             label: "Average",
             data: avgVals,
-            borderColor: chartColors.red,
-            backgroundColor: chartColors.red,
+            borderColor: c.red,
+            backgroundColor: c.red,
             fill: false,
             tension: 0.3,
             pointRadius: 3,
@@ -93,8 +95,8 @@ export class Spo2ChartComponent {
           {
             label: "Max",
             data: maxVals,
-            borderColor: "rgba(239, 68, 68, 0.35)",
-            backgroundColor: "rgba(239, 68, 68, 0.12)",
+            borderColor: faded(c.red, 0.35),
+            backgroundColor: faded(c.red, 0.12),
             borderWidth: 1,
             fill: "+1",
             tension: 0.3,
@@ -104,8 +106,8 @@ export class Spo2ChartComponent {
           {
             label: "Min",
             data: minVals,
-            borderColor: "rgba(239, 68, 68, 0.35)",
-            backgroundColor: "rgba(239, 68, 68, 0.12)",
+            borderColor: faded(c.red, 0.35),
+            backgroundColor: faded(c.red, 0.12),
             borderWidth: 1,
             fill: false,
             tension: 0.3,

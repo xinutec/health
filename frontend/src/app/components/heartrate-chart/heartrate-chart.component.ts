@@ -1,9 +1,9 @@
-import { Component, input, effect, ChangeDetectionStrategy, signal } from "@angular/core";
+import { Component, inject, input, effect, ChangeDetectionStrategy, signal } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
 import { BaseChartDirective } from "ng2-charts";
 import type { ChartConfiguration } from "chart.js";
 import type { ActivityDay } from "../../services/health.service";
-import { chartColors, gridColor, tickColor, formatDay } from "../../chart-theme";
+import { ChartTheme, GRID, TICK, faded, formatDay } from "../../chart-theme";
 
 @Component({
   selector: "app-heartrate-chart",
@@ -13,6 +13,7 @@ import { chartColors, gridColor, tickColor, formatDay } from "../../chart-theme"
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class HeartrateChartComponent {
+  private readonly colours = inject(ChartTheme).colours;
   readonly activity = input<ActivityDay[]>([]);
 
   /** Padding (bpm) above/below the data so the line isn't flush against
@@ -34,14 +35,15 @@ export class HeartrateChartComponent {
       maintainAspectRatio: true,
       plugins: { legend: { display: false } },
       scales: {
-        x: { ticks: { color: tickColor }, grid: { display: false } },
-        y: { ticks: { color: tickColor }, grid: { color: gridColor }, min, max },
+        x: { ticks: { color: this.colours().ink(TICK) }, grid: { display: false } },
+        y: { ticks: { color: this.colours().ink(TICK) }, grid: { color: this.colours().ink(GRID) }, min, max },
       },
     };
   }
 
   constructor() {
     effect(() => {
+      const c = this.colours();
       const data = this.activity().filter((d) => d.resting_heart_rate != null);
       const values = data.map((d) => d.resting_heart_rate!);
 
@@ -61,8 +63,8 @@ export class HeartrateChartComponent {
         labels: data.map((d) => formatDay(d.date)),
         datasets: [{
           data: values,
-          borderColor: chartColors.red,
-          backgroundColor: "rgba(239, 68, 68, 0.1)",
+          borderColor: c.red,
+          backgroundColor: faded(c.red, 0.1),
           fill: true,
           tension: 0.3,
           pointRadius: 3,
