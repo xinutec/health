@@ -185,6 +185,9 @@ structure Tables where
   /-- The station a ride ends at, counted from 1 (0 for none), and the lines
       that train may itself have been, bit by bit. -/
   endKeys : Array (Nat × Nat) := #[(0, 0)]
+  /-- Per station, the lines that call there, bit by bit; the bit past the last
+      line's stands for a train of no known line, which may call anywhere. -/
+  linesAt : Array Nat := #[]
   /-- `endAt[l * T + e]`: what a ride pays to end in minute `e`: the way from its
       last fix to the station it ends at, or, a named line's, that the fixes put
       him at no station of it; 0 for any other leg. Empty: no term. -/
@@ -445,9 +448,10 @@ structure Pre where
 
 /-- Whether leg `l` may come straight after a leg that ended as `k`, 0 for one
     that is no ride. After a ride, a ride or a wait begins where that one ended,
-    on (or for) a line that train cannot have been: without a step between them,
-    a second train on the first one's track is the first one, standing. A dark
-    walk by what it knows of the ride before it (`Walk`). -/
+    or where its line calls if the fixes show no end, on (or for) a line that
+    train cannot have been: without a step between them, a second train on the
+    first one's track is the first one, standing. A dark walk by what it knows of
+    the ride before it (`Walk`). -/
 @[inline] def Tables.opens (tb : Tables) (k l : Nat) : Bool :=
   let (x, same) := tb.endKeys.getD k (0, 0)
   let y := tb.boardOf.getD l 0
@@ -458,7 +462,8 @@ structure Pre where
   | .off => x != 0
   | .to => k == 0
   | .at => k != 0 && x == y
-  | .none => (x == 0 || x == y || (y == 0 && n == 0)) && !(n != 0 && same.testBit (n - 1))
+  | .none => k == 0 || ((x == y || (y == 0 && n == 0) || (x == 0 && same &&& tb.linesAt.getD (y - 1) 0 != 0))
+      && !(n != 0 && same.testBit (n - 1)))
 
 /-- `opens` for two legs, `a` ending in minute `e`. -/
 @[inline] def Tables.meets (tb : Tables) (a l e : Nat) : Bool := tb.opens (tb.endOf a e) l

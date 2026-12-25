@@ -34,7 +34,6 @@ fn request(nodes: Vec<Value>, segs: Vec<Value>, obs: Vec<Value>) -> Value {
             "geometry": (0..11).map(|i| json!({ "lat": f64::from(i) * 0.002, "lon": 0.0 }))
                 .collect::<Vec<_>>(),
             "lineMemberships": ["Test Line"],
-            "underground": false,
             "startNode": "N1", "endNode": "N2"
         }],
         "nodes": nodes, "obs": obs, "segs": segs

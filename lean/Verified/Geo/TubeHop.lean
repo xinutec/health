@@ -47,6 +47,9 @@ def isEntranceLike (s : NearbyStation) : Bool :=
 * 2 — a `stop_position`: a platform point carrying the operator's platform
   name (the Metropolitan's at St Pancras reads "London St Pancras"). It is
   nearer the boarding fix, so distance alone would name the wrong station.
+  And a tram stop: a town's trams stop outside its railway station, nearer the
+  street he came by, and a train does not call there. Where a tram system is
+  ridden as a railway nothing else is by, and it still names the station.
 * 1 — a real station of the wrong subtype when the caller prefers one (only
   the Underground caller, with `"subway"`).
 * 0 — a real station, of the preferred subtype if any.
@@ -54,7 +57,7 @@ def isEntranceLike (s : NearbyStation) : Bool :=
 Tier dominates distance entirely. `prefer` applies only among real stations. -/
 def stationTier (s : NearbyStation) (prefer : Option String := none) : Nat :=
   if isEntranceLike s then 3
-  else if s.subtype == "stop_position" then 2
+  else if s.subtype == "stop_position" || s.subtype == "tram" then 2
   else match prefer with
     | some p => if s.subtype != p then 1 else 0
     | none => 0
@@ -111,6 +114,10 @@ private def st (name : String) (distanceM : Float) (subtype : String := "station
 -- …and beats an entrance, so the three tiers are strictly ordered.
 #guard (pickBestStation #[st "Gate C" 10 "subway_entrance",
                           st "Platform" 300 "stop_position"]).map (·.name) == some "Platform"
+-- The tram stop on the square outside loses to the railway station behind it.
+#guard (pickBestStation #[st "Stationsplein" 40 "tram", st "Centraal" 250 "rail"]).map (·.name)
+  == some "Centraal"
+#guard (pickBestStation #[st "Stationsplein" 40 "tram"]).map (·.name) == some "Stationsplein"
 -- With only platforms the nearest platform still answers — tiering demotes, it
 -- never discards.
 #guard (pickBestStation #[st "Far platform" 300 "stop_position",

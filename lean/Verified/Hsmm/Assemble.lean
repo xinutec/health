@@ -50,7 +50,6 @@ structure ModelContext where
   obs : Array ObsRow
   states : Array State
   model : RouteGraphModel
-  connGraph : RouteConnectivity.Graph
   modeledLines : List String
   edgesByLine : Std.HashMap String (List LineEdge)
   placeCoords : Std.HashMap Int (Float × Float)
@@ -64,9 +63,6 @@ structure ModelContext where
   /-- Per minute, what the line-proximity term asks of the graph
       (`RouteModel.minuteLines`) — computed once per minute, not per state. -/
   minuteLines : Array RouteModel.MinuteLines := #[]
-  /-- Per minute, each train state's rail gap evidence by `stateKey`, computed
-      once per bracketing pair and shared by its minutes. Absent scores 0. -/
-  railByMinute : Array (Std.HashMap String Float) := #[]
   /-- The emission parameters per mode: the shipped table unless a request
       carries a fitted one (`flags.fittedPriors`, the harness's arm). -/
   priors : Mode → Emissions.ModePrior := Emissions.modePriors
@@ -175,58 +171,12 @@ def buildContext (obs : Array ObsRow) (model : RouteGraphModel)
              (⟨.unknown, none, some "full-second"⟩ : State)] else [])
       ++ (if segEm.journey.any (·.wait) then [(⟨.stationary, none, some WAIT_MARK⟩ : State)] else [])).toArray
     model
-    connGraph := RouteModel.toConnGraph model
     modeledLines := RouteModel.linesInGraph model
     edgesByLine := RouteModel.buildEdgesByLine model
     placeCoords, hourProfiles, visitWeights, nPlaces, coverage, placeNearLine, continuity
     segEm := SegmentEmission.prepare segEm obs.size
     stepPref := SegmentEvidence.stepPrefix obs
-    minuteLines := obs.map (RouteModel.minuteLines model)
-    railByMinute :=
-      let connGraph := RouteModel.toConnGraph model
-      let trainStates := (buildStateSpace (places.map (·.1)) lines
-        ++ [(⟨.train, none, some Emissions.UNKNOWN_METRO⟩ : State)]).filter (·.mode == .train)
-      -- Walked minutes (cadence ≥ `INTERCHANGE_CADENCE_SPM`) and their runs. An
-      -- interchange minute is a walked minute whose run lies inside the gap: a
-      -- run touching a bookend is the walk to or off the train. No minimum
-      -- length: an interchange can be walk–pause–walk. One row a minute, so a
-      -- bookend's row is arithmetic (`Observation.bucketIndex`).
-      let walked : Array Bool := obs.map fun o => (o.cadence.getD 0) ≥ RouteModel.INTERCHANGE_CADENCE_SPM
-      let runOf : Array (Nat × Nat) := Id.run do  -- (start, end) of each walked minute's run
-        let mut out := Array.replicate walked.size (0, 0)
-        let mut i := 0
-        while i < walked.size do
-          if walked.getD i false then
-            let mut j := i
-            while j + 1 < walked.size && walked.getD (j + 1) false do j := j + 1
-            for k in [i:j + 1] do out := out.setIfInBounds k (i, j)
-            i := j + 1
-          else i := i + 1
-        return out
-      let t0 : Int := (obs[0]?.map (·.ts)).getD 0
-      let rowOf := fun (ts : Int) => ((ts - t0) / 60).toNat
-      -- An interchange strictly between rows `lo` and `hi`.
-      let walkedIn := fun (lo hi : Nat) => Id.run do
-        if hi ≤ lo + 1 then return false
-        for k in [lo + 1:hi] do
-          if walked.getD k false then
-            let (rs, re) := runOf.getD k (0, 0)
-            if rs > lo && re < hi then return true
-        return false
-      (obs.zipIdx.foldl (fun (acc : Array (Std.HashMap String Float) ×
-            Std.HashMap (Bool × Option Int × Option Int × Bool × Bool) (Std.HashMap String Float)) (o, i) =>
-        let (before, after) := match o.gps, o.prevGpsFix, o.nextGpsFix with
-          | none, some p, some n => (walkedIn (rowOf p.ts) i, walkedIn i (rowOf n.ts))
-          | _, _, _ => (false, false)
-        let (g?, pts, nts) := RouteModel.railKey o
-        let key := (g?, pts, nts, before, after)
-        match acc.2.get? key with
-        | some m => (acc.1.push m, acc.2)
-        | none =>
-          let m := trainStates.foldl (fun (m : Std.HashMap String Float) st =>
-            let v := RouteModel.routeRailEvidence model connGraph st o false before after
-            if v == 0 then m else m.insert (StateSpace.stateKey st) v) {}
-          (acc.1.push m, acc.2.insert key m)) (#[], {})).1 }
+    minuteLines := obs.map (RouteModel.minuteLines model) }
 
 /-- Whether the train generator vouches a ride at `ts`. -/
 private def coveredAt (c : ModelContext) (ts : Int) : Bool := TrainCandidates.isCovered c.coverage ts
@@ -492,15 +442,11 @@ def emitAt (c : ModelContext) (t s : Nat) (gap : Bool := true) : Float :=
     -- A journey's minutes are scored by its legs (`Journey`).
     if st.mode == .unknown then SEG_ZERO else
     let minute := c.minuteLines.getD t (RouteModel.minuteLines c.model o)
-    let railEv := if st.mode != .train then 0.0
-      else match c.railByMinute[t]? with
-        | some m => m.getD (StateSpace.stateKey st) 0.0
-        | none => RouteModel.routeRailEvidence c.model c.connGraph st o false
     let rides := st.mode == .train || st.mode == .driving
     let carried : Carried := if rides && c.segEm.p.aboard.isSome then carriedAt c t else (SEG_ZERO, SEG_ZERO)
     let w := if gap then c.weights else { c.weights with gap := SEG_ZERO }
     c.weights.base * segBaseAt c.segEm c st o carried
-      + EmissionFull.emissionRestWith c.modeledLines minute railEv c.placeCoords c.continuity
+      + EmissionFull.emissionRestWith c.modeledLines minute c.placeCoords c.continuity
           st o c.priors w
       + segMinuteAt c.segEm c t st o
   | _, _ => negInf
@@ -842,11 +788,9 @@ def transAt (c : ModelContext) (a b t : Nat) : Float :=
     (c.weights.chain * chainVal) c.transWeight
     + stayEntryAt c a dst
 
--- Resolution wiring (composition values ride on EmissionFull / Assembly's own
--- pins). A connected-underground "Jubilee Line" pair so the route-rail term
--- fires on a bracketed no-GPS train minute.
+-- Resolution wiring (composition values ride on EmissionFull / Assembly's own pins).
 private def jEdge (id : String) (g : List RouteGraph.LatLon) (n1 n2 : String) : RouteModel.RouteEdge :=
-  ⟨id, g, ["Jubilee Line"], true, n1, n2⟩
+  ⟨id, g, ["Jubilee Line"], n1, n2⟩
 private def jm : RouteGraphModel := RouteModel.buildRouteGraphModel #[
   jEdge "way:1" [⟨51.50, -0.10⟩, ⟨51.525, -0.075⟩] "nA" "nMid",
   jEdge "way:2" [⟨51.525, -0.075⟩, ⟨51.55, -0.05⟩] "nMid" "nB"]
@@ -877,8 +821,7 @@ private def approxG (a b : Float) : Bool := Float.abs (a - b) < 1e-6
 -- emission, and coverage does not reach it: it flows through the entry and
 -- duration terms (below).
 #guard approxG (emitAt ctxU 0 jubIdx)
-  (EmissionFull.emissionLogProbFull jm (RouteModel.toConnGraph jm) (RouteModel.linesInGraph jm)
-    ctxU.placeCoords none jub obsTrain)
+  (EmissionFull.emissionLogProbFull jm (RouteModel.linesInGraph jm) ctxU.placeCoords none jub obsTrain)
 #guard (emitAt ctxU 0 jubIdx) == (emitAt ctxC 0 jubIdx)
 
 -- entryAt: a train's entry is the generator's, under a record that carries it.

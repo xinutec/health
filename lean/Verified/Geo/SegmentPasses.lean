@@ -3,11 +3,11 @@ import Verified.Geo.PathPoint
 /-!
 # Vehicle identity
 
-`resolveVehicleIdentity` demotes a trailing unclaimed `driving` leg to `vehicle`:
-`driving` doubles as "unidentified vehicle-speed run", and an unfinished ride
-should not wear a car's name. It keys on incompleteness (last segment), not
-missing evidence (confirmed taxis have no road match either), and on
-`effectiveMode`.
+`resolveVehicleIdentity` demotes an unclaimed `driving` leg to `vehicle`:
+`driving` doubles as "unidentified vehicle-speed run", and a ride no road, street
+or bus route was found for should not wear a car's name. Every confirmed drive has
+its road; of the drives without one nearly all were dark minutes, a jumping fix or
+a train. It keys on `effectiveMode`.
 
 Exact. UNPROVEN; pinned by the `#guard`s.
 -/
@@ -32,7 +32,7 @@ export Verified.Geo.SegmentMerge (effectiveMode)
 /-! ## `resolveVehicleIdentity` -/
 
 def UNIDENTIFIED_VEHICLE_REASON : String :=
-  "unidentified vehicle: a ride still in progress — vehicle speed, but no pass has yet placed it on a road, a bus route or a rail line, so a car cannot be asserted"
+  "unidentified vehicle: vehicle speed, but no pass placed it on a road, a bus route or a rail line, so a car cannot be asserted"
 
 /-- Whether some pass has placed this ride: a matched road, a named street, or
 an identified bus route. All three are read for truthiness, so an empty
@@ -40,16 +40,10 @@ an identified bus route. All three are read for truthiness, so an empty
 def hasVehicleClaim (s : Seg) : Bool :=
   (s.matchedPath.getD #[]).size > 0 || s.wayName.any (· != "") || s.vehicleKind.isSome
 
-/-- Demote the trailing unclaimed `driving` leg to `vehicle`. A leg with a
-segment after it is finished and keeps the cascade's label. No clock, so a
-completed day (ending in a stay or sleep) replays unchanged. -/
+/-- Demote every unclaimed `driving` leg to `vehicle`. -/
 def resolveVehicleIdentity (segments : Array Seg) : Array Seg :=
-  if segments.isEmpty then segments else
-  let lastIdx := segments.size - 1
-  segments.mapIdx fun i s =>
-    if i != lastIdx then s
-    else if effectiveMode s != "driving" then s
-    else if hasVehicleClaim s then s
+  segments.map fun s =>
+    if effectiveMode s != "driving" || hasVehicleClaim s then s
     else { s with refinedMode := some "vehicle", refinedReason := some UNIDENTIFIED_VEHICLE_REASON }
 
 /-! ## Guards -/
@@ -68,12 +62,11 @@ private def iview (out : Array Seg) : Array (Int × Mode × Option Mode × Optio
 private def DEMOTED (startTs : Int) (mode : Mode) : Int × Mode × Option Mode × Option String :=
   (startTs, mode, some "vehicle", some UNIDENTIFIED_VEHICLE_REASON)
 
--- The trailing unclaimed placeholder is demoted (07-12).
+-- The unclaimed placeholder is demoted, a ride under way and a finished one.
 #guard iview (resolveVehicleIdentity #[sg 0 100 "stationary", sg 100 200 "driving"])
   == #[(0, "stationary", none, none), DEMOTED 100 "driving"]
--- A finished ride keeps what the cascade concluded — the two confirmed taxis.
 #guard iview (resolveVehicleIdentity #[sg 100 200 "driving", sg 200 300 "stationary"])
-  == #[(100, "driving", none, none), (200, "stationary", none, none)]
+  == #[DEMOTED 100 "driving", (200, "stationary", none, none)]
 -- Any claim at all exempts it: a matched road, a named street, a bus route.
 #guard iview (resolveVehicleIdentity #[sg 100 200 "driving" (matchedPath := some #[⟨51.52, -38.13, 100⟩])])
   == #[(100, "driving", none, none)]

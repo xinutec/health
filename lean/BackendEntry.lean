@@ -602,8 +602,7 @@ def rawStopOf (e : Json) : Except String Verified.Hsmm.RouteGraph.RawStop := do
 
 -- Raw OSM rows → the `{edges, nodes}` the assemble modes consume.
 --
--- The shell parses WKT and tag JSON and decides nothing: `isUnderground`,
--- `parseLineMemberships`, the 5-dp `nodeKey` that fuses ways meeting at a
+-- The shell parses WKT and tag JSON and decides nothing: `parseLineMemberships`, the 5-dp `nodeKey` that fuses ways meeting at a
 -- junction, and the 150 m station merge are all below.
 private def opBuildWireGraph (j : Json) : Json :=
   let fb (x : Float) : Json := Json.str (toString x.toBits)
@@ -616,9 +615,7 @@ private def opBuildWireGraph (j : Json) : Json :=
     let geom ← (← (← e.getObjVal? "geometry").getArr?).toList.mapM latLonOf
     pure { id := ← (← e.getObjVal? "id").getStr?
          , geometry := geom
-         , name := str? e "name"
-         , subtype := str? e "subtype"
-         , tags := ← tagsOf e }
+         , name := str? e "name" }
   match (do
       let ways ← (← (← j.getObjVal? "ways").getArr?).toList.mapM wayOf
       let stops ← (← (← j.getObjVal? "stops").getArr?).toList.mapM rawStopOf
@@ -632,7 +629,6 @@ private def opBuildWireGraph (j : Json) : Json :=
             , ("geometry", Json.arr ((e.geometry.map fun p =>
                 Json.mkObj [("lat", fb p.lat), ("lon", fb p.lon)]).toArray))
             , ("lineMemberships", Json.arr ((e.lineMemberships.map Json.str).toArray))
-            , ("underground", Json.bool e.underground)
             , ("startNode", Json.str e.startNode)
             , ("endNode", Json.str e.endNode) ]))
       , ("nodes", Json.arr (nodes.map fun n =>

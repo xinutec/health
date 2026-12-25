@@ -563,7 +563,7 @@ def rideEnds (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph)
     (onLine : String → Array (Nat × ChainNode)) (legList : Array Leg)
     (alightAt : Array (Option Nat)) : RideEnds := Id.run do
   let lines := Assemble.namedLines c
-  let any := (List.range lines.size).foldl (fun m i => m ||| (1 <<< i)) 0
+  let any := (1 <<< (lines.size + 1)) - 1
   let waits := Assemble.waitsFor c
   let lineNo := fun (l : String) => ((lines.findIdx? (· == l)).map (· + 1)).getD 0
   let lineOf := legList.map fun (l, li, _) =>
@@ -604,6 +604,11 @@ def rideEnds (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph)
         | none => keys := keys.push k; pure (keys.size - 1)
       key := key.set! (ai * T + e) i
   return { key, keys, lineOf }
+
+/-- `Journey.Tables.linesAt`. -/
+def linesAt (lines : Array String) (stations : Nat) (onLine : String → Array (Nat × ChainNode)) : Array Nat :=
+  lines.zipIdx.foldl (fun out (line, i) => (onLine line).foldl (fun out (si, _) => out.modify si (· ||| 1 <<< i)) out)
+    (Array.replicate stations (1 <<< lines.size))
 
 /-! ## A walk beside a ride in the dark -/
 
@@ -828,6 +833,7 @@ def buildTables (c : Assemble.ModelContext) (T maxJ jI : Nat)
     stationKey := seen.stations.map fun s => (s.name, ((s.places[0]?).map fun n => (n.lat, n.lon)).getD (0, 0))
     boardOf := legList.map fun (_, _, st?) => (st?.map (·.1 + 1)).getD 0
     lineOf := rides.lineOf, endKey := rides.key, endKeys := rides.keys
+    linesAt := linesAt (Assemble.namedLines c) seen.stations.size onLine
     durBaseF := durBase (Assemble.durPriorBase c) maxJ legSlots reps
     openEnd := c.openEnd
     durOpenF := if c.openEnd then durBase (Assemble.durPriorOpen c) maxJ legSlots reps else FloatArray.empty
@@ -855,7 +861,7 @@ private def shows (m : Int) (lats : List Float) : Observation.ObsRow :=
 -- fix leads to either, a dark one only where what is known of its ends allows.
 private def line : Assemble.ModelContext :=
   let edge : RouteModel.RouteEdge :=
-    { id := "1", geometry := [⟨51.5, 0⟩, ⟨51.52, 0⟩], lineMemberships := ["Jubilee Line"], underground := true, startNode := "a", endNode := "b" }
+    { id := "1", geometry := [⟨51.5, 0⟩, ⟨51.52, 0⟩], lineMemberships := ["Jubilee Line"], startNode := "a", endNode := "b" }
   Assemble.buildContext #[] (RouteModel.buildRouteGraphModel #[edge]) [] {} {} none { sigmaW := 8, rho := 0.8, byMode := [] }
 private def stateOf (p : Emissions.State → Bool) : Nat := (line.states.findIdx? p).getD 0
 private def alpha : ChainNode := ⟨"a", 51.5, 0, some "Alpha", ["1"]⟩

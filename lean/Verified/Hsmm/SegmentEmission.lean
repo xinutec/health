@@ -541,12 +541,16 @@ private def logNormalDensity (x mu sigma : Float) : Float :=
   Float.exp (-HALF * z * z) / (x * sigma * SQRT_TWO_PI)
 
 /-- The net-displacement score of a window under mode `mode`'s fitted
-parameters `q`. -/
+parameters `q`, over the minutes between its fixes. A train fills only as many of
+those outside the segment as its usual speed asks for: he waits for it and walks
+from it, and with their minutes counted a ride in the dark is a slow drive. -/
 @[inline] def dispScoreWith (p : Params) (mode : Mode) (q : DispParams) (d : Nat)
     (w : SegmentEvidence.Window) : Float :=
   let slopMin := Float.sqrt w.slopVar / SegmentEvidence.SLOP_SPEED_M_PER_MIN
-  let hours := (Verified.FloatConst.natToFloat d + slopMin) / MIN_PER_H
+  let own := Verified.FloatConst.natToFloat d / MIN_PER_H
+  let all := (Verified.FloatConst.natToFloat d + slopMin) / MIN_PER_H
   let dist := max w.dispM ONE
+  let hours := if mode == .train then min (max own (dist / KM_M / Float.exp q.mu)) all else all
   let main := if mode == .stationary then logNormalDensity dist q.mu q.sigma
     else logNormalDensity (dist / KM_M / hours) q.mu q.sigma / (hours * KM_M)
   Float.log ((ONE - q.eps) * main + q.eps / (p.uMaxKmh * hours * KM_M))

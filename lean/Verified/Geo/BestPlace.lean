@@ -185,29 +185,13 @@ private def named (name _type : String) : String := name
 private def firstPart (s : String) : String :=
   (s.splitOn ",").headD ""
 
-/-- OSM types that must never name a stay (the user's call): street furniture
-is on almost every street, so "waste_basket on Barn Hill" names a stay by
-proximity. Highway classes are `HIGHWAY_CLASSES`, which keep the street. -/
-def UNNAMEABLE_TYPES : List String :=
-  [ -- street furniture: untended, unnamed, everywhere
-    "waste_basket", "bench", "post_box", "bicycle_parking", "drinking_water",
-    "telephone", "recycling", "street_lamp", "waste_disposal", "bollard",
-    "vending_machine", "parking_meter", "clock", "hydrant", "grit_bin" ]
+/-- A venue by its name, else the street, else the neighbourhood. OSM's word for
+a thing without a name is none of these (the user's call): a bench or a picnic
+table is on almost every street, and a road's class is not its name.
 
-/-- OSM highway classes (the user's call): the geocode resolved to the road, so
-the road is kept and only OSM's class word dropped:
-
-    "secondary on First Way"          ->  "First Way"
-    "residential on Caledonian Road"  ->  "Caledonian Road" -/
-def HIGHWAY_CLASSES : List String :=
-  [ "motorway", "trunk", "primary", "secondary", "tertiary", "unclassified",
-    "residential", "service", "living_street", "pedestrian", "track", "road",
-    "footway", "path", "cycleway", "bridleway", "steps" ]
-
-/-- ⚠ A house number is precision a stay centroid cannot support (the user's
+⚠ A house number is precision a stay centroid cannot support (the user's
 call: "area by default, street when confident"). Stays named this way spread
-79-102 m, and where the truth could check the number it was wrong every time.
-The road is kept, as in `HIGHWAY_CLASSES`:
+79-102 m, and where the truth could check the number it was wrong every time:
 
     "Elm Street 187"   ->  "Elm Street"
 
@@ -221,11 +205,8 @@ def placeLabel (r : Result) : String :=
   else if truthy a.building && r.type != "" then a.building.getD ""
   else if truthy a.houseNumber && truthy a.road then a.road.getD ""
   else if truthy a.pedestrian then named (a.pedestrian.getD "") r.type
-  else if HIGHWAY_CLASSES.contains r.type && truthy a.road then a.road.getD ""
-  else if r.type != "" && !UNNAMEABLE_TYPES.contains r.type && truthy a.road then
-    s!"{r.type} on {a.road.getD ""}"
-  else if r.type != "" && !UNNAMEABLE_TYPES.contains r.type && truthy a.neighbourhood then
-    s!"{r.type} in {a.neighbourhood.getD ""}"
+  else if truthy a.road then a.road.getD ""
+  else if truthy a.neighbourhood then a.neighbourhood.getD ""
   else firstPart r.displayName
 
 /-! ## The chain -/
@@ -450,7 +431,6 @@ private def poi (n t s : String) (d : Float) : Poi :=
 private def buildingNoType : Address :=
   { A with building := some "Kings Place", houseNumber := some "90", road := some "York Way" }
 -- The number is precision a stay centroid cannot support; the road survives.
--- See `placeLabel`.
 #guard placeLabel (res "" "building" buildingNoType) == "York Way"
 -- The case this rule exists for: the corpus labelled a flat with the wrong
 -- house number.
@@ -462,23 +442,17 @@ private def buildingNoType : Address :=
   == "Somewhere"
 #guard placeLabel (res "square" "place" { A with pedestrian := some "Granary Square" })
   == "Granary Square"
--- The class is OSM's word, not a person's; the street is what locates the user.
--- See `HIGHWAY_CLASSES`.
+-- The type is OSM's word, not a person's; the street is what locates the user.
 #guard placeLabel (res "residential" "highway" { A with road := some "Caledonian Road" })
   == "Caledonian Road"
--- …and a type that is neither furniture nor a highway class still says both.
-#guard placeLabel (res "attraction" "tourism" { A with road := some "Barn Hill" })
-  == "attraction on Barn Hill"
--- …while furniture says neither, falling through to the display name.
-#guard placeLabel (res "waste_basket" "amenity" { A with road := some "Barn Hill" })
-  != "waste_basket on Barn Hill"
+#guard placeLabel (res "picnic_table" "leisure" { A with road := some "Barn Hill" }) == "Barn Hill"
 #guard placeLabel (res "suburb" "place" { A with neighbourhood := some "Barnsbury" })
-  == "suburb in Barnsbury"
+  == "Barnsbury"
 -- Nothing at all: the first comma-separated part of the display name.
 #guard placeLabel (res "" "" A) == "Somewhere"
 -- An empty field is not a name — truthiness, not presence.
 #guard placeLabel (res "cafe" "amenity" { A with amenity := some "", road := some "York Way" })
-  == "cafe on York Way"
+  == "York Way"
 
 /-! ### The two truthiness rules disagreeing
 

@@ -874,7 +874,8 @@ def atRideTimes (hmm : Array Verified.Geo.PlaceOverride.HmmSeg) :
 
 /-- The decoder's segments as the fold's input, measured from the fixes inside
 each (mean speed, centroid, count). A train keeps `board → alight · line` as
-`wayName` when the chain named both ends, else its line. -/
+`wayName` when the chain named both ends, else its line; a line the decoder has
+no name for is none. -/
 def decoderSegs (hmm : Array Verified.Geo.PlaceOverride.HmmSeg)
     (pts : Array Verified.SpeedFix)
     (places : List (Int × Verified.Geo.PlaceOverride.PlaceLookup) := []) : Array Seg :=
@@ -903,9 +904,9 @@ def decoderSegs (hmm : Array Verified.Geo.PlaceOverride.HmmSeg)
       centroidLon := centre.2 }
   (hmm.mapIdx fun i h =>
     let way := if h.mode != "train" then none
-      else match h.boardStation, h.alightStation, h.lineName with
-        | some b, some a, some l =>
-          some (if l == "unknown_rail" then s!"{b} → {a}" else s!"{b} → {a} · {l}")
+      else match h.boardStation, h.alightStation,
+          h.lineName.filter (!Verified.Hsmm.Emissions.isPlaceholderLine ·) with
+        | some b, some a, some l => some s!"{b} → {a} · {l}"
         | some b, some a, none => some s!"{b} → {a}"
         | _, _, l => l
     -- A wait at a change, from the chain or the decoder, is a stay at the

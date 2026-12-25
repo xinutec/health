@@ -54,7 +54,8 @@ legs sharing the base states' emissions, `Verified/Hsmm/Journey.lean`):
   own too ("A platform wait's own minutes" below). A decoded wait leaves the
   assembler with its station (`boardStation`) and the fold serves it as a stay there.
 - **A change of trains** (`Tables.opens`). Straight after a ride the next ride or
-  wait begins where it ended, and not on a line whose track the first train may
+  wait begins where it ended, or, where no fix shows its end, at a station its
+  line calls at (`linesAt`), and not on a line whose track the first train may
   itself have run on: without a step between them, a second train on the first
   one's track is the first one, standing. Lines on one track read alike to the
   last nat, and the first known one is taken.

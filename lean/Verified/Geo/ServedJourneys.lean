@@ -18,7 +18,7 @@ types are shared.
 ⚠ `isJourneyMode` is not `Eval.Journeys.isMovementMode`: that takes the
 ground-truth `Mode`, which has no `vehicle` or `boat`; this takes the served
 `DayState.mode` (`WireVocab.DAY_STATE_MODES`), which emits both. The guards pin
-them, as no golden day contains them. It is `EpisodeGeometry.MOVING_MODES` plus
+them, as the golden days hardly contain them. It is `EpisodeGeometry.MOVING_MODES` plus
 `train`, whose geometry comes from the route cache.
 -/
 

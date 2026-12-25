@@ -412,7 +412,7 @@ escape hatch (see "What impossible means" under Rule 1).
 
 | Constraint | Hard (the true path) | Soft (the evidence) | Escape hatch | Status |
 |---|---|---|---|---|
-| C1: train triple | A train boards and alights at stations on its line, connected on the line | Which stations a line serves, from the mirrored relations; fix-to-track distance | An unmapped line or station | Planned (proposal Phase 1) |
+| C1: train triple | A train boards and alights at stations on its line, connected on the line | Which stations a line serves, from the mirrored relations; fix-to-track distance | An unmapped line or station | Shipped (`JourneyBuild`: a named line's ride runs from station to station) |
 | C2: walking speed | True walking speed ≤ 12 km/h | GPS speed — a jumping fix is noise, not motion | — | Planned (proposal Phase 2; task #176) |
 | C3: stationary coherence | One place for the whole stay | Fix distance to the place, heavy-tailed | An unknown venue | Planned (proposal Phase 2) |
 | C4: continuity | Adjacent segments share an endpoint — station, place or walkable handoff; no teleport | Where each endpoint is, from fixes and the map | An unmapped station or venue | Planned (proposal Phase 3) |
@@ -420,8 +420,8 @@ escape hatch (see "What impossible means" under Rule 1).
 | Back-to-back train legs share a station | The second leg boards where the first alighted | The station names on each leg | — | Shipped (task #175) |
 
 When a generator constraint is planned but not yet shipped, the
-soft factor that approximates it (e.g. route-rail-evidence
-approximates C1) remains active. Shipping the generator
+soft factor that approximates it (e.g. `geometric-feasibility`
+approximates C4) remains active. Shipping the generator
 constraint retires the soft approximation.
 
 ## The current scorer factor library
@@ -464,8 +464,7 @@ corresponding generator constraint ships, then are retired.
 
 | Factor | Approximates generator constraint | Retired when |
 |---|---|---|
-| `route-rail-evidence` | C1 (train (board, line, alight) triple) | Phase 1 of constraint-first-decoder ships |
-| `line-proximity-factor` | C1 | Phase 1 ships |
+| `line-proximity-factor`, now a rank among lines only | C1 (train (board, line, alight) triple) | Phase 1 of constraint-first-decoder ships |
 | `inner-viterbi-edges` for train-line scoring | C1 | Phase 1 ships |
 | `geometric-feasibility` teleport-speed penalty | C4 (cross-segment continuity) | Phase 3 ships |
 | `route-aware-decoder` (Phase 1 hierarchical Viterbi) | C1 + C4 | Phases 1 + 3 ship |

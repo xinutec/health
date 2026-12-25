@@ -207,8 +207,8 @@ def linesAt (cov : Std.HashMap Int (List String)) (ts : Int) : List String := co
 -- `enumerateTrainCandidates`' reference answer: Alpha—Beta on Test Line.
 private def mkMap {α : Type} (ps : List (String × α)) : Std.HashMap String α :=
   ps.foldl (fun m (k, v) => m.insert k v) {}
-private def way1 : RouteEdge := ⟨"way:1", [⟨51.50, -0.10⟩, ⟨51.525, -0.075⟩], ["Test Line"], true, "nA", "nM"⟩
-private def way2 : RouteEdge := ⟨"way:2", [⟨51.525, -0.075⟩, ⟨51.55, -0.05⟩], ["Test Line"], true, "nM", "nB"⟩
+private def way1 : RouteEdge := ⟨"way:1", [⟨51.50, -0.10⟩, ⟨51.525, -0.075⟩], ["Test Line"], "nA", "nM"⟩
+private def way2 : RouteEdge := ⟨"way:2", [⟨51.525, -0.075⟩, ⟨51.55, -0.05⟩], ["Test Line"], "nM", "nB"⟩
 private def sg : StationGraph := {
   model := RouteModel.buildRouteGraphModel #[way1, way2],
   nodeById := mkMap [("nA", ⟨"nA", 51.50, -0.10, some "Alpha", ["way:1"]⟩),

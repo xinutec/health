@@ -477,7 +477,7 @@ pub async fn hsmm_decode(pool: &MySqlPool, user_id: &str, date: &str) -> Result<
 
 /// The classifier version, declared once. Bumped when a typical day's output
 /// would change: a stored decode of another version is stale and re-decoded.
-pub const CLASSIFIER_VERSION: i32 = 22;
+pub const CLASSIFIER_VERSION: i32 = 23;
 
 /// The main-sleep windows bracketing this day: this morning's (filed under
 /// today) and tonight's (filed under tomorrow). Every main sleep of each date

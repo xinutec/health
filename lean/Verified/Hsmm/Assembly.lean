@@ -8,7 +8,7 @@ import Verified.FloatConst
 Composes the per-cell callbacks from the factors. With
 `EmissionFull.emissionLogProbFull` this is the whole model surface:
 
-* `emission   = base + geometric + routeRail + lineProximity`  — `EmissionFull`.
+* `emission   = base + geometric + lineProximity`  — `EmissionFull`.
 * `entry      = entryPrior`                                    — `entryLogProbFull`.
 * `initial    = 0`                                              — `Entry.initialStateLogProb`.
 * `duration   = trainHopDuration`                              — `durationLogProbFull`.

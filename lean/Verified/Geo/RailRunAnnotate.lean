@@ -2,6 +2,7 @@ import Verified.Geo.SegmentMerge
 import Verified.Geo.RailRuns
 import Verified.Geo.TubeHop
 import Verified.Geo.LineStoppingPattern
+import Verified.Geo.RailAbsorbers
 /-!
 # Labelling an unnamed train
 
@@ -22,7 +23,8 @@ namespace Verified.Geo.RailRunAnnotate
 open Verified.Hsmm.FloatScore (haversineMeters)
 open Verified.Geo.RailRuns (Fix expandTubeLineNames findRunBoardingFix findRunAlightFix)
 open Verified.Geo.TubeHop (NearbyStation pickBestStation rankStations stationTier)
-open Verified.Geo.LineStoppingPattern (RailStopRelation pickLineByStoppingPattern)
+open Verified.Geo.LineStoppingPattern (RailStopRelation pickLineByStoppingPattern intermediateStopCount)
+open Verified.Geo.RailAbsorbers (parseRailWayName)
 
 /-! ## Shapes -/
 
@@ -277,7 +279,9 @@ def resolveRailRunLabel (env : Env) (run : RailRun) (segments : Array Seg)
       | _, _ => b1
     -- A ride boarded at a tube node alights at one: at a shared site the
     -- mainline node can be nearer and name a terminus the line does not reach.
-    let preferEnd := b.subtype.filter (· == "subway")
+    -- And one boarded at a railway station alights at one where the decoder knew
+    -- no line for it: the town's own station under Den Haag Centraal is nearer.
+    let preferEnd := b.subtype.filter fun t => t == "subway" || (t == "rail" && first.wayName.isNone)
     let bestEnd := pickBestStation endStations preferEnd
     match b.station, bestEnd with
     | some startStation, some bestEnd =>
@@ -314,6 +318,16 @@ def resolveRailRunLabel (env : Env) (run : RailRun) (segments : Array Seg)
 
 /-! ## Entry points -/
 
+/-- A label beside the line the decoder rode: its pair only where that line calls
+at both. The fixes either side of a dark ride can lie beyond another one, and name
+a station this line never sees ("Victoria → Wembley Park" on the Metropolitan). -/
+def onTheLine (line? : Option String) (label : String) (railStops : Array RailStopRelation) : String :=
+  match line?.filter (· != ""), parseRailWayName (some label) with
+  | some line, some t =>
+    if (intermediateStopCount line t.board t.alight railStops).isSome
+    then s!"{t.board} → {t.alight} · {line}" else line
+  | _, _ => label
+
 /-- Label each train segment that carries no route (`board → alight`) as a run
     of its own, and touch nothing else: no run grows, no segment merges. With
     the reads it made, in order. -/
@@ -325,7 +339,7 @@ def labelUnnamedTrainsTraced (env : Env) (segments : Array Seg) (points : Array 
       let s := segments[i]
       if s.mode == "train" && !(s.wayName.getD "").contains '→' then
         if let some lbl ← resolveRailRunLabel env ⟨i, i + 1, #[]⟩ segments points railStops then
-          out := out.set! i { s with wayName := some lbl }
+          out := out.set! i { s with wayName := some (onTheLine s.wayName lbl railStops) }
     return out
   act.run #[]
 
@@ -402,6 +416,12 @@ private def ENV : Env :=
 private def RAIL_STOPS : Array RailStopRelation := #[
     { stops := #[⟨some "Ayton", 51.5, (-38.1), 0⟩, ⟨some "Beeston", 51.52, (-38.1), 1⟩, ⟨some "Ceeford", 51.54, (-38.1), 2⟩, ⟨some "Ceedee", 51.55, (-38.1), 3⟩, ⟨some "Deeham", 51.56, (-38.1), 4⟩], lineRef := none, lineName := some "Alpha Line", osmRelationId := 1, routeType := "subway" },
     { stops := #[⟨some "Ceeford", 51.54, (-38.1), 0⟩, ⟨some "Deeham", 51.56, (-38.1), 1⟩], lineRef := none, lineName := some "Gamma Line", osmRelationId := 3, routeType := "subway" }]
+
+-- The decoder's line keeps its own stations, and drops a pair it does not call at.
+#guard onTheLine (some "Alpha Line") "Ayton → Ceeford" RAIL_STOPS == "Ayton → Ceeford · Alpha Line"
+#guard onTheLine (some "Alpha Line") "Ayton → Ceeford · Beta Line" RAIL_STOPS == "Ayton → Ceeford · Alpha Line"
+#guard onTheLine (some "Alpha Line") "Elsewhere → Ceeford" RAIL_STOPS == "Alpha Line"
+#guard onTheLine none "Elsewhere → Ceeford" RAIL_STOPS == "Elsewhere → Ceeford"
 
 /-- Each output segment's window and label. -/
 private def labelsOf (segs : Array Seg) (fixes : Array Fix)

@@ -27,6 +27,8 @@ def journeyReachM : Float := 400
 def STEP_NET_M : Float := 0.6
 def STEP_NET_SD_M : Float := 0.13
 def STEP_REACH_M : Float := 0.82
+/-- Steps a minute at or above which a minute is walked, not pottered through. -/
+def WALKED_SPM : Float := 60
 /-- How many minutes the phone may go on showing the station he left. -/
 def journeyFixStaleMin : Nat := 6
 /-- The most a station far from the fixes costs a leg (nats), and what a named
@@ -60,7 +62,7 @@ def stepsBefore (c : Assemble.ModelContext) (T : Nat) : FloatArray := Id.run do
   let mut sum : Float := 0
   for t in [0:T] do
     let n := ((c.obs[t]?).bind (·.cadence)).getD 0
-    if n ≥ RouteModel.INTERCHANGE_CADENCE_SPM then sum := sum + n
+    if n ≥ WALKED_SPM then sum := sum + n
     out := out.set! (t + 1) sum
   return out
 
@@ -338,7 +340,7 @@ private def edgeOf (before after : List Float) (acc : Float := 5) : Float :=
 
 -- Two lines on one track from A to B; from B on each has its own.
 private def edge (id a b : String) (lines : List String) (la lb : Float) : RouteModel.RouteEdge :=
-  { id, geometry := [⟨la, 0⟩, ⟨lb, 0⟩], lineMemberships := lines, underground := true, startNode := a, endNode := b }
+  { id, geometry := [⟨la, 0⟩, ⟨lb, 0⟩], lineMemberships := lines, startNode := a, endNode := b }
 private def fork : ChainGraph := StationChain.mkChainGraph
   #[edge "1" "a" "m" ["Circle Line", "Metropolitan Line"] 51.50 51.51, edge "2" "m" "b" ["Circle Line", "Metropolitan Line"] 51.51 51.52,
     edge "3" "b" "c" ["Metropolitan Line"] 51.52 51.53, edge "4" "c" "d" ["Circle Line", "Metropolitan Line"] 51.53 51.54]

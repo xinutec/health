@@ -22,11 +22,10 @@ const NARRATIVES: &str = concat!(
     "/../../tests/golden/ground-truth"
 );
 
-const FAMILIES: [&str; 9] = [
+const FAMILIES: [&str; 8] = [
     "base",
     "geometric",
     "gap",
-    "rail",
     "lineProximity",
     "continuity",
     "entry",

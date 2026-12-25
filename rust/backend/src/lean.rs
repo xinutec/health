@@ -2252,9 +2252,8 @@ pub struct WireGraph {
 }
 
 /// Raw OSM rows → the [`WireGraph`], via
-/// `Verified.Hsmm.RouteGraph.buildWireGraph`. Every decision (underground,
-/// line memberships, junction fusion, the 150 m station merge) is Lean's; this
-/// side parses WKT.
+/// `Verified.Hsmm.RouteGraph.buildWireGraph`. Every decision (line memberships,
+/// junction fusion, the 150 m station merge) is Lean's; this side parses WKT.
 pub fn build_wire_graph<T: Serialize>(ways: &[T], stops: &[T]) -> Result<WireGraph> {
     #[derive(Serialize)]
     struct Op<'a, T> {

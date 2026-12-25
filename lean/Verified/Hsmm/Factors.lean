@@ -13,7 +13,6 @@ import Verified.Hsmm.StateSpace
 import Verified.Hsmm.Observation
 import Verified.Hsmm.GpsOutliers
 import Verified.Hsmm.RouteGraph
-import Verified.Hsmm.RouteConnectivity
 import Verified.Hsmm.RouteModel
 import Verified.Hsmm.Continuity
 import Verified.Hsmm.EmissionFull

@@ -443,7 +443,7 @@ tz / WKT / `toFixed` boundary the shell owns:
   { "maxD": n,
     "obs": [{ts, gps:{lat,lon,speedKmh}|null, hr, cadence, hourLocal, dayOfWeekLocal,
               inBed, roadDistM, railDistM, prevGpsFix, nextGpsFix}],
-    "edges": [{id, geometry:[{lat,lon}], lineMemberships:[str], underground, startNode, endNode}],
+    "edges": [{id, geometry:[{lat,lon}], lineMemberships:[str], startNode, endNode}],
     "places": [{id, name, lat, lon, hourProfile:[num]|null, dwell}],
     "coverage": [[ts, [lines]]],                         // ts → generator-vouched lines
     "continuity": {priorPlaceId, priorPlaceCoord:[lat,lon]|null, hoursSince, priorPosterior}|null,
@@ -494,7 +494,6 @@ private def parseEdge (j : Json) : Except String Verified.Hsmm.RouteModel.RouteE
     pure (⟨← jFloatField p "lat", ← jFloatField p "lon"⟩ : Verified.Hsmm.RouteGraph.LatLon)
   let lines ← (← (← j.getObjVal? "lineMemberships").getArr?).mapM (·.getStr?)
   return ⟨← (← j.getObjVal? "id").getStr?, geom.toList, lines.toList,
-    ← (← j.getObjVal? "underground").getBool?,
     ← (← j.getObjVal? "startNode").getStr?, ← (← j.getObjVal? "endNode").getStr?⟩
 
 private def parsePlace (j : Json) :
@@ -906,7 +905,7 @@ private def parseAssemble (j : Json) : Except String (Verified.Hsmm.Assemble.Mod
     | .error _ => dflt
   let weights : Verified.Hsmm.EmissionFull.TermWeights :=
     { base := tw "base" d.base, geometric := tw "geometric" d.geometric, gap := tw "gap" d.gap
-      rail := tw "rail" d.rail, lineProximity := tw "lineProximity" d.lineProximity
+      lineProximity := tw "lineProximity" d.lineProximity
       continuity := tw "continuity" d.continuity, entry := tw "entry" d.entry
       chain := tw "chain" d.chain, duration := tw "duration" d.duration }
   -- Required: the decoder has no form without its record's `segEmission`.
@@ -2326,6 +2325,7 @@ private def journeyChecks (a b : Verified.Hsmm.Journey.Tables) :
     ("durBaseF", sameF a.durBaseF b.durBaseF), ("changeDur", sameF a.changeDur b.changeDur),
     ("standing", (a.standing.map fun s => (s.spread, s.apart, s.reach2)) == (b.standing.map fun s => (s.spread, s.apart, s.reach2))),
     ("stops", (a.stopPre.size == 0) == (b.stopPre.size == 0)),
+    ("linesAt", stationTo.zipIdx.all fun (j?, i) => j?.all fun j => a.linesAt[i]? == b.linesAt[j]?),
     ("pairOk", pairs.all fun (i, j) => pairs.all fun (x, y) =>
       a.pairOk[i * a.legs.size + x]! == b.pairOk[j * b.legs.size + y]!)]
   if let some (what, _) := dayWide.find? (!·.2) then throw s!"day-wide: journey {what}"
@@ -3005,8 +3005,7 @@ report: its fields plus every derived value the job reads. -/
 /-! ## `stationchain` — the chained-triple resolver
 
 Input:
-  { "edges":  [{id, geometry:[{lat,lon}], lineMemberships:[str], underground,
-                startNode, endNode}],
+  { "edges":  [{id, geometry:[{lat,lon}], lineMemberships:[str], startNode, endNode}],
     "nodes":  [{id, lat, lon, stationName, edgeIds}]   -- ORDERED, see below
     "obs":    [ObsRow],
     "segs":   [{startTs, endTs, mode, lineName}],

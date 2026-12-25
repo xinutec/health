@@ -95,10 +95,10 @@ def mkChainGraph (edges : Array RouteEdge) (nodes : Array ChainNode) : ChainGrap
 def chainGraphAt (edges : Array RouteEdge) (stops : List RouteGraph.RawStop) : ChainGraph :=
   let wire : Array RouteGraph.WireEdge := edges.map fun e =>
     { id := e.id, geometry := e.geometry, lineMemberships := e.lineMemberships
-    , underground := e.underground, startNode := e.startNode, endNode := e.endNode }
+    , startNode := e.startNode, endNode := e.endNode }
   let (cut, nodes) := RouteGraph.atStations wire stops
   mkChainGraph
-    (cut.map fun e => ⟨e.id, e.geometry, e.lineMemberships, e.underground, e.startNode, e.endNode⟩)
+    (cut.map fun e => ⟨e.id, e.geometry, e.lineMemberships, e.startNode, e.endNode⟩)
     (nodes.map fun n => ⟨n.id, n.lat, n.lon, n.stationName, n.edgeIds⟩)
 
 /-- Lines with an edge within `STATION_LINE_RADIUS_M` of the node. Membership is
@@ -1368,7 +1368,6 @@ private def edgeOf (i : Nat) : RouteEdge :=
   { id := s!"way:{1000 + i}"
     geometry := [⟨51.5, LONS[i]!⟩, ⟨51.5, LONS[i + 1]!⟩]
     lineMemberships := ["Test Line"]
-    underground := true
     startNode := KEYS[i]!
     endNode := KEYS[i + 1]! }
 

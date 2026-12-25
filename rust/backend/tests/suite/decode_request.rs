@@ -246,8 +246,6 @@ fn the_wire_graph_is_accepted_in_the_encoding_it_is_produced_in() {
                 [backend::fold_payload::bits(51.51), backend::fold_payload::bits(-0.1)],
             ],
             "name": "Central Line",
-            "subtype": "subway",
-            "tags": [["railway", "subway"]],
         })],
         &[],
     )
@@ -275,7 +273,7 @@ fn a_plain_number_coordinate_still_parses() {
     r["edges"] = serde_json::json!([{
         "id": "w1",
         "geometry": [{ "lat": 51.5, "lon": -0.1 }, { "lat": 51.51, "lon": -0.1 }],
-        "lineMemberships": ["Central Line"], "underground": true,
+        "lineMemberships": ["Central Line"],
         "startNode": "n1", "endNode": "n2",
     }]);
     lean::assemble_segments(&r).expect("the plain-number encoding must still parse");
@@ -291,7 +289,7 @@ fn a_string_that_is_not_a_bit_pattern_is_refused_by_name() {
     r["edges"] = serde_json::json!([{
         "id": "w1",
         "geometry": [{ "lat": "51.5", "lon": "-0.1" }],
-        "lineMemberships": [], "underground": false,
+        "lineMemberships": [],
         "startNode": "n1", "endNode": "n2",
     }]);
     let err = lean::assemble_segments(&r).unwrap_err().to_string();

@@ -350,8 +350,6 @@ pub fn request(fx: &Value) -> Result<Value> {
                 "id": format!("{}:{}", l["osm_type"].as_str()?, l["osm_id"].as_str()?),
                 "geometry": geom,
                 "name": l.get("name").cloned().unwrap_or(Value::Null),
-                "subtype": l.get("subtype").cloned().unwrap_or(Value::Null),
-                "tags": tag_pairs(l.get("tags_json")),
             }))
         })
         .collect();

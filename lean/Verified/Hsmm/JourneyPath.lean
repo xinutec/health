@@ -686,10 +686,12 @@ private def paired : Tables :=
 #guard (tableFaults { paired with cell := best paired }).isEmpty
 #guard Float.abs ((best paired).get! (1 * 3 + 2) - (-1 + 2 - 2 + 5 + pairLogPdf 2 2)) < 1e-9
 -- Straight after a ride on line 2 that ended at station 3: line 1 from there,
--- but neither line 2, nor line 1 from elsewhere; on foot from anywhere.
+-- but neither line 2, nor line 1 from elsewhere; on foot from anywhere. After one
+-- whose end no fix shows, line 1 from station 3, where line 2 calls, not from 4.
 private def changing : Tables :=
-  { one with endKeys := #[(0, 0), (3, 2)], boardOf := #[3, 3, 4, 0], lineOf := #[1, 2, 1, 0] }
+  { one with endKeys := #[(0, 0), (3, 2), (0, 2)], linesAt := #[0, 0, 3, 1], boardOf := #[3, 3, 4, 0], lineOf := #[1, 2, 1, 0] }
 #guard (List.range 4).map (changing.opens 1 ·) == [true, false, false, true]
+#guard (List.range 4).map (changing.opens 2 ·) == [true, false, false, true]
 #guard (List.range 4).all (changing.opens 0 ·)
 -- A walk's two legs: one holds a fix, the other none.
 private def onFootTwice : Tables := { one with walk := #[.lit, .dark], nextLit := #[1, 1, 3] }

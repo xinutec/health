@@ -329,7 +329,6 @@ fn ride_request(relations: serde_json::Value) -> serde_json::Value {
                     { "lat": b(51.5), "lon": b(line::LONS[i + 1]) },
                 ],
                 "lineMemberships": [line::NAME],
-                "underground": true,
                 "startNode": line::KEYS[i], "endNode": line::KEYS[i + 1],
             })
         })

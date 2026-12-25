@@ -186,30 +186,8 @@ def neighborCells (lat lon : Float) : List (Int × Int) :=
   (List.range 3).flatMap (fun dy => (List.range 3).map (fun dx =>
     (cy + Int.ofNat dy - 1, cx + Int.ofNat dx - 1)))
 
-/-! ## Per-edge attributes
-
-Whether an edge is underground, and its length.
--/
-
 -- Great-circle metres: the place snap's formula, one definition for both.
 export Verified.Hsmm.FloatScore (haversineMeters)
-
-/-- An OSM `layer` value as a number: an optional
-minus sign and digits. Anything else would be `NaN`, and every comparison with
-`NaN` is false, modelled here as `none`. -/
-private def jsIntegerLayer? (s : String) : Option Float :=
-  let (neg, digits) := if s.startsWith "-" then (true, s.drop 1) else (false, s)
-  if digits.isEmpty || !digits.all Char.isDigit then none
-  else some (if neg then -(Float.ofNat digits.toNat!) else Float.ofNat digits.toNat!)
-
-/-- Whether an OSM way runs below the surface: any `tunnel` other than `"no"`
-(so `tunnel=building_passage` counts), a negative `layer` (unparseable is not),
-`covered=yes`, `subway=yes`, or `subtype=subway`. -/
-def isUnderground (tags : List (String × String)) (subtype : Option String) : Bool :=
-  let get (k : String) : Option String := (tags.find? (·.1 == k)).map (·.2)
-  if (get "tunnel").any (· != "no") then true
-  else if (get "layer").any (fun l => (jsIntegerLayer? l).any (· < 0)) then true
-  else get "covered" == some "yes" || get "subway" == some "yes" || subtype == some "subway"
 
 /-- Total length (m) of a polyline, the haversine sum over its legs; 0 under two
 vertices, a case `buildWireGraph` never reaches. -/
@@ -219,31 +197,6 @@ def geometryLengthM (geom : List LatLon) : Float :=
   | a0 :: rest =>
     (rest.foldl (fun (acc : Float × LatLon) b =>
       (acc.1 + haversineMeters acc.2.lat acc.2.lon b.lat b.lon, b)) (0, a0)).1
-
--- Recorded `attrs` values.
-private def undergroundOf (tunnel layer covered subway subtype : Option String) : Bool :=
-  isUnderground
-    ([("tunnel", tunnel), ("layer", layer), ("covered", covered), ("subway", subway)].filterMap
-      (fun (k, v) => v.map (k, ·)))
-    subtype
-
-#guard undergroundOf (some "yes") none none none none == true
--- Any non-"no" tunnel value counts.
-#guard undergroundOf (some "building_passage") none none none none == true
-#guard undergroundOf (some "no") none none none none == false
-#guard undergroundOf none (some "-1") none none none == true
-#guard undergroundOf none (some "1") none none none == false
--- `Number("not-a-number")` is NaN, and `NaN < 0` is false.
-#guard undergroundOf none (some "not-a-number") none none none == false
-#guard undergroundOf none none (some "yes") none none == true
--- `covered` and `subway` test equality with "yes", unlike `tunnel`'s "≠ no" —
--- so a third value separates the two rules, and only these two guards do.
-#guard undergroundOf none none (some "no") none none == false
-#guard undergroundOf none none (some "roof") none none == false
-#guard undergroundOf none none none (some "yes") none == true
-#guard undergroundOf none none none (some "maybe") none == false
-#guard undergroundOf none none none none (some "subway") == true
-#guard undergroundOf none none none none none == false
 
 private def track : List LatLon := [⟨51.52, -0.13⟩, ⟨51.53, -0.13⟩, ⟨51.53, -0.11⟩]
 
@@ -255,18 +208,16 @@ private def track : List LatLon := [⟨51.52, -0.13⟩, ⟨51.53, -0.13⟩, ⟨5
 
 /-! ## Assembling the wire graph from raw OSM rows
 
-Per edge `{id, geometry, lineMemberships, underground, startNode, endNode}`, per
+Per edge `{id, geometry, lineMemberships, startNode, endNode}`, per
 node `{id, lat, lon, stationName, edgeIds}`: only what `parseAssemble` needs;
 `buildRouteGraphModel` rebuilds the cell index and lengths. Rust parses the WKT;
-underground, line membership, node keying and station merge happen here. -/
+line membership, node keying and station merge happen here. -/
 
 /-- One OSM way as the shell hands it over. -/
 structure RawWay where
   id : String
   geometry : List LatLon
   name : Option String
-  subtype : Option String
-  tags : List (String × String)
   deriving Inhabited
 
 /-- One OSM point that might be a station. -/
@@ -381,7 +332,6 @@ structure WireEdge where
   id : String
   geometry : List LatLon
   lineMemberships : List String
-  underground : Bool
   startNode : String
   endNode : String
   deriving Inhabited
@@ -460,7 +410,6 @@ def buildWireGraph (ways : List RawWay) (stops : List RawStop) :
       edges.push
         { id := w.id, geometry := w.geometry
         , lineMemberships := parseLineMemberships w.name
-        , underground := isUnderground w.tags w.subtype
         , startNode := nodeKey first.lat first.lon, endNode := nodeKey last.lat last.lon }
     | _, _ => edges) #[]
   (edges, nodesOf edges stops)
@@ -528,8 +477,7 @@ def atStations (edges : Array WireEdge) (stops : List RawStop) : Array WireEdge 
 /-! ### `buildWireGraph` -/
 
 private def W (id : String) (pts : List (Float × Float)) (nm : Option String) : RawWay :=
-  { id := id, geometry := pts.map (fun (a, b) => ⟨a, b⟩), name := nm
-  , subtype := some "subway", tags := [] }
+  { id := id, geometry := pts.map (fun (a, b) => ⟨a, b⟩), name := nm }
 
 private def twoWays : List RawWay :=
   [ W "way:1" [(51.50000, -0.10000), (51.51000, -0.09000)] (some "Jubilee Line")

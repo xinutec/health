@@ -1,17 +1,14 @@
 import Verified.Hsmm.RouteGraph
-import Verified.Hsmm.RouteConnectivity
 import Verified.Hsmm.FloatScore
 import Verified.Hsmm.Emissions
 import Verified.Hsmm.Observation
 import Verified.Hsmm.LineProximity
 import Verified.Hsmm.ChainContext
 /-!
-# Route-graph model and the route-rail factor
+# Route-graph model and the factors read off it
 
-Composes the route-graph primitives (`edgesNearIdx`, `pathExistsOnLine`,
-`pointToPolylineMeters`, line memberships, `haversine`) into the route-rail
-emission term: lines present and underground at each bookend fix, and per-line
-connectivity.
+The day's railway edges, indexed by cell, and what the decoder asks of them:
+the lines near a fix (`minuteLines`) and how far a place lies from a line.
 
 Rust supplies parsed edges with their node ids; everything after is Lean, with
 no caches. UNPROVEN; pinned by the `#guard`s.
@@ -24,22 +21,12 @@ open Verified.Hsmm.FloatScore (haversineMeters)
 open Verified.Hsmm.Emissions (Mode State)
 open Verified.Hsmm.Observation (ObsRow Fix)
 
-def EDGE_PROXIMITY_M : Float := 600
-def MIN_GAP_DURATION_S : Int := 300
-def MAX_GAP_DURATION_S : Int := 5400
-def MIN_GAP_DISTANCE_M : Float := 1000
-def UNDERGROUND_BOOST : Float := 3.5
-/-- Steps a minute at or above which a dark minute inside a GPS gap is a
-    WALKED minute. -/
-def INTERCHANGE_CADENCE_SPM : Float := 60
-
 /-- A parsed route edge with the attributes the factors read. Node ids are the
     shell's `toFixed` topology keys (opaque here). -/
 structure RouteEdge where
   id : String
   geometry : List LatLon
   lineMemberships : List String
-  underground : Bool
   startNode : String
   endNode : String
   deriving Inhabited
@@ -48,7 +35,6 @@ structure RouteGraphModel where
   edges : Array RouteEdge
   /-- Edge indices per cell, typed to `edges` so a lookup needs no bound check. -/
   cellIndex : Std.HashMap (Int × Int) (Array (Fin edges.size))
-  nodeEdges : Std.HashMap String (List String)
 
 private def appendDistinct (xs : List String) (x : String) : List String :=
   if xs.contains x then xs else xs ++ [x]
@@ -59,15 +45,11 @@ def edgeCells (e : RouteEdge) : List (Int × Int) :=
     let c := cellOf p.lat p.lon
     if acc.contains c then acc else acc ++ [c]) []
 
-/-- Build the spatial (cell) + adjacency (node→edges) indices from parsed edges. -/
+/-- Build the spatial (cell) index from parsed edges. -/
 def buildRouteGraphModel (edges : Array RouteEdge) : RouteGraphModel :=
   let cellIndex := (List.finRange edges.size).foldl (fun idx i =>
     (edgeCells edges[i]).foldl (fun idx c => idx.alter c fun o => some ((o.getD #[]).push i)) idx) {}
-  let nodeEdges := (List.finRange edges.size).foldl (fun ne i =>
-    let e := edges[i]
-    let ne := ne.insert e.startNode (appendDistinct (ne.getD e.startNode []) e.id)
-    ne.insert e.endNode (appendDistinct (ne.getD e.endNode []) e.id)) {}
-  { edges, cellIndex, nodeEdges }
+  { edges, cellIndex }
 
 /-- Edge indices whose geometry passes within `radiusM` of `(lat, lon)` (grid
     scan, dedup, first-seen order). -/
@@ -78,116 +60,9 @@ def edgesNearIdx (g : RouteGraphModel) (lat lon radiusM : Float) : Array (Fin g.
       else if pointToPolylineMeters lat lon g.edges[i].geometry ≤ radiusM then (st.1.push i, st.2.push i)
       else (st.1, st.2.push i)) st) (#[], #[])).1
 
-/-- Lines present near a fix, and which of them have an underground edge there. -/
-structure FixLineEvidence where
-  linesPresent : List String
-  linesUnderground : List String
-
-def computeFixLineEvidence (g : RouteGraphModel) (lat lon : Float) : FixLineEvidence :=
-  (edgesNearIdx g lat lon EDGE_PROXIMITY_M).foldl (fun ev i =>
-    let e := g.edges[i]
-    e.lineMemberships.foldl (fun ev line =>
-      { linesPresent := appendDistinct ev.linesPresent line,
-        linesUnderground := if e.underground then appendDistinct ev.linesUnderground line
-                            else ev.linesUnderground }) ev)
-    { linesPresent := [], linesUnderground := [] }
-
-/-- Ids of edges near a fix that carry `line` (BFS start/goal sets). -/
-def edgesNearOnLine (g : RouteGraphModel) (line : String) (lat lon : Float) : List String :=
-  (edgesNearIdx g lat lon EDGE_PROXIMITY_M).toList.filterMap (fun i =>
-    let e := g.edges[i]
-    if e.lineMemberships.contains line then some e.id else none)
-
-/-- The BFS view of the model (edge endpoints + memberships + node adjacency). -/
-def toConnGraph (g : RouteGraphModel) : RouteConnectivity.Graph :=
-  let endpoints := g.edges.foldl (fun m e => m.insert e.id [e.startNode, e.endNode]) {}
-  let lines := g.edges.foldl (fun m e => m.insert e.id e.lineMemberships) {}
-  { endpoints, lines, nodeEdges := g.nodeEdges }
-
-/-- The part of an observation `routeRailEvidence` reads: fix present, and the
-    fixes bracketing the minute. Every minute of one fixless gap shares it, so
-    the model build memoises on it. -/
-def railKey (o : ObsRow) : Bool × Option Int × Option Int :=
-  -- A bracketing fix is the minute aggregate at its timestamp, so the
-  -- timestamp names it.
-  (o.gps.isSome, o.prevGpsFix.map (·.ts), o.nextGpsFix.map (·.ts))
-
-/-- `buildRouteRailEvidence`'s per-state verdict, with the route-graph facts
-    computed in Lean. `isCovered` (train-generator coverage) stays caller-side. -/
-def routeRailEvidence (g : RouteGraphModel) (cg : RouteConnectivity.Graph)
-    (s : State) (o : ObsRow) (isCovered : Bool)
-    (walkedBefore walkedAfter : Bool := false) : Float :=
-  if s.mode != .train then 0.0
-  else if isCovered then 0.0
-  else match s.lineName with
-    | none => 0.0
-    | some line =>
-      if Verified.Hsmm.Emissions.isPlaceholderLine line then 0.0
-      else if o.gps.isSome then 0.0
-      else match o.prevGpsFix, o.nextGpsFix with
-        | some prev, some next =>
-          if next.ts - prev.ts < MIN_GAP_DURATION_S then 0.0
-          else if next.ts - prev.ts > MAX_GAP_DURATION_S then 0.0
-          else if haversineMeters prev.lat prev.lon next.lat next.lon < MIN_GAP_DISTANCE_M then 0.0
-          else
-            -- A walked minute inside a dark gap is an interchange. A ride minute
-            -- then reaches only the bookend on its side of the walk, so the line
-            -- must be present and underground there alone, and end-to-end
-            -- connectivity is not asked. A minute walked on both sides keeps
-            -- the whole-gap rule, or the first ride loses its mode.
-            let pe := computeFixLineEvidence g prev.lat prev.lon
-            let ne := computeFixLineEvidence g next.lat next.lon
-            let lineAt := fun (e : FixLineEvidence) =>
-              e.linesPresent.contains line && e.linesUnderground.contains line
-            match walkedBefore, walkedAfter with
-            | true, false => if lineAt ne then UNDERGROUND_BOOST else 0.0
-            | false, true => if lineAt pe then UNDERGROUND_BOOST else 0.0
-            | _, _ =>
-              if !(lineAt pe) || !(lineAt ne) then 0.0
-              else if !RouteConnectivity.pathExistsOnLine cg line
-                        (edgesNearOnLine g line prev.lat prev.lon)
-                        (edgesNearOnLine g line next.lat next.lon) then 0.0
-              else UNDERGROUND_BOOST
-        | _, _ => 0.0
-
--- `buildRouteRailEvidence` over a built graph, reference values.
-private def edge (id : String) (g : List LatLon) (ug : Bool) (n1 n2 : String) : RouteEdge :=
-  ⟨id, g, ["Test Line"], ug, n1, n2⟩
-
--- Two underground "Test Line" edges sharing node "nMid" → one connected path.
-private def connModel : RouteGraphModel := buildRouteGraphModel #[
-  edge "way:1" [⟨51.50, -0.10⟩, ⟨51.525, -0.075⟩] true "nA" "nMid",
-  edge "way:2" [⟨51.525, -0.075⟩, ⟨51.55, -0.05⟩] true "nMid" "nB"]
-private def connCg : RouteConnectivity.Graph := toConnGraph connModel
-
--- Same bookends, but the two underground edges share no node → not connected.
-private def disconnModel : RouteGraphModel := buildRouteGraphModel #[
-  edge "way:1" [⟨51.50, -0.101⟩, ⟨51.501, -0.099⟩] true "d1a" "d1b",
-  edge "way:3" [⟨51.55, -0.051⟩, ⟨51.551, -0.049⟩] true "d3a" "d3b"]
-private def disconnCg : RouteConnectivity.Graph := toConnGraph disconnModel
-
--- Connected geometry but surface (not underground).
-private def surfModel : RouteGraphModel := buildRouteGraphModel #[
-  edge "way:1" [⟨51.50, -0.10⟩, ⟨51.525, -0.075⟩] false "sA" "sMid",
-  edge "way:2" [⟨51.525, -0.075⟩, ⟨51.55, -0.05⟩] false "sMid" "sB"]
-private def surfCg : RouteConnectivity.Graph := toConnGraph surfModel
-
-private def obs : ObsRow :=
-  { ts := 1600, gps := none, hr := none, cadence := none, hourLocal := 0, dayOfWeekLocal := 0,
-    inBed := false, roadDistM := none, railDistM := none, prevGpsFix := some ⟨1000, 51.50, -0.10⟩, nextGpsFix := some ⟨1600, 51.55, -0.05⟩ }
-private def shortObs : ObsRow := { obs with nextGpsFix := some ⟨1200, 51.55, -0.05⟩ }
-private def train : State := ⟨.train, none, some "Test Line"⟩
-
-#guard routeRailEvidence connModel connCg train obs false == 3.5      -- connected underground
-#guard routeRailEvidence disconnModel disconnCg train obs false == 0  -- no L path
-#guard routeRailEvidence surfModel surfCg train obs false == 0        -- surface, not underground
-#guard routeRailEvidence connModel connCg train shortObs false == 0   -- gap 200s < 300
-#guard routeRailEvidence connModel connCg train obs true == 0         -- generator-covered
-#guard routeRailEvidence connModel connCg ⟨.walking, none, none⟩ obs false == 0  -- not train
-
 /-! ## Line-proximity factor over the model
 
-The other GPS-present train term: a boost when the fix is on the line's
+A train's term at a minute with a fix: a boost when the fix is on the line's
 corridor, a penalty when the line is modelled but the fix is off it or nearer a
 road. `lineModeled` and `lineNear` (an edge within `NEAR_M`) come from the graph;
 the decision is `LineProximity.lineProximityFactor`. -/
@@ -237,7 +112,8 @@ def lineProximityFactor (g : RouteGraphModel) (modeledLines : List String)
 
 -- `buildLineProximityFactor`'s reference decisions.
 private def lpModel : RouteGraphModel := buildRouteGraphModel #[
-  edge "way:1" [⟨51.50, -0.101⟩, ⟨51.50, -0.099⟩] false "lA" "lB"]
+  ⟨"way:1", [⟨51.50, -0.101⟩, ⟨51.50, -0.099⟩], ["Test Line"], "lA", "lB"⟩]
+private def train : State := ⟨.train, none, some "Test Line"⟩
 private def lpLines : List String := linesInGraph lpModel
 
 /-- GPS-present observation at `(lat, lon)` with given road/rail proximity. -/
@@ -478,7 +354,7 @@ def chainContext (edgesByLine : Std.HashMap String (List LineEdge))
 
 -- `buildChainContext`'s reference decisions and values.
 private def ccModel : RouteGraphModel := buildRouteGraphModel #[
-  edge "way:1" [⟨51.50, -0.101⟩, ⟨51.50, -0.099⟩] false "cA" "cB"]
+  ⟨"way:1", [⟨51.50, -0.101⟩, ⟨51.50, -0.099⟩], ["Test Line"], "cA", "cB"⟩]
 private def ccEdgesByLine : Std.HashMap String (List LineEdge) := buildEdgesByLine ccModel
 private def ccPlaces : Std.HashMap Int (Float × Float) :=
   (({} : Std.HashMap Int (Float × Float)).insert 1 (51.50, -0.10)).insert 2 (51.60, -0.20)

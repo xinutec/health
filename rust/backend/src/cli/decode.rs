@@ -666,7 +666,7 @@ async fn ways_along(
     let mut parts = vec![track];
     while let Some(part) = parts.pop() {
         let rows = sqlx::query(
-            "SELECT osm_type, osm_id, name, subtype, tags_json, ST_AsText(geom) AS wkt \
+            "SELECT osm_type, osm_id, name, ST_AsText(geom) AS wkt \
              FROM osm_lines WHERE feature_type = 'railway' \
                AND MBRIntersects(geom, ST_GeomFromText(?, 4326)) LIMIT ?",
         )
@@ -735,8 +735,6 @@ pub(crate) async fn route_graph_rows(
             "id": format!("{ty}:{id}"),
             "geometry": geom,
             "name": r.try_get::<Option<String>, _>("name")?,
-            "subtype": r.try_get::<Option<String>, _>("subtype")?,
-            "tags": tag_pairs(r.try_get::<Option<String>, _>("tags_json")?.as_deref()),
         }))?);
     }
 
