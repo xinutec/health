@@ -54,7 +54,7 @@ android/
 │   └── src/main/
 │       ├── AndroidManifest.xml                   # INTERNET; single launcher activity
 │       ├── kotlin/org/xinutec/health/MainActivity.kt  # the WebView
-│       └── res/                                  # launcher icon (pink heart), theme, strings
+│       └── res/                                  # launcher icon (pink heart), strings
 ├── build.gradle.kts · settings.gradle.kts · gradle/   # project scaffolding
 └── gradlew                                       # borrows ~/Code/recall#android for the SDK
 ```
