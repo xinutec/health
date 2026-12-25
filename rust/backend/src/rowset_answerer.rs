@@ -762,7 +762,7 @@ impl<S: RowSource> OsmAnswerer<S> {
                 Ok(Some(json!([lat, lon, key_radius, shaped])))
             }
 
-            // Stops and entrances near a dwell, for `annotateBusEvidence`, at
+            // Stops near the wait before a drive, for `annotateBusWaits`, at
             // the key's radius (`Bus.TRANSIT_QUERY_RADIUS_M`).
             "transitStops" => {
                 let radius = match p.get(2) {

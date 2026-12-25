@@ -175,26 +175,10 @@ def POST_TRANSIT_ALIGHT_SPEED_KMH : Float := 5
 at a station, not the user getting off. -/
 def MID_RIDE_DWELL_RESUME_S : Int := 120
 
-/-- The fix nearest `t` in time, the first on a tie (the index is in the key, so
-the order is total).
-
-The turnaround arms use this instead of scanning: on the platform the rider is
-already back past the outermost point, so a scan walks through the interchange
-and names a station from the other direction. The split pass chose this
-boundary from the whole leg. -/
-def nearestByTs (points : Array Fix) (t : Int) : Option Fix :=
-  let keyed := points.mapIdx fun i p => (p, i)
-  ((keyed.toList.mergeSort fun a b =>
-    let da := (a.1.ts - t).natAbs
-    let db := (b.1.ts - t).natAbs
-    if da != db then da < db else a.2 ≤ b.2).head?).map (·.1)
-
 /-- The fix at which a ride ended: the first slow fix after `endTs` not followed
 within 120 s by transit speed, preferring under 5 km/h, then under 15, then the
 first fix after the ride (it ran off the end of the data). -/
-def findRunAlightFix (points : Array Fix) (endTs : Int)
-    (endsAtTurnaround : Bool := false) : Option Fix :=
-  if endsAtTurnaround then nearestByTs points endTs else
+def findRunAlightFix (points : Array Fix) (endTs : Int) : Option Fix :=
   let findSustained (pred : Fix → Bool) : Option Fix :=
     (points.filter fun p => p.ts > endTs && pred p).find? fun p =>
       let cutoff := p.ts + MID_RIDE_DWELL_RESUME_S
@@ -207,16 +191,19 @@ def findRunAlightFix (points : Array Fix) (endTs : Int)
 classifier's `startTs` is often late (a stop-and-go platform sequence averages
 into the preceding walk); then the latest non-transit fix at or before
 `startTs`, skipping a surfacing subway's mid-train readings; then any fix. -/
-def findRunBoardingFix (points : Array Fix) (startTs : Int)
-    (startsAtTurnaround : Bool := false) : Option Fix :=
-  -- As for the alight: a run cut at a turnaround boards there, or the walkback
-  -- crosses the cut and names a station passed on the way out.
-  if startsAtTurnaround then nearestByTs points startTs else
+def findRunBoardingFix (points : Array Fix) (startTs : Int) : Option Fix :=
   let lastWhere (pred : Fix → Bool) : Option Fix :=
     (points.filter pred).back?
   (findBoardingPlatformFix points startTs).orElse fun _ =>
     (lastWhere fun p => p.ts ≤ startTs && p.speedKmh < POST_TRANSIT_SPEED_KMH).orElse fun _ =>
       lastWhere fun p => p.ts ≤ startTs
+
+/-- The fixes a ride's end is read off: those between it and the next ride on that
+side, or all of them where none lies between. One beyond says where that ride
+began or ended. -/
+def besideRide (points : Array Fix) (from_ to : Int) : Array Fix :=
+  let own := points.filter fun p => p.ts ≥ from_ && p.ts ≤ to
+  if own.isEmpty then points else own
 
 /-! ## Guards -/
 

@@ -106,7 +106,7 @@ load-bearing for geometry: a run that loses its `· <line>` suffix keys
 a different route than the same journey labelled with it, and a
 labelling failure downgrades the drawn line to raw GPS — whose
 alight-side reacquire tail can cut across buildings at street level.
-One measured cause: `resolveRailRunLabel`'s line intersection used the
+One measured cause: `resolveRideLabel`'s line intersection used the
 raw endpoint fixes, and an off-corridor street-reacquire fix returns no
 lines at all, emptying the intersection. The labeller now retries the
 intersection at the *resolved stations' own node coordinates*

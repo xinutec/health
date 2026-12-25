@@ -385,45 +385,6 @@ def alightAfterHold (e : Env) (segs : Array Seg) : Array Seg := Id.run do
         | none => why) }
   return out
 
-/-- How far from its last fix a ride's labelled alight may lie and still be
-where it ended: past a dark stretch of tunnel the last fix trails the train. -/
-def ALIGHT_FAR_M : Float := 5000
-/-- The last fix must be this close to the ride's end to say where it ended. -/
-def ALIGHT_LAST_FIX_MAX_S : Int := 120
-
-/-- A ride whose last fix is nowhere near its labelled alight alights at the
-mainline station nearest that fix: a merge extending a train forward keeps the
-first leg's label, so a long stand at an intermediate station read as the end.
-The line stays only when it serves the new alight. -/
-def alightAtLastFix (e : Env) (segs : Array Seg) : Array Seg := Id.run do
-  let mut out := segs
-  for i in [0 : out.size] do
-    let some s := out[i]? | continue
-    if Verified.Geo.SegmentMerge.effectiveMode s != "train" then continue
-    let some rail := Verified.Geo.RailAbsorbers.parseRailWayName s.wayName | continue
-    let some last := (e.points.filter (fun p => p.ts ≥ s.startTs && p.ts ≤ s.endTs)).back? | continue
-    if s.endTs - last.ts > ALIGHT_LAST_FIX_MAX_S then continue
-    -- Where the label puts the alight: the line's own station, so no new ask.
-    let some line := rail.line | continue
-    let some labelled := (e.stationsOnLine line).find? (·.name == rail.alight) | continue
-    if Verified.Hsmm.FloatScore.haversineMeters last.lat last.lon labelled.lat labelled.lon
-        ≤ ALIGHT_FAR_M then continue
-    let R := Verified.Geo.RailRunAnnotate.RAIL_RUN_STATION_RADIUS_M
-    let near := (e.nearbyStations last.lat last.lon R).filter fun n =>
-      n.distanceM ≤ R && Verified.Geo.TransitPlace.isMainlineNode n
-    let some st := (near.insertionSort (·.distanceM < ·.distanceM))[0]? | continue
-    if st.name == rail.board then continue
-    let line := if (e.stationsOnLine line).any (·.name == st.name) then some line else none
-    let why := s!"alights at {st.name}, {toString (Verified.JsNum.jsRound st.distanceM).toInt64.toInt} m from the ride's last fix (was {rail.alight})"
-    out := out.set! i { s with
-      wayName := some (match line with
-        | some l => s!"{rail.board} → {st.name}{Verified.Geo.Worldline.RAIL_LINE_SEP}{l}"
-        | none => s!"{rail.board} → {st.name}")
-      refinedReason := some (match s.refinedReason with
-        | some r => if r == "" then why else s!"{r}; {why}"
-        | none => why) }
-  return out
-
 /-! ## The passes
 
 Execution order. Several passes exist only because they run after another;
@@ -444,21 +405,15 @@ def passes (e : Env) : Array Pass := #[
   ("walkDwell", fun segs =>
     Dwell.splitWalksOnDwell segs e.points e.feasSteps e.nameStay),
 
-  -- A walk out of a stay begins at its first stepped minute: a stepless head
-  -- is still the stay (07-15, after the hospital). Lean-only.
-  ("staySteplessDeparture", fun segs =>
-    StepDeparture.claimSteplessDepartures segs e.points e.feasSteps),
-
   -- Attach the precomputed track geometry to each train run whose route is in
   -- the cache. One indexed lookup, purely additive — the raw track is untouched.
   ("railSnap", fun segs =>
     Verified.Geo.RailReconcile.annotateSnappedPaths segs e.railRouteCache),
 
-  -- A refined-driving leg whose boarding wait and mid-leg dwells coincide with
-  -- bus_stop nodes is a bus. After all mode refinement, so it judges the final
-  -- driving legs.
-  ("busEvidence", fun segs =>
-    Verified.Geo.Bus.annotateBusEvidence segs e.geoFixes.toList e.transitStops),
+  -- A drive he waited for at a bus stop is a bus. After all mode refinement, so
+  -- it judges the final driving legs.
+  ("busWait", fun segs =>
+    Verified.Geo.Bus.annotateBusWaits segs e.geoFixes.toList e.transitStops),
 
   -- Anchor a leg's boarding wait (or first fix) and last fix to a mirrored
   -- route's stops and name the bus: catches short rides too few dwells score.
@@ -504,7 +459,6 @@ def passes (e : Env) : Array Pass := #[
   -- The first stay after a train is at the station it alighted at.
   ("alightStayLabel", fun segs => alightStayLabels e segs),
   ("alightAfterHold", fun segs => alightAfterHold e segs),
-  ("alightAtLastFix", fun segs => alightAtLastFix e segs),
   -- After every pass that names a ride or a wait: a change is read off both.
   ("changesOfTrains", fun segs => changesOfTrains e segs),
 
@@ -747,16 +701,6 @@ private def DWELL : Env := { NO_LOOKUPS with points := dwellTrack }
 #guard fires DWELL "walkDwell" #[wk 0 1200]
 #guard (runNamed DWELL "walkDwell" #[wk 0 1200]).map (·.mode) == #["walking", "stationary", "walking"]
 
--- A stay, then a "walk" whose first 300 s have no stepped minute (the stay had
--- step data, 5/min) before 95 steps/min from 1500: the stay runs to 1500.
-private def STEPLESS : Env :=
-  { NO_LOOKUPS with points := dwellTrack
-                    steps := #[{ ts := 1100, steps := 5 }] ++
-                      (Array.range 20).map fun k => { ts := 1500 + 60 * Int.ofNat k, steps := 95 } }
-
-#guard (runNamed STEPLESS "staySteplessDeparture" #[st 0 1200, wk 1200 3000]).map (·.startTs) ==
-  #[0, 1500]
-
 -- A ride labelled to V whose last fix (at V) is held 300 s, the next fresh fix
 -- 100 m from M: it alights at M. Held 120 s, or fresh nearer V, it does not.
 private def holdLine : Array LineStation :=
@@ -771,23 +715,6 @@ private def holdRide : Seg := { tr 0 1000 (some "B → V · L") with }
 #guard (runNamed (HOLD 300 100) "alightAfterHold" #[holdRide]).map (·.wayName) == #[some "B → M · L"]
 #guard !fires (HOLD 120 100) "alightAfterHold" #[holdRide]
 #guard !fires (HOLD 300 450) "alightAfterHold" #[holdRide]
-
--- A ride labelled to V whose last fix, at its end, is 497 km from V and 239 m
--- from a mainline T: it alights at T, and line L, which does not reach T, goes.
--- V within reach, a Métro node, or a last fix long before the end: it does not.
-private def lastAt (endFixTs : Int) (stations : Array TubeHop.NearbyStation)
-    (vM : Float := 497000) : Env :=
-  { NO_LOOKUPS with
-    points := #[{ ts := 0, lat := lat0, lon := lon0, speedKmh := 200 },
-                { ts := endFixTs, lat := lat0, lon := lon0, speedKmh := 20 }]
-    nearbyStations := fun _ _ r => stations.filter (·.distanceM ≤ r)
-    stationsOnLine := fun _ => #[⟨"V", lat0 - vM * mlat, lon0⟩] }
-private def terminus : TubeHop.NearbyStation := { name := "T", subtype := "rail", distanceM := 239 }
-private def longRide : Seg := tr 0 1000 (some "B → V · L")
-#guard (runNamed (lastAt 1000 #[terminus]) "alightAtLastFix" #[longRide]).map (·.wayName) == #[some "B → T"]
-#guard !fires (lastAt 1000 #[terminus] (vM := 1500)) "alightAtLastFix" #[longRide]
-#guard !fires (lastAt 1000 #[{ terminus with subtype := "subway" }]) "alightAtLastFix" #[longRide]
-#guard !fires (lastAt 800 #[terminus]) "alightAtLastFix" #[longRide]
 
 /-- A road-vehicle leg at a bus's pace: the matcher reads `seg.avgSpeed`, and
 `dr`'s 45 km/h is too fast to be a bus (0.24 against a 0.6 floor). -/
@@ -871,7 +798,7 @@ private def BUSEV : Env :=
     points := busEvidenceTrack
     transitStops := fun _ _ _ => #[{ subtype := "bus_stop", distanceM := 10 }] }
 
-#guard fires BUSEV "busEvidence" #[bus 300 1200]
+#guard fires BUSEV "busWait" #[bus 300 1200]
 
 -- A tube ride mined out of the walk that swallowed it.
 
@@ -885,7 +812,7 @@ def unwitnessed : Array String :=
 def witnessed : Array String :=
   (passNames NO_LOOKUPS).filter fun n => !unwitnessed.contains n
 
-#guard witnessed.size == 18
+#guard witnessed.size == 16
 #guard unwitnessed.all (passNames NO_LOOKUPS).contains
 -- The two lists partition the wired set, so a new pass must be classified.
 #guard witnessed.size + unwitnessed.size == (passNames NO_LOOKUPS).size

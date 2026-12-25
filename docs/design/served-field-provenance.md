@@ -138,7 +138,7 @@ number is what it is.
 | --- | --- |
 | `centroidLat` / `centroidLon` | `SegmentMerge`, from the merged stay's recomputed centroid |
 | `city` | `StayEnrich` sets it; ⚠ `SegmentMerge` CLEARS it when two segments disagree, so an absent city can mean "merged across a boundary" rather than "unknown" |
-| `vehicleKind` | `Bus` sets `some "bus"`; `PlaceOverride` clears it. The `busEvidence` / `busRoutes` passes |
+| `vehicleKind` | `Bus` sets `some "bus"`; `PlaceOverride` clears it. The `busWait` / `busRoutes` passes |
 | `refinedKinds` | `SegmentMerge`, set to `["gps-jitter"]` when the merge was a jitter collapse |
 
 ⚠ `needsReenrich` and `needsRename` are FLAGS THE FOLD CONSUMES. They ship, but

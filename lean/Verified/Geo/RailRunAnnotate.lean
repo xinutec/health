@@ -8,20 +8,19 @@ import Verified.Geo.RailAbsorbers
 
 `labelUnnamedTrains` gives each train segment without a route its own
 `board → alight · line` label (the decoder already drew the changes, so nothing
-merges). `resolveRailRunLabel` works through two injected lookups, stations and
+merges). `resolveRideLabel` works through two injected lookups, stations and
 lines at a coordinate, recorded in a read trace (`TraceM`) and not memoised:
-the boarding lookup is skipped when a preceding stay answered, the mid-ride vote
-reads every fix between board and alight, and the line retry reads the boarding
-node then each alight candidate's until one shares a line. The leaves are
-`Verified.Geo.RailRuns`'.
+the stay before a ride is asked only where no station is at the boarding fix,
+the mid-ride vote reads every fix between board and alight, and the line retry
+reads the boarding node then each alight candidate's until one shares a line. The
+leaves are `Verified.Geo.RailRuns`'.
 
 Every decision is exact except the float distance comparisons. UNPROVEN.
 -/
 
 namespace Verified.Geo.RailRunAnnotate
 
-open Verified.Hsmm.FloatScore (haversineMeters)
-open Verified.Geo.RailRuns (Fix expandTubeLineNames findRunBoardingFix findRunAlightFix)
+open Verified.Geo.RailRuns (Fix expandTubeLineNames findRunBoardingFix findRunAlightFix besideRide)
 open Verified.Geo.TubeHop (NearbyStation pickBestStation rankStations stationTier)
 open Verified.Geo.LineStoppingPattern (RailStopRelation pickLineByStoppingPattern intermediateStopCount)
 open Verified.Geo.RailAbsorbers (parseRailWayName)
@@ -60,27 +59,13 @@ builds it: an overground station's first post-train fix is often 200-300 m off,
 the rider having already walked off the platform. -/
 def RAIL_RUN_STATION_RADIUS_M : Float := 400
 
-/-- Above this a fix-to-fix hop is mid-tunnel GPS noise rather than a walk
-between stations, and the preceding stay is trusted over the fix's own lookup. -/
-def BOARDING_NOISE_SPEED_KMH : Float := 15
-
 /-! ## Segment-window helpers -/
-
-def hasRefinedKind (s : Seg) (kind : String) : Bool := s.refinedKinds.contains kind
 
 /-- The fixes in a segment's window, upper bound exclusive: segments lie back to
 back, so the boundary fix is the next segment's first. Including it resolved
 the boarding to wherever the train was passing. -/
 def samplesInWindowExclusiveEnd (points : Array Fix) (s : Seg) : Array Fix :=
   points.filter fun p => p.ts ≥ s.startTs && p.ts < s.endTs
-
-/-- A maximal rail run: segments `[from, toExclusive)`, plus the indices of any
-short stationary "platform" segments swallowed into its interior. -/
-structure RailRun where
-  from_ : Nat
-  toExclusive : Nat
-  absorbedStationary : Array Nat
-  deriving Inhabited, BEq, Repr
 
 /-! ## Line-name handling -/
 
@@ -150,45 +135,20 @@ def lineUnderTheTrack (env : Env) (candidates : Array String) (points : Array Fi
     else if (match ranked[1]? with | some r1 => decide (r1.2 > 0) | none => false) then return none -- the track backs more than one
     else return some top.1
 
-/-! ## `resolveRailRunLabel` -/
+/-! ## `resolveRideLabel` -/
 
-/-- What a preceding stationary segment offers as the boarding station. -/
-private structure StayCandidate where
-  name : String
-  lat : Float
-  lon : Float
-  endTs : Int
-  station : NearbyStation
-
-/-- Walk back from the run for the stay the rider boarded from, through
-stationary and walking segments only, so the previous journey's destination is
-never claimed. The first stationary hit is the candidate. -/
-private def findStayCandidate (env : Env) (segments : Array Seg) (points : Array Fix) :
-    Nat → TraceM (Option StayCandidate)
+/-- The station of the stay he boarded from, and the stay's last fix: walks back
+from the ride through stays and walks only, so the previous journey's destination
+is never claimed. -/
+private def stayStation (env : Env) (segments : Array Seg) (points : Array Fix) :
+    Nat → TraceM (Option (NearbyStation × Fix))
   | 0 => return none
   | i + 1 => do
     let some s := segments[i]? | return none
-    if s.mode == "stationary" then do
-      let segPoints := samplesInWindowExclusiveEnd points s
-      match segPoints[segPoints.size - 1]? with
-      | none => return none
-      | some last =>
-        let stations ← fetchStations env last.lat last.lon
-        match pickBestStation stations with
-        | none => return none
-        | some best =>
-          return some ⟨best.name, last.lat, last.lon, last.ts, best⟩
-    else if s.mode != "walking" then return none
-    else findStayCandidate env segments points i
-
-/-- The state the label resolution threads through its boarding decision. -/
-private structure Boarding where
-  station : Option String
-  lookupLat : Float
-  lookupLon : Float
-  coord : Option (Float × Float)
-  /-- The boarding node's OSM subtype, when a node named it. -/
-  subtype : Option String
+    if s.mode == "walking" then stayStation env segments points i else
+    if s.mode != "stationary" then return none else
+    let some last := (samplesInWindowExclusiveEnd points s).back? | return none
+    return (pickBestStation (← fetchStations env last.lat last.lon)).map (·, last)
 
 /-- The line suffix for a resolved pair, or the bare pair: the endpoints' line
 sets, then the ride's track, then its stopping pattern, each only when the
@@ -238,60 +198,44 @@ private def sweepAlight (env : Env) (startRetry : Array String) (endCanon : Arra
           return s!"{pair} · {retry[0]}"
         else suffixFor env pair retry points boardTs alightTs startStation c.name railStops
 
-/-- The station-pair (and optional line) label for one rail run, or `none`. A
-line failure degrades to a bare pair; a station failure returns nothing. -/
-def resolveRailRunLabel (env : Env) (run : RailRun) (segments : Array Seg)
+/-- The station-pair (and optional line) label for the ride `segments[i]`, or
+`none`. A line failure degrades to a bare pair; a station failure returns nothing. -/
+def resolveRideLabel (env : Env) (segments : Array Seg) (i : Nat)
     (points : Array Fix) (railStops : Array RailStopRelation) : TraceM (Option String) := do
-  let some first := segments[run.from_]? | return none
-  let some last := segments[run.toExclusive - 1]? | return none
-  let slowBefore := findRunBoardingFix points first.startTs (hasRefinedKind first "turnaround-board")
-  let after := findRunAlightFix points last.endTs (hasRefinedKind last "turnaround-alight")
+  let some ride := segments[i]? | return none
+  let isRide := fun (s : Seg) => s.mode == "train"
+  let before := ((segments.extract 0 i).filter isRide).back?
+  let next := (segments.extract (i + 1) segments.size).find? isRide
+  let slowBefore := findRunBoardingFix (match before with
+    | some b => besideRide points b.endTs ride.startTs
+    | none => points) ride.startTs
+  let after := findRunAlightFix (match next with
+    | some n => besideRide points (ride.endTs + 1) n.startTs
+    | none => points) ride.endTs
   match slowBefore, after with
   | some slowBefore, some after => do
-    let stay ← findStayCandidate env segments points run.from_
-    -- The stay is used iff the apparent speed from it to `slowBefore` is tunnel
-    -- noise; at walking pace the rider moved to another station.
-    let b0 : Boarding := match stay with
-      | some st =>
-        let dM := haversineMeters st.lat st.lon slowBefore.lat slowBefore.lon
-        let dt := max 1 (slowBefore.ts - st.endTs)
-        -- `Float.ofInt`, not `Int.toNat.toFloat`, which clamps a negative to
-        -- zero and reads as impossibly fast; correct without relying on `max 1`.
-        let apparentKmh := (dM / Float.ofInt dt) * 3.6
-        if apparentKmh > BOARDING_NOISE_SPEED_KMH then
-          ⟨some st.name, st.lat, st.lon, stationCoord (some st.station), some st.station.subtype⟩
-        else ⟨none, slowBefore.lat, slowBefore.lon, none, none⟩
-      | none => ⟨none, slowBefore.lat, slowBefore.lon, none, none⟩
-    -- Both reads are issued in source order: the boarding one is skipped
-    -- outright when the stay already answered.
-    let startStationsSlow ← if b0.station.isSome then pure #[]
-      else fetchStations env slowBefore.lat slowBefore.lon
+    let start := pickBestStation (← fetchStations env slowBefore.lat slowBefore.lon)
+    -- No station at the last slow fix: the one the stay he boarded from is at.
+    let (start, at_) ← match start with
+      | some s => pure (some s, slowBefore)
+      | none => (fun st? => (st?.map (·.1), (st?.map (·.2)).getD slowBefore)) <$> stayStation env segments points i
     let endStations ← fetchStations env after.lat after.lon
-    let b1 : Boarding := if b0.station.isSome then b0 else
-      let bestSlow := pickBestStation startStationsSlow
-      ⟨bestSlow.map (·.name), b0.lookupLat, b0.lookupLon, stationCoord bestSlow,
-        bestSlow.map (·.subtype)⟩
-    -- `slowBefore` resolved to nothing but a preceding stay did: a rider whose
-    -- fixes are noisy at the platform.
-    let b : Boarding := match b1.station, stay with
-      | none, some st =>
-        ⟨some st.name, st.lat, st.lon, stationCoord (some st.station), some st.station.subtype⟩
-      | _, _ => b1
     -- A ride boarded at a tube node alights at one: at a shared site the
     -- mainline node can be nearer and name a terminus the line does not reach.
     -- And one boarded at a railway station alights at one where the decoder knew
     -- no line for it: the town's own station under Den Haag Centraal is nearer.
-    let preferEnd := b.subtype.filter fun t => t == "subway" || (t == "rail" && first.wayName.isNone)
+    let preferEnd := (start.map (·.subtype)).filter fun t => t == "subway" || (t == "rail" && ride.wayName.isNone)
     let bestEnd := pickBestStation endStations preferEnd
-    match b.station, bestEnd with
-    | some startStation, some bestEnd =>
+    match start, bestEnd with
+    | some start, some bestEnd =>
+      let startStation := start.name
       -- Same station at both ends: probably hanging around one station rather
       -- than riding. Skip the annotation — and do not even fetch lines for it.
       if startStation == bestEnd.name then return none
       else do
         let endCandidates := alightCandidates endStations bestEnd
         let base := s!"{startStation} → {bestEnd.name}"
-        let startCanon := canonicalLines (← fetchLines env b.lookupLat b.lookupLon)
+        let startCanon := canonicalLines (← fetchLines env at_.lat at_.lon)
         let endCanon := canonicalLines (← fetchLines env after.lat after.lon)
         let inter := intersect startCanon endCanon
         if h1 : inter.size = 1 then
@@ -308,7 +252,7 @@ def resolveRailRunLabel (env : Env) (run : RailRun) (segments : Array Seg)
           -- confident singleton from the less trustworthy node lookup. The
           -- boarding side keeps the single-node retry, being anchored where the
           -- rider stood; the alight is a bare lookup at the street reacquire.
-          let startRetry ← match b.coord with
+          let startRetry ← match stationCoord (some start) with
             | some (la, lo) => canonicalLines <$> fetchLines env la lo
             | none => pure startCanon
           return some (← sweepAlight env startRetry endCanon startStation points
@@ -328,9 +272,8 @@ def onTheLine (line? : Option String) (label : String) (railStops : Array RailSt
     then s!"{t.board} → {t.alight} · {line}" else line
   | _, _ => label
 
-/-- Label each train segment that carries no route (`board → alight`) as a run
-    of its own, and touch nothing else: no run grows, no segment merges. With
-    the reads it made, in order. -/
+/-- Label each train segment that carries no route (`board → alight`), and touch
+    nothing else. With the reads it made, in order. -/
 def labelUnnamedTrainsTraced (env : Env) (segments : Array Seg) (points : Array Fix)
     (railStops : Array RailStopRelation := #[]) : Array Seg × Array Read :=
   let act : TraceM (Array Seg) := do
@@ -338,7 +281,7 @@ def labelUnnamedTrainsTraced (env : Env) (segments : Array Seg) (points : Array 
     for h : i in [0:segments.size] do
       let s := segments[i]
       if s.mode == "train" && !(s.wayName.getD "").contains '→' then
-        if let some lbl ← resolveRailRunLabel env ⟨i, i + 1, #[]⟩ segments points railStops then
+        if let some lbl ← resolveRideLabel env segments i points railStops then
           out := out.set! i { s with wayName := some (onTheLine s.wayName lbl railStops) }
     return out
   act.run #[]
@@ -448,68 +391,6 @@ private def fixesS2 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1060, 51
 #guard labelsOf segsS2 fixesS2 == #[(1100, 1300, "")]
 #guard traceOf segsS2 fixesS2 == #[]
 
--- …and its speed floor is a floor: avgSpeed 6.9 is not rail-like.
-private def segsS5 : Array Seg := #[
-  { startTs := 1100, endTs := 1300, mode := "driving", refinedMode := none, refinedReason := none, refinedKinds := #["gps-gap-inferred"], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 6.9, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS5 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1060, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.505, (-38.1), 45.0⟩, ⟨1180, 51.515, (-38.1), 50.0⟩, ⟨1240, 51.53, (-38.1), 50.0⟩, ⟨1300, 51.5395, (-38.1), 20.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩, ⟨1420, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS5 fixesS5 == #[(1100, 1300, "")]
-#guard traceOf segsS5 fixesS5 == #[]
-
--- …and stationary is excluded from it however fast the average claims to be.
-private def segsS6 : Array Seg := #[
-  { startTs := 1100, endTs := 1300, mode := "stationary", refinedMode := none, refinedReason := none, refinedKinds := #["gps-gap-inferred"], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS6 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1060, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.505, (-38.1), 45.0⟩, ⟨1180, 51.515, (-38.1), 50.0⟩, ⟨1240, 51.53, (-38.1), 50.0⟩, ⟨1300, 51.5395, (-38.1), 20.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩, ⟨1420, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS6 fixesS6 == #[(1100, 1300, "")]
-#guard traceOf segsS6 fixesS6 == #[]
-
--- …but only when a rail-like segment follows it. A trailing stationary is
--- left alone — arriving home is not a platform pause.
-private def segsS9 : Array Seg := #[
-  { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1300, endTs := 1400, mode := "stationary", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 0.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 4 }]
-private def fixesS9 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1060, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.505, (-38.1), 45.0⟩, ⟨1180, 51.515, (-38.1), 50.0⟩, ⟨1240, 51.53, (-38.1), 50.0⟩, ⟨1300, 51.5395, (-38.1), 20.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩, ⟨1420, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS9 fixesS9 == #[(1100, 1300, "Ayton → Ceeford · Alpha Line"), (1300, 1400, "")]
-#guard traceOf segsS9 fixesS9 == #[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)]
-
--- …and one second past it does not, so the run splits in two.
-private def segsS11 : Array Seg := #[
-  { startTs := 1100, endTs := 1200, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1200, endTs := 1501, mode := "stationary", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 0.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1501, endTs := 1600, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS11 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1060, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.505, (-38.1), 45.0⟩, ⟨1180, 51.515, (-38.1), 50.0⟩, ⟨1240, 51.53, (-38.1), 50.0⟩, ⟨1300, 51.5395, (-38.1), 20.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩, ⟨1420, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS11 fixesS11 == #[(1100, 1200, "Ayton → Ceeford · Alpha Line"), (1200, 1501, ""), (1501, 1600, "")]
-#guard traceOf segsS11 fixesS11 == #[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)]
-
--- …and above it falls to the GPS-cluster arm, which here also fails (the
--- fixes span the whole ride), so the run splits.
-private def segsS13 : Array Seg := #[
-  { startTs := 1100, endTs := 1200, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1200, endTs := 1260, mode := "driving", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 10.1, maxSpeed := 60.0, linearity := 0.9, pointCount := 4 },
-  { startTs := 1260, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS13 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1060, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.505, (-38.1), 45.0⟩, ⟨1180, 51.515, (-38.1), 50.0⟩, ⟨1240, 51.53, (-38.1), 50.0⟩, ⟨1300, 51.5395, (-38.1), 20.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩, ⟨1420, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS13 fixesS13 == #[(1100, 1200, "Ayton → Ceeford · Alpha Line"), (1200, 1260, ""), (1260, 1300, "Ayton → Ceeford · Alpha Line")]
--- Reads compare as a set: the order across runs differs from the reference's.
-#guard ((traceOf segsS13 fixesS13).map reprStr).qsort (· < ·) == (((#[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)] : Array Read).map reprStr).qsort (· < ·))
-
--- A walk is refused however slow, so it splits where a `driving` middle would
--- merge: interchange walks were being welded into their train legs.
-private def segsS12w : Array Seg := #[
-  { startTs := 1100, endTs := 1200, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1200, endTs := 1260, mode := "walking", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 10.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 4 },
-  { startTs := 1260, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS12w : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1060, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.505, (-38.1), 45.0⟩, ⟨1180, 51.515, (-38.1), 50.0⟩, ⟨1240, 51.53, (-38.1), 50.0⟩, ⟨1300, 51.5395, (-38.1), 20.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩, ⟨1420, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS12w fixesS12w == #[(1100, 1200, "Ayton → Ceeford · Alpha Line"), (1200, 1260, ""), (1260, 1300, "Ayton → Ceeford · Alpha Line")]
-
--- A turnaround-board tag breaks the run — what follows is the ride back, not
--- more of this ride.
-private def segsS15 : Array Seg := #[
-  { startTs := 1100, endTs := 1200, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1200, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #["turnaround-board"], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS15 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1060, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.505, (-38.1), 45.0⟩, ⟨1180, 51.515, (-38.1), 50.0⟩, ⟨1240, 51.53, (-38.1), 50.0⟩, ⟨1300, 51.5395, (-38.1), 20.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩, ⟨1420, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS15 fixesS15 == #[(1100, 1200, "Ayton → Ceeford · Alpha Line"), (1200, 1300, "")]
--- Reads compare as a set: the order across runs differs from the reference's.
-#guard ((traceOf segsS15 fixesS15).map reprStr).qsort (· < ·) == (((#[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .stations 51.515 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)] : Array Read).map reprStr).qsort (· < ·))
-
 -- Board and alight resolve to the same station: no label, and the line
 -- lookups are never made.
 private def segsS16 : Array Seg := #[
@@ -517,25 +398,6 @@ private def segsS16 : Array Seg := #[
 private def fixesS16 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.5005, (-38.1), 45.0⟩, ⟨1360, 51.5, (-38.1), 2.0⟩]
 #guard labelsOf segsS16 fixesS16 == #[(1100, 1300, "")]
 #guard traceOf segsS16 fixesS16 == #[.stations 51.5 (-38.1), .stations 51.5 (-38.1)]
-
--- A preceding stationary segment supplies the boarding station, and its own
--- lookup replaces the slowBefore one — the apparent velocity from the stay to
--- slowBefore is tunnel-noise fast.
-private def segsS17 : Array Seg := #[
-  { startTs := 900, endTs := 1090, mode := "stationary", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 0.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS17 : Array Fix := #[⟨950, 51.5, (-38.1), 1.0⟩, ⟨1080, 51.5, (-38.1), 1.0⟩, ⟨1090, 51.5135, (-38.1), 2.0⟩, ⟨1180, 51.53, (-38.1), 50.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS17 fixesS17 == #[(900, 1090, ""), (1100, 1300, "Ayton → Ceeford · Alpha Line")]
-#guard traceOf segsS17 fixesS17 == #[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)]
-
--- …and at realistic walking pace the stay is not trusted: the rider genuinely
--- moved to another station, so slowBefore's own lookup stands.
-private def segsS18 : Array Seg := #[
-  { startTs := 900, endTs := 1090, mode := "stationary", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 0.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS18 : Array Fix := #[⟨950, 51.5, (-38.1), 1.0⟩, ⟨1080, 51.5, (-38.1), 1.0⟩, ⟨1480, 51.502, (-38.1), 2.0⟩, ⟨1500, 51.53, (-38.1), 50.0⟩, ⟨1560, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS18 fixesS18 == #[(900, 1090, ""), (1100, 1300, "Ayton → Ceeford · Alpha Line")]
-#guard traceOf segsS18 fixesS18 == #[.stations 51.5 (-38.1), .stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)]
 
 -- The walk-back stops at a non-walking, non-stationary mode: a preceding
 -- driving segment is not walked through, so the previous journey's
@@ -605,102 +467,13 @@ private def fixesS27 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1060, 5
 -- Reads compare as a set: the order across runs differs from the reference's.
 #guard ((traceOf segsS27 fixesS27).map reprStr).qsort (· < ·) == (((#[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .stations 51.54 (-38.1), .stations 51.56 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1), .lines 51.54 (-38.1), .lines 51.56 (-38.1), .lines 51.545 (-38.1), .lines 51.55 (-38.1)] : Array Read).map reprStr).qsort (· < ·))
 
--- A turnaround-alight run takes the fix nearest its endTs: on the platform the
--- rider is already back past the outermost point.
-private def segsS30 : Array Seg := #[
-  { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #["turnaround-alight"], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS30 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1060, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.505, (-38.1), 45.0⟩, ⟨1180, 51.515, (-38.1), 50.0⟩, ⟨1240, 51.53, (-38.1), 50.0⟩, ⟨1300, 51.5395, (-38.1), 20.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩, ⟨1420, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS30 fixesS30 == #[(1100, 1300, "Ayton → Ceeford · Alpha Line")]
-#guard traceOf segsS30 fixesS30 == #[.stations 51.5 (-38.1), .stations 51.5395 (-38.1), .lines 51.5 (-38.1), .lines 51.5395 (-38.1)]
-
--- …and the mirror on the boarding side: turnaround-board takes the fix
--- nearest startTs, so the platform walkback cannot stride back across the
--- turnaround into the outbound journey.
-private def segsS31 : Array Seg := #[
-  { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #["turnaround-board"], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS31 : Array Fix := #[⟨300, 51.52, (-38.1), 1.0⟩, ⟨360, 51.52, (-38.1), 1.0⟩, ⟨420, 51.52, (-38.1), 40.0⟩, ⟨1080, 51.5, (-38.1), 2.0⟩, ⟨1180, 51.53, (-38.1), 50.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS31 fixesS31 == #[(1100, 1300, "Ayton → Ceeford · Alpha Line")]
-#guard traceOf segsS31 fixesS31 == #[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)]
-
--- …and without the tag the same fixes do stride back: the
--- platform-train-platform walkback reaches the Beeston cluster and names the
--- ride after it.
+-- A train's fix before the ride's start: the platform before it, at Beeston,
+-- is where he boarded.
 private def segsS32 : Array Seg := #[
   { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
 private def fixesS32 : Array Fix := #[⟨300, 51.52, (-38.1), 1.0⟩, ⟨360, 51.52, (-38.1), 1.0⟩, ⟨420, 51.52, (-38.1), 40.0⟩, ⟨1080, 51.5, (-38.1), 2.0⟩, ⟨1180, 51.53, (-38.1), 50.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
 #guard labelsOf segsS32 fixesS32 == #[(1100, 1300, "Beeston → Ceeford · Alpha Line")]
 #guard traceOf segsS32 fixesS32 == #[.stations 51.52 (-38.1), .stations 51.54 (-38.1), .lines 51.52 (-38.1), .lines 51.54 (-38.1)]
-
--- The boarding-noise bar from just above: 44.4 m in 10 s is 16 km/h, so the
--- stay is still trusted and its own lookup replaces slowBefore's.
-private def segsS33 : Array Seg := #[
-  { startTs := 900, endTs := 1085, mode := "stationary", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 0.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS33 : Array Fix := #[⟨950, 51.5, (-38.1), 1.0⟩, ⟨1080, 51.5, (-38.1), 1.0⟩, ⟨1090, 51.500399, (-38.1), 2.0⟩, ⟨1180, 51.53, (-38.1), 50.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS33 fixesS33 == #[(900, 1085, ""), (1100, 1300, "Ayton → Ceeford · Alpha Line")]
-#guard traceOf segsS33 fixesS33 == #[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)]
-
--- …and from just below: 38.9 m in the same 10 s is 14 km/h, plainly a walk,
--- so the stay is not trusted and slowBefore gets its own station lookup — one
--- extra read in the trace.
-private def segsS34 : Array Seg := #[
-  { startTs := 900, endTs := 1085, mode := "stationary", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 0.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS34 : Array Fix := #[⟨950, 51.5, (-38.1), 1.0⟩, ⟨1080, 51.5, (-38.1), 1.0⟩, ⟨1090, 51.500349, (-38.1), 2.0⟩, ⟨1180, 51.53, (-38.1), 50.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS34 fixesS34 == #[(900, 1085, ""), (1100, 1300, "Ayton → Ceeford · Alpha Line")]
-#guard traceOf segsS34 fixesS34 == #[.stations 51.5 (-38.1), .stations 51.500349 (-38.1), .stations 51.54 (-38.1), .lines 51.500349 (-38.1), .lines 51.54 (-38.1)]
-
--- The GPS-tightness radius bracketed from above: the pause's fixes sit ~150 m
--- from their centroid, so 100 m rejects them and any looser bar would not.
-private def segsS35 : Array Seg := #[
-  { startTs := 1100, endTs := 1200, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1200, endTs := 1260, mode := "walking", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 4 },
-  { startTs := 1260, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS35 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.505, (-38.1), 45.0⟩, ⟨1210, 51.51865, (-38.1), 40.0⟩, ⟨1230, 51.52135, (-38.1), 40.0⟩, ⟨1250, 51.51865, (-38.1), 40.0⟩, ⟨1300, 51.5395, (-38.1), 20.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS35 fixesS35 == #[(1100, 1200, "Ayton → Ceeford · Alpha Line"), (1200, 1260, ""), (1260, 1300, "Ayton → Ceeford · Alpha Line")]
--- Reads compare as a set: the order across runs differs from the reference's.
-#guard ((traceOf segsS35 fixesS35).map reprStr).qsort (· < ·) == (((#[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)] : Array Read).map reprStr).qsort (· < ·))
-
--- The percentile index, which only an outlier can expose: four fixes within
--- 20 m and one 400 m out. At 0.8 the index lands on the outlier and the pause
--- is rejected; at 0.0 it lands on the nearest and the pause absorbs.
-private def segsS36 : Array Seg := #[
-  { startTs := 1100, endTs := 1200, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1200, endTs := 1260, mode := "walking", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 5 },
-  { startTs := 1260, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS36 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.505, (-38.1), 45.0⟩, ⟨1205, 51.52, (-38.1), 40.0⟩, ⟨1215, 51.5201, (-38.1), 40.0⟩, ⟨1225, 51.5202, (-38.1), 40.0⟩, ⟨1235, 51.5203, (-38.1), 40.0⟩, ⟨1245, 51.5238, (-38.1), 40.0⟩, ⟨1300, 51.5395, (-38.1), 20.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS36 fixesS36 == #[(1100, 1200, "Ayton → Ceeford · Alpha Line"), (1200, 1260, ""), (1260, 1300, "Ayton → Ceeford · Alpha Line")]
--- Reads compare as a set: the order across runs differs from the reference's.
-#guard ((traceOf segsS36 fixesS36).map reprStr).qsort (· < ·) == (((#[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)] : Array Read).map reprStr).qsort (· < ·))
-
--- The walk-back passes through a walking segment to reach the stay behind it
--- — the rider walked from the platform bench to the carriage door.
-private def segsS42 : Array Seg := #[
-  { startTs := 800, endTs := 1000, mode := "stationary", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 0.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1000, endTs := 1090, mode := "walking", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 4.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS42 : Array Fix := #[⟨850, 51.5, (-38.1), 1.0⟩, ⟨990, 51.5, (-38.1), 1.0⟩, ⟨1090, 51.5135, (-38.1), 2.0⟩, ⟨1180, 51.53, (-38.1), 50.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS42 fixesS42 == #[(800, 1000, ""), (1000, 1090, ""), (1100, 1300, "Ayton → Ceeford · Alpha Line")]
-#guard traceOf segsS42 fixesS42 == #[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)]
-
--- The stay's last fix is the one looked up, not its first: the rider sat down
--- at Beeston and left from Ayton, and only the last fix names the boarding
--- station.
-private def segsS43 : Array Seg := #[
-  { startTs := 900, endTs := 1090, mode := "stationary", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 0.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS43 : Array Fix := #[⟨950, 51.52, (-38.1), 1.0⟩, ⟨1080, 51.5, (-38.1), 1.0⟩, ⟨1090, 51.5135, (-38.1), 2.0⟩, ⟨1180, 51.53, (-38.1), 50.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS43 fixesS43 == #[(900, 1090, ""), (1100, 1300, "Ayton → Ceeford · Alpha Line")]
-#guard traceOf segsS43 fixesS43 == #[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)]
-
--- `max 1` on the elapsed time: the stay's closing fix is later than
--- slowBefore, and a negative speed would distrust the stay.
-private def segsS44 : Array Seg := #[
-  { startTs := 900, endTs := 1160, mode := "stationary", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 0.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS44 : Array Fix := #[⟨950, 51.5, (-38.1), 1.0⟩, ⟨1000, 51.5135, (-38.1), 2.0⟩, ⟨1150, 51.5, (-38.1), 1.0⟩, ⟨1180, 51.53, (-38.1), 50.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS44 fixesS44 == #[(900, 1160, ""), (1100, 1300, "Ayton → Ceeford · Alpha Line")]
-#guard traceOf segsS44 fixesS44 == #[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)]
 
 -- A directional relation name at one endpoint: 'Alpha Line Northbound' and
 -- 'Alpha Line' are one physical line, and a raw string intersection of the
@@ -746,17 +519,6 @@ private def fixesS51 : Array Fix := #[⟨1000, 51.52, (-38.1), 2.0⟩, ⟨1120, 
 #guard labelsOf segsS51 fixesS51 == #[(1100, 1300, "Beeston → Haldon")]
 #guard traceOf segsS51 fixesS51 == #[.stations 51.52 (-38.1), .stations 51.5 (-38.12), .lines 51.52 (-38.1), .lines 51.5 (-38.12), .lines 51.52 (-38.1), .lines 51.5 (-38.1225), .lines 51.5 (-38.1165), .lines 51.515 (-38.1), .lines 51.505 (-38.1)]
 
--- The pause window includes its start: the far fix exactly on `startTs`
--- belongs to the pause and drags the centroid out.
-private def segsS54 : Array Seg := #[
-  { startTs := 1100, endTs := 1200, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
-  { startTs := 1200, endTs := 1260, mode := "walking", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 3 },
-  { startTs := 1260, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
-private def fixesS54 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1120, 51.505, (-38.1), 45.0⟩, ⟨1200, 51.524, (-38.1), 40.0⟩, ⟨1230, 51.52, (-38.1), 40.0⟩, ⟨1250, 51.5201, (-38.1), 40.0⟩, ⟨1300, 51.5395, (-38.1), 20.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
-#guard labelsOf segsS54 fixesS54 == #[(1100, 1200, "Ayton → Ceeford · Alpha Line"), (1200, 1260, ""), (1260, 1300, "Ayton → Ceeford · Alpha Line")]
--- Reads compare as a set: the order across runs differs from the reference's.
-#guard ((traceOf segsS54 fixesS54).map reprStr).qsort (· < ·) == (((#[.stations 51.5 (-38.1), .stations 51.54 (-38.1), .stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)] : Array Read).map reprStr).qsort (· < ·))
-
 -- An alight site of only platforms: every candidate is tier 2, so the sweep's
 -- list is just its `#[chosen]` seed.
 private def segsS52 : Array Seg := #[
@@ -765,15 +527,21 @@ private def fixesS52 : Array Fix := #[⟨1000, 51.5, (-38.1), 2.0⟩, ⟨1120, 5
 #guard labelsOf segsS52 fixesS52 == #[(1100, 1300, "Ayton → Gee Platform 1")]
 #guard traceOf segsS52 fixesS52 == #[.stations 51.5 (-38.1), .stations 51.52 (-38.13), .lines 51.5 (-38.1), .lines 51.52 (-38.13), .lines 51.5 (-38.1), .lines 51.52 (-38.13)]
 
--- The stay fallback: the walking-pace gate declined to trust the stay, and
--- slowBefore then resolves to nothing, so without the fallback the run loses
--- its label entirely. A rider noisy at the platform.
+-- No station at the last slow fix: the one the stay before the walk is at.
 private def segsS53 : Array Seg := #[
   { startTs := 400, endTs := 600, mode := "stationary", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 0.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
   { startTs := 600, endTs := 1090, mode := "walking", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 4.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 },
   { startTs := 1100, endTs := 1300, mode := "train", refinedMode := none, refinedReason := none, refinedKinds := #[], wayName := none, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }]
 private def fixesS53 : Array Fix := #[⟨450, 51.5, (-38.1), 1.0⟩, ⟨590, 51.5, (-38.1), 1.0⟩, ⟨1095, 51.515, (-38.1), 2.0⟩, ⟨1180, 51.53, (-38.1), 50.0⟩, ⟨1360, 51.54, (-38.1), 2.0⟩]
 #guard labelsOf segsS53 fixesS53 == #[(400, 600, ""), (600, 1090, ""), (1100, 1300, "Ayton → Ceeford · Alpha Line")]
-#guard traceOf segsS53 fixesS53 == #[.stations 51.5 (-38.1), .stations 51.515 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)]
+#guard traceOf segsS53 fixesS53 == #[.stations 51.515 (-38.1), .stations 51.5 (-38.1), .stations 51.54 (-38.1), .lines 51.5 (-38.1), .lines 51.54 (-38.1)]
+
+-- Two rides with a change between, each named from the fixes on its own side of
+-- the other: the first ends where he changed, the second begins there.
+private def rideSeg (startTs endTs : Int) (mode : String := "train") : Seg :=
+  { startTs, endTs, mode, confidence := 0.8, confidenceMargin := 2.0, avgSpeed := 40.0, maxSpeed := 60.0, linearity := 0.9, pointCount := 10 }
+private def changed : Array Fix := #[⟨1080, 51.5, (-38.1), 2.0⟩, ⟨1180, 51.51, (-38.1), 45.0⟩, ⟨1290, 51.518, (-38.1), 40.0⟩, ⟨1320, 51.52, (-38.1), 2.0⟩, ⟨1380, 51.52, (-38.1), 1.0⟩, ⟨1420, 51.525, (-38.1), 40.0⟩, ⟨1500, 51.535, (-38.1), 50.0⟩, ⟨1660, 51.54, (-38.1), 2.0⟩, ⟨1720, 51.54, (-38.1), 2.0⟩]
+#guard labelsOf #[rideSeg 1100 1300, rideSeg 1300 1400 "walking", rideSeg 1400 1600] changed
+  == #[(1100, 1300, "Ayton → Beeston"), (1300, 1400, ""), (1400, 1600, "Beeston → Ceeford · Alpha Line")]
 
 end Verified.Geo.RailRunAnnotate

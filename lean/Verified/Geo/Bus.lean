@@ -13,9 +13,9 @@ Two independent ways to tell a bus from a taxi on the same streets:
   ~1000 routes mirrored, almost any short hop has two in-order stops near its
   ends (a taxi got stamped "bus N22"). A leg too fast for a bus is discounted
   by a speed logistic, not vetoed.
-* Stop-pattern evidence (`detectBoardingWait`, `detectVehicleDwells`,
-  `scoreBusEvidence`): a bus is boarded after a 45 s+ standstill and dwells at
-  public stops; a car dwells at signals. Weighted nats, capped, no vetoes.
+* The wait for it (`detectBoardingWait`, `annotateBusWaits`): a ride he stood at a
+  bus stop for. Its halts on the way tell nothing: a taxi's, in traffic, lie at
+  bus stops too.
 
 Stop resolution, the route mirror and the record writes stay with the
 orchestrator; this module is the decision math over resolved inputs. Timing and
@@ -237,9 +237,9 @@ def busRouteLabel (m : BusRouteMatch) : String :=
   | some from_, some to_ => s!"{from_} → {to_} · {m.routeRef}"
   | _, _ => m.routeRef
 
-/-! ## Stop-pattern evidence -/
+/-! ## The wait for a bus -/
 
-/-- A stop/signal "at" a dwell: within the urban GPS-noise scale. -/
+/-- A wait is at a bus stop within this of it: the urban GPS-noise scale. -/
 def TRANSIT_STOP_NEAR_M : Float := 35
 
 /-- Boarding wait gates: shorter is a traffic pause, longer (past the
@@ -249,23 +249,8 @@ def BOARDING_WAIT_LOOKBACK_S : Int := 5 * 60
 /-- Trailing fast pairs within this of the leg start are the pull-away itself,
     not a rolling approach — skipped before the walk-back. -/
 def BOARDING_PULLAWAY_TRIM_S : Int := 45
-
-/-- Mid-leg dwell gates: 20 s+ under walking pace. -/
-def DWELL_MIN_S : Int := 20
-def DWELL_MAX_SPEED_KMH : Float := 3
-
-/-! ### Weights (nats) -/
-def BOARDING_AT_STOP_NATS : Float := 1.5
-def BOARDING_NO_STOP_DATA_NATS : Float := 0.2
-def DWELL_AT_STOP_NATS : Float := 0.8
-/-- A dwell near both a stop and a signal is ambiguous — half credit. -/
-def DWELL_AT_STOP_AND_SIGNAL_NATS : Float := 0.4
-def DWELL_CREDIT_CAP_NATS : Float := 2.4
-def MANY_DWELLS_NO_STOP_NATS : Float := -0.8
-def MANY_DWELLS_MIN : Nat := 3
-
-/-- Total evidence at/above this labels the leg a bus. -/
-def BUS_EVIDENCE_THRESHOLD_NATS : Float := 2.0
+/-- Slower than this he stands. -/
+def STANDING_MAX_SPEED_KMH : Float := 3
 
 /-- Speed between two fixes in km/h; infinite for non-positive `dt` so a
     duplicate timestamp can never read as a standstill. -/
@@ -273,15 +258,6 @@ def pairSpeedKmh (a b : Fix) : Float :=
   let dt := b.ts - a.ts
   if decide (dt ≤ 0) then INF
   else (haversineMeters a.lat a.lon b.lat b.lon / Float.ofInt dt) * 3.6
-
-/-- A standstill within a moving leg. -/
-structure VehicleDwell where
-  startTs : Int
-  endTs : Int
-  durationS : Int
-  lat : Float
-  lon : Float
-  deriving Inhabited, BEq
 
 /-- Arithmetic mean of a run's coords, summed left to right (float addition is
     not associative, so the order is load-bearing). -/
@@ -312,11 +288,11 @@ def detectBoardingWait (fixes : List Fix) (segStartTs : Int) : Option (Int × Fl
     | _, _ => none
   let mut last := pre.size - 1
   while last > 0 && (pairAt last).any (fun (a, b) =>
-        decide (b.ts ≥ trimFloor) && decide (pairSpeedKmh a b ≥ DWELL_MAX_SPEED_KMH)) do
+        decide (b.ts ≥ trimFloor) && decide (pairSpeedKmh a b ≥ STANDING_MAX_SPEED_KMH)) do
     last := last - 1
   let mut fromIdx := last
   while fromIdx > 0 && (pairAt fromIdx).any (fun (a, b) =>
-        decide (pairSpeedKmh a b < DWELL_MAX_SPEED_KMH)) do
+        decide (pairSpeedKmh a b < STANDING_MAX_SPEED_KMH)) do
     fromIdx := fromIdx - 1
   let still := pre.extract fromIdx (last + 1)
   if still.size < 2 then return none
@@ -327,97 +303,9 @@ def detectBoardingWait (fixes : List Fix) (segStartTs : Int) : Option (Int × Fl
   let (lat, lon) := centroid still
   return some (durationS, lat, lon)
 
-/--
-Standstill runs inside the moving leg: maximal runs of pair speeds under
-`DWELL_MAX_SPEED_KMH` lasting `DWELL_MIN_S` or more, with the centroid the
-orchestrator queries for stops and signals.
--/
-def detectVehicleDwells (fixes : List Fix) (startTs endTs : Int) : List VehicleDwell := Id.run do
-  -- `samplesInWindow`: inclusive on both ends.
-  let inLeg := (fixes.filter (fun p =>
-    decide (p.ts ≥ startTs) && decide (p.ts ≤ endTs))).toArray
-  let mut dwells : Array VehicleDwell := #[]
-  let mut runStart : Option Nat := none
-  for i in [1 : inLeg.size + 1] do
-    -- At `i = inLeg.size` there is no pair, which closes an open run.
-    let slow := match inLeg[i - 1]?, inLeg[i]? with
-      | some a, some b => decide (pairSpeedKmh a b < DWELL_MAX_SPEED_KMH)
-      | _, _ => false
-    if slow then
-      if runStart.isNone then runStart := some (i - 1)
-    else
-      match runStart with
-      | none => pure ()
-      | some rs =>
-        let run := inLeg.extract rs i
-        -- `rs < i`, so the run has at least one fix.
-        match run[0]?, run.back? with
-        | some r0, some rl =>
-          let durationS := rl.ts - r0.ts
-          if decide (durationS ≥ DWELL_MIN_S) then
-            let (lat, lon) := centroid run
-            dwells := dwells.push ⟨r0.ts, rl.ts, durationS, lat, lon⟩
-        | _, _ => pure ()
-        runStart := none
-  return dwells.toList
-
-/-- Distances from one dwell's centroid to transit furniture, as resolved by
-    the orchestrator. `none` = nothing within query radius. -/
-structure DwellStopMatch where
-  durationS : Int
-  nearestBusStopM : Option Float
-  nearestSignalM : Option Float
-  deriving Inhabited
-
-/-- The evidence a leg presents. -/
-structure BusEvidence where
-  /-- Duration of the pre-leg standstill, or `none` when the vehicle was
-      approached rolling (taxi pattern / no data). -/
-  boardingWaitS : Option Int
-  boardingNearestBusStopM : Option Float
-  dwells : List DwellStopMatch
-  deriving Inhabited
-
-/-- Total plus the per-signal parts, for diagnostics. -/
-structure BusEvidenceScore where
-  total : Float
-  boarding : Float
-  dwellCredit : Float
-  noStopPenalty : Float
-  deriving Inhabited, BEq
-
-/-- Within the "at" radius, treating an absent measurement as not-near. -/
-private def isNear : Option Float → Bool
-  | none => false
-  | some m => decide (m ≤ TRANSIT_STOP_NEAR_M)
-
-/-- Sum the weighted evidence: boarding at a stop is the strongest signal, each
-    stop-coinciding dwell adds (capped), and dwells far from any stop are mild
-    taxi evidence. -/
-def scoreBusEvidence (ev : BusEvidence) : BusEvidenceScore := Id.run do
-  let boarding :=
-    match ev.boardingWaitS with
-    | none => 0
-    | some _ => if isNear ev.boardingNearestBusStopM then BOARDING_AT_STOP_NATS
-                else BOARDING_NO_STOP_DATA_NATS
-  let mut dwellCredit : Float := 0
-  let mut stopDwells : Nat := 0
-  for d in ev.dwells do
-    let atStop := isNear d.nearestBusStopM
-    let atSignal := isNear d.nearestSignalM
-    if atStop then
-      stopDwells := stopDwells + 1
-      dwellCredit := dwellCredit + (if atSignal then DWELL_AT_STOP_AND_SIGNAL_NATS else DWELL_AT_STOP_NATS)
-    -- A dwell at a signal only: any road vehicle — no contribution.
-  dwellCredit := min dwellCredit DWELL_CREDIT_CAP_NATS
-  let noStopPenalty :=
-    if ev.dwells.length ≥ MANY_DWELLS_MIN && stopDwells == 0 then MANY_DWELLS_NO_STOP_NATS else 0
-  return ⟨boarding + dwellCredit + noStopPenalty, boarding, dwellCredit, noStopPenalty⟩
-
 /-! ## Guards
 
-Distances and scores to ≤1 ULP; verdicts, orderings, spans and the nats sum
-exactly. -/
+Distances and scores to ≤1 ULP; verdicts, orderings and spans exactly. -/
 
 open Verified.FloatConst (approx)
 
@@ -572,68 +460,11 @@ private def waitFixes : List Fix :=
 #guard (detectBoardingWait [⟨950, 51.5030, -0.1520⟩] 1000).isNone
 #guard (detectBoardingWait [⟨300, 51.5030, -0.1520⟩, ⟨400, 51.50301, -0.15201⟩] 1000).isNone
 
-/-! ### `detectVehicleDwells` -/
-
-private def legFixes : List Fix :=
-  [⟨1000, 51.5040, -0.1522⟩, ⟨1030, 51.5030, -0.1510⟩, ⟨1060, 51.5020, -0.1498⟩,
-   ⟨1100, 51.5010, -0.1486⟩, ⟨1130, 51.50101, -0.14861⟩, ⟨1160, 51.50100, -0.14860⟩,
-   ⟨1200, 51.4998, -0.1472⟩, ⟨1250, 51.4988, -0.1460⟩, ⟨1265, 51.49881, -0.14601⟩,
-   ⟨1300, 51.4975, -0.1450⟩, ⟨1400, 51.4961, -0.1442⟩]
-
--- One qualifying dwell: the 60 s stand at 1100-1160. The 15 s stand at
--- 1250-1265 is under DWELL_MIN_S.
-#guard (detectVehicleDwells legFixes 1000 1400).length == 1
-#guard match detectVehicleDwells legFixes 1000 1400 with
-       | [d] => d.startTs == 1100 && d.endTs == 1160 && d.durationS == 60
-                && approx d.lat 51.501003333333330 && approx d.lon (-0.14860333333333334)
-       | _ => false
-#guard (detectVehicleDwells legFixes 1000 1150).length == 1
-#guard (detectVehicleDwells legFixes 5000 6000).length == 0
-
-/-! ### `scoreBusEvidence` -/
-
-private def D (durationS : Int) (stopM signalM : Option Float) : DwellStopMatch := ⟨durationS, stopM, signalM⟩
-private def E (waitS : Option Int) (stopM : Option Float) (dwells : List DwellStopMatch) : BusEvidence :=
-  ⟨waitS, stopM, dwells⟩
-
-#guard (scoreBusEvidence (E none none [])).total == 0
-#guard (scoreBusEvidence (E (some 90) (some 12) [])).total == 1.5
-#guard (scoreBusEvidence (E (some 90) (some 200) [])).total == 0.2
-#guard (scoreBusEvidence (E (some 90) none [])).total == 0.2
--- Boarding at a stop plus one stop dwell clears the 2.0 nat threshold.
-#guard approx (scoreBusEvidence (E (some 90) (some 12) [D 40 (some 20) none])).total 2.2999999999999998
--- Three stop dwells with no visible boarding also clear it (at the cap).
-#guard approx (scoreBusEvidence (E none none
-        [D 40 (some 20) none, D 35 (some 15) none, D 25 (some 30) none])).total 2.3999999999999999
--- Stop and signal is ambiguous: half credit each.
-#guard approx (scoreBusEvidence (E none none
-        [D 40 (some 20) (some 10), D 35 (some 15) (some 30), D 25 (some 30) (some 20)])).total
-       1.2000000000000002
--- The dwell credit is capped, so a crawl past many stops cannot run away.
-#guard approx (scoreBusEvidence (E none none
-        [D 40 (some 20) none, D 40 (some 20) none, D 40 (some 20) none,
-         D 40 (some 20) none, D 40 (some 20) none])).total 2.3999999999999999
--- Several dwells, none at a stop: mild taxi evidence.
-#guard approx (scoreBusEvidence (E none none
-        [D 40 none (some 10), D 35 (some 200) (some 12), D 25 none none])).total (-0.8)
-#guard approx (scoreBusEvidence (E (some 90) (some 12)
-        [D 40 none (some 10), D 35 (some 200) (some 12), D 25 none none])).total 0.69999999999999996
--- Two such dwells is under MANY_DWELLS_MIN — no penalty.
-#guard (scoreBusEvidence (E none none [D 40 none (some 10), D 35 (some 200) (some 12)])).total == 0
--- The "at" radius is inclusive.
-#guard approx (scoreBusEvidence (E (some 90) (some 35) [D 40 (some 35) (some 36)])).total 2.2999999999999998
-
--- The parts decompose the total.
-#guard match scoreBusEvidence (E (some 90) (some 12) [D 40 (some 20) none]) with
-       | s => approx s.boarding 1.5 && approx s.dwellCredit 0.8 && s.noStopPenalty == 0
-
-/-! ## `annotateBusEvidence` — the orchestration over the scorer
+/-! ## `annotateBusWaits`
 
 `nearbyTransitStops` is a caller-supplied function of `(lat, lon, radiusM)`, so
-the pass is reference-testable. Per dwell it asks for everything within
-`TRANSIT_QUERY_RADIUS_M`, keeps the requested subtype and takes the nearest: a
-signal three metres away does not hide a bus stop at thirty. The radius is
-pinned by value only, since only the adapter acts on it. -/
+the pass is reference-testable. It asks for everything within
+`TRANSIT_QUERY_RADIUS_M` of the wait, keeps the bus stops and takes the nearest. -/
 
 /-- The `nearbyTransitStops` fields this pass reads. -/
 structure TransitStop where
@@ -641,12 +472,12 @@ structure TransitStop where
   distanceM : Float
   deriving Inhabited, BEq, Repr
 
-/-- Query radius for per-dwell stop resolution: a bit beyond
-`TRANSIT_STOP_NEAR_M`, so "nothing within 50 m" is a confident `none`. -/
+/-- Query radius about the wait: a bit beyond `TRANSIT_STOP_NEAR_M`, so "nothing
+within 50 m" is a confident `none`. -/
 def TRANSIT_QUERY_RADIUS_M : Float := 50
 
-/-- Road-vehicle legs shorter than this are not judged — too little room for
-any stop pattern to show. -/
+/-- Road-vehicle legs shorter than this are not judged: more often a jumping fix
+than a ride. -/
 def MIN_LEG_S : Int := 3 * 60
 
 /-- The pipeline segment record, whole, so `Verified.Geo.PassFold` hands one
@@ -661,56 +492,30 @@ def nearestOfSubtype (stops : Array TransitStop) (subtype : String) : Option Flo
   if m.isEmpty then none
   else some (m.foldl (fun acc s => min acc s.distanceM) (1.0 / 0.0))
 
-/-- Label a refined-driving leg `vehicleKind := "bus"` when the stop-pattern
-evidence clears `BUS_EVIDENCE_THRESHOLD_NATS`. Everything else passes through
-untouched — this pass only ever adds a label. -/
-def annotateBusEvidence (segments : Array BusSeg) (fixes : List Fix)
+/-- Label a driving leg `vehicleKind := "bus"` where he waited for it at a bus
+stop. Everything else passes through untouched. -/
+def annotateBusWaits (segments : Array BusSeg) (fixes : List Fix)
     (stopsLookup : Float → Float → Float → Array TransitStop) : Array BusSeg :=
   segments.map fun seg =>
-    let effective := seg.refinedMode.getD seg.mode
-    if effective ≠ "driving" || decide (seg.endTs - seg.startTs < MIN_LEG_S) then seg
-    else
-      let nearest (lat lon : Float) (subtype : String) : Option Float :=
-        nearestOfSubtype (stopsLookup lat lon TRANSIT_QUERY_RADIUS_M) subtype
-      let wait := detectBoardingWait fixes seg.startTs
-      let dwells := detectVehicleDwells fixes seg.startTs seg.endTs
-      let ev : BusEvidence :=
-        { boardingWaitS := wait.map (·.1)
-          boardingNearestBusStopM :=
-            match wait with
-            | some (_, la, lo) => nearest la lo "bus_stop"
-            | none => none
-          dwells := dwells.map fun d =>
-            ⟨d.durationS, nearest d.lat d.lon "bus_stop", nearest d.lat d.lon "traffic_signals"⟩ }
-      if decide ((scoreBusEvidence ev).total ≥ BUS_EVIDENCE_THRESHOLD_NATS) then
-        { seg with vehicleKind := some "bus" }
-      else seg
+    if seg.refinedMode.getD seg.mode ≠ "driving" || decide (seg.endTs - seg.startTs < MIN_LEG_S) then seg else
+    let atStop := (detectBoardingWait fixes seg.startTs).any fun (_, lat, lon) =>
+      (nearestOfSubtype (stopsLookup lat lon TRANSIT_QUERY_RADIUS_M) "bus_stop").any (· ≤ TRANSIT_STOP_NEAR_M)
+    if atStop then { seg with vehicleKind := some "bus" } else seg
 
-/-! ### Guards for the evidence pass -/
+/-! ### Guards for the wait -/
 
 section AnnotateGuards
 
-/-- A standstill, then a ride at ~40 km/h with two dwells in it. The latitude
-accumulates by repeated `+ 0.003`, so the dwell centroids land on the reference
-values' bits. -/
-private def busFixes : List Fix := Id.run do
-  let mut out : Array Fix := #[]
-  for i in [0:10] do
-    out := out.push ⟨Int.ofNat (30 * i), 51.5, -0.2⟩
-  let mut lat : Float := 51.5
-  for i in [0:31] do
-    let t : Int := 300 + Int.ofNat (30 * i)
-    let dwelling := (decide (t ≥ 480) && decide (t ≤ 540)) || (decide (t ≥ 780) && decide (t ≤ 840))
-    if !dwelling then lat := lat + 0.003
-    out := out.push ⟨t, lat, -0.2⟩
-  return out.toList
+/-- A standstill of so many fixes, 30 s apart, then a ride at ~40 km/h. -/
+private def rideAfter (stood : Nat) : List Fix :=
+  (List.range stood).map (fun i => ⟨300 - 30 * Int.ofNat (stood - i), 51.5, -0.2⟩)
+    ++ (List.range 31).map fun i => ⟨300 + 30 * Int.ofNat i, 51.503 + 0.003 * Verified.FloatConst.natToFloat i, -0.2⟩
+private def busFixes : List Fix := rideAfter 10
 
 private def LEG_START : Int := 300
 private def LEG_END : Int := 1200
 
--- The leaves see exactly the reference answers for the same fixture.
 #guard detectBoardingWait busFixes LEG_START == some (270, 51.5, -0.19999999999999998)
-#guard (detectVehicleDwells busFixes LEG_START LEG_END).map (·.durationS) == [90, 90]
 
 #guard TRANSIT_QUERY_RADIUS_M == 50
 #guard MIN_LEG_S == 180
@@ -736,7 +541,7 @@ private def drive (mode : String := "driving") (refinedMode : Option String := n
   { startTs, endTs, mode, refinedMode }
 
 private def kinds (segs : Array BusSeg) (stops : Array TransitStop) : Array (Option String) :=
-  (annotateBusEvidence segs busFixes (everywhere stops)).map (·.vehicleKind)
+  (annotateBusWaits segs busFixes (everywhere stops)).map (·.vehicleKind)
 
 #guard kinds #[drive] atStop == #[some "bus"]
 -- The leg filter reads the effective mode, both directions.
@@ -754,47 +559,12 @@ private def kinds (segs : Array BusSeg) (stops : Array TransitStop) : Array (Opt
 #guard kinds #[drive] mixed == #[some "bus"]
 -- …and the reduce is a min, so the 12 m stop beats the 40 m one.
 #guard kinds #[drive] twoStops == #[some "bus"]
--- A stop beyond the near bar scores as no stop at all.
+-- A stop beyond the near bar is no stop at all.
 #guard kinds #[drive] farStop == #[none]
--- The dwell window is the segment's, not the day's. Under `mixed` one dwell
--- scores 1.9 and two score 2.3, so a leg cut before the second dwell flips.
-#guard kinds #[drive (endTs := 700)] mixed == #[none]
-#guard kinds #[drive (endTs := 900)] mixed == #[some "bus"]
+-- Without the wait it is a drive, whatever stands beside it.
+#guard (annotateBusWaits #[drive] (rideAfter 1) (everywhere atStop)).map (·.vehicleKind) == #[none]
 -- Non-driving segments pass through in place, so the array keeps its shape.
 #guard kinds #[drive, drive "walking"] atStop == #[some "bus", none]
-
-/-! #### Exactly at the threshold
-
-A signal replaces the stop credit (0.4 instead of 0.8), so totals are a coarse
-grid; only no boarding wait plus dwells of 0.8 + 0.8 + 0.4 lands exactly on
-`BUS_EVIDENCE_THRESHOLD_NATS`, so this fixture pins `≥` against `>`. -/
-
-/-- Three dwells and no preceding standstill, so `boarding` is 0. -/
-private def barFixes : List Fix := Id.run do
-  let mut out : Array Fix := #[]
-  let mut lat : Float := 51.5
-  for i in [0:41] do
-    let t : Int := 300 + Int.ofNat (30 * i)
-    let dwelling :=
-      (decide (t ≥ 480) && decide (t ≤ 540)) || (decide (t ≥ 780) && decide (t ≤ 840))
-        || (decide (t ≥ 1080) && decide (t ≤ 1140))
-    if !dwelling then lat := lat + 0.003
-    out := out.push ⟨t, lat, -0.2⟩
-  return out.toList
-
-private def BAR_END : Int := 1500
-private def SIGNAL_FROM_LAT : Float := 51.55
-
-/-- A bus stop everywhere, and a traffic signal only at the last dwell. -/
-private def perDwell : Float → Float → Float → Array TransitStop :=
-  fun lat _ _ =>
-    if lat < SIGNAL_FROM_LAT then #[stop "bus_stop" 10]
-    else #[stop "bus_stop" 10, stop "traffic_signals" 5]
-
-#guard detectBoardingWait barFixes LEG_START == none
-#guard (detectVehicleDwells barFixes LEG_START BAR_END).map (·.lat) == [51.518, 51.539, 51.56]
-#guard (annotateBusEvidence #[drive (endTs := BAR_END)] barFixes perDwell).map (·.vehicleKind)
-  == #[some "bus"]
 
 end AnnotateGuards
 

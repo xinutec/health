@@ -5,14 +5,12 @@ import Verified.Fix
 /-!
 # Re-cutting segments on evidence
 
-Three passes of `PassFold`'s tail that move a boundary the track alone put
-wrong, over the fix helpers in `Shed`:
+Two passes of `PassFold`'s tail that move a boundary the track alone put wrong,
+over the fix helpers in `Shed`:
 
 * `FootArrival` (`stayArrivalClaim`): a walk's tail that is already the stay
   after it;
-* `Dwell` (`walkDwell`): stops carved out of a walk by held position and steps;
-* `StepDeparture` (`staySteplessDeparture`): a walk's stepless head that is
-  still the stay before it.
+* `Dwell` (`walkDwell`): stops carved out of a walk by held position and steps.
 
 Discrete branches and arithmetic only, so exact. UNPROVEN; pinned by the
 `#guard`s.
@@ -389,61 +387,6 @@ def splitWalksOnDwell (segments : Array Seg) (points : Array PointF)
   return out
 
 end Dwell
-
-/-! ## `claimSteplessDepartures`
-
-A walk leaving a stay begins at its first stepped minute. Where the walk's head
-has no minute of `STEPLESS_MAX_SPM` steps and the stay before had step data,
-the head is still the stay (GPS wander out of a building). The stay extends to
-that minute and the walk keeps its name. Without steps in the walk nothing
-moves.
--/
-
-namespace StepDeparture
-
-open Verified.Geo.SegmentMerge (Seg)
-open Verified.Geo.Worldline (FeasibilityStepPoint)
-open Shed (PointF segMode walkRemainder)
-
-/-- A minute with fewer steps than this is not walking. -/
-def STEPLESS_MAX_SPM : Float := 20
-/-- The stepless head must last this long to be claimed. -/
-def STEPLESS_MIN_S : Int := 180
-/-- And leave at least this much walk. -/
-def STEPLESS_MIN_REMAINDER_S : Int := 60
-
-/-- Start of the first minute overlapping `[a, b)` with `STEPLESS_MAX_SPM`
-    steps or more. -/
-def firstStepped (steps : List FeasibilityStepPoint) (a b : Int) : Option Int :=
-  steps.foldl (fun m s =>
-    if decide (s.ts + 60 > a) && decide (s.ts < b) && decide (s.steps ≥ STEPLESS_MAX_SPM) then
-      some (match m with | some x => min x s.ts | none => s.ts)
-    else m) none
-
-/-- Move each stay → walk boundary to the walk's first stepped minute. -/
-def claimSteplessDepartures (segments : Array Seg) (points : Array PointF)
-    (steps : List FeasibilityStepPoint) : Array Seg := Id.run do
-  if steps.isEmpty then return segments
-  let mut out := segments
-  for i in [0:segments.size] do
-    if i + 1 < out.size then
-      let stay := out[i]!
-      let walk := out[i + 1]!
-      if segMode stay == "stationary" && segMode walk == "walking" then
-        let stayCounted := steps.any fun s => decide (s.ts + 60 > stay.startTs) && decide (s.ts < walk.startTs)
-        match firstStepped steps walk.startTs walk.endTs with
-        | some t0 =>
-          let t := max t0 walk.startTs
-          if stayCounted && t - walk.startTs ≥ STEPLESS_MIN_S
-              && walk.endTs - t ≥ STEPLESS_MIN_REMAINDER_S then
-            let rest := walkRemainder walk t walk.endTs points false
-            out := (out.set! i { stay with endTs := t }).set! (i + 1)
-              { rest with wayName := walk.wayName, refinedMode := walk.refinedMode
-                          place := walk.place, needsReenrich := false, needsRename := false }
-        | none => pure ()
-  return out
-
-end StepDeparture
 
 section DwellGuards
 
