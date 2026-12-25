@@ -239,12 +239,15 @@ pub async fn venue_priors(pool: &MySqlPool, user_id: &str, as_of_unix: i64) -> R
     })
 }
 
-/// His habits over every visit (`habits.events` in the same blob) as of the
-/// day served, or `null` where the blob predates them.
+/// His habits over every visit (`habits.events` in the blob) as of the day
+/// served, or `null` where nothing was mined. From the last mining run, not the
+/// day's snapshot: each visit is dated, so none after the day counts, and a
+/// snapshot knows the map only as it was then (the oldest hold no habits, and
+/// half a year of days was named without them).
 pub async fn venue_habits(pool: &MySqlPool, user_id: &str, as_of_unix: i64) -> Result<Value> {
-    let Some(events) = venue_blob(pool, user_id, as_of_unix)
+    let Some(events) = current_venue_blob(pool, user_id)
         .await?
-        .and_then(|b| b.get("habits").and_then(|h| h.get("events")).cloned())
+        .and_then(|b| b.get("habits")?.get("events").cloned())
     else {
         return Ok(Value::Null);
     };
@@ -273,31 +276,37 @@ async fn venue_blob(pool: &MySqlPool, user_id: &str, as_of_unix: i64) -> Result<
     .fetch_optional(pool)
     .await
     .with_context(|| format!("reading venue_type_prior_snapshots for {user_id}"))?;
-    let row = match snap {
-        Some(r) => Some(r),
-        None => sqlx::query("SELECT priors_json FROM venue_type_priors WHERE user_id = ?")
-            .bind(user_id)
-            .fetch_optional(pool)
-            .await
-            .with_context(|| format!("reading venue_type_priors for {user_id}"))?,
-    };
-    let Some(row) = row else {
-        return Ok(None);
-    };
+    match snap {
+        Some(row) => parsed_blob(&row, user_id),
+        None => current_venue_blob(pool, user_id).await,
+    }
+}
+
+/// The blob of the last mining run.
+async fn current_venue_blob(pool: &MySqlPool, user_id: &str) -> Result<Option<Value>> {
+    let row = sqlx::query("SELECT priors_json FROM venue_type_priors WHERE user_id = ?")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .with_context(|| format!("reading venue_type_priors for {user_id}"))?;
+    row.map_or(Ok(None), |row| parsed_blob(&row, user_id))
+}
+
+/// A row's `priors_json`; `None`, with a warning, for one that does not parse: a
+/// scorer missing its priors should be visible.
+fn parsed_blob(row: &sqlx::mysql::MySqlRow, user_id: &str) -> Result<Option<Value>> {
     let raw: String = row
         .try_get("priors_json")
         .context("decoding venue_type_priors.priors_json")?;
-    // Warned, not silent: a scorer missing its priors should be visible.
-    let blob = match serde_json::from_str::<Value>(&raw) {
-        Ok(v) => v,
+    match serde_json::from_str::<Value>(&raw) {
+        Ok(v) => Ok(Some(v)),
         Err(e) => {
             tracing::warn!(
                 "venue_type_priors blob for {user_id} did not parse ({e}) — treating as no evidence"
             );
-            return Ok(None);
+            Ok(None)
         }
-    };
-    Ok(Some(blob))
+    }
 }
 
 /// Re-aggregate the blob's evidence as of the end of the day served. A blob

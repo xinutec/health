@@ -2668,7 +2668,7 @@ private def parsePriorsPlain (j : Json)
 /-! ## `bestplace` — the whole naming chain
 
 What `BestPlace.resolve` answers after the enclosing check, the Nominatim venue
-branch, the lodging override and the residential branch: the way to tell "the
+branch, the bed for a night and the residential branch: the way to tell "the
 ranker chose X" from "the fold serves X".
 
   { "landmarks": [{name, type, subtype, distanceM, openingHours?, enclosing?}],
@@ -2676,7 +2676,7 @@ ranker chose X" from "the fold serves X".
     "samples": [[weekday, minuteOfDay], …],
     "stay": {startUnix, endUnix, localHour} | null,
     "priors": <as rankvenues> | null,
-    "preferResidential": bool }
+    "slept": bool }
 
   <result> = {displayName, type, category, address:{amenity?, tourism?, shop?,
               leisure?, building?, houseNumber?, road?, pedestrian?,
@@ -2753,7 +2753,7 @@ private def bestPlaceResult (j : Json) : Json :=
     let priors ← parsePriorsPlain j
     let resolved := Verified.Geo.BestPlace.resolve
       { landmarks := pois.toList, geocode := geo, samples := samples.toList }
-      stay priors (optBool j "preferResidential")
+      stay priors ((optBool j "slept"))
     -- The ranker's view of the same candidates beside the chain's answer, so a
     -- census over dumped namings (`LEAN_DUMP_DIR`) can say what lost and why.
     let ranked := Verified.Geo.VenuePrior.rankVenues

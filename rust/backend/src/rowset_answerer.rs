@@ -829,6 +829,8 @@ fn push_ways(out: &mut Vec<Value>, bucket: &str, answer: &Value) {
             // An absent subtype is the empty string, not null.
             "subtype": match g("subtype") { Value::String(s) => Value::String(s), _ => Value::String(String::new()) },
             "name": g("name"),
+            // The mirror names a way without a name by its `ref`.
+            "numbered": tag("name").is_null() && !tag("ref").is_null(),
             "distanceM": g("distanceM"),
             // A road's limit as tagged, for the decoder's driving speed.
             "maxspeed": tag("maxspeed"),

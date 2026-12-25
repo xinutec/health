@@ -825,7 +825,7 @@ private def ROADMATCH : Env :=
     points := raggedRoad
     roadEnv :=
       { drivableRoads := fun _ _ _ => some #[straightWay]
-        matcher := fun pts _ => some (pts.map fun q => { q with lon := lon0 }, #[]) } }
+        matcher := fun pts _ => some { path := pts.map fun q => { q with lon := lon0 } } } }
 
 #guard fires ROADMATCH "roadMatch" #[dr 3000 4200]
 

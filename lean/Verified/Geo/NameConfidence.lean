@@ -23,9 +23,9 @@ namespace Verified.Geo.NameConfidence
 /-- `(source, right, graded)` over the corpus's graded stay rows. -/
 def COUNTS : List (String × Nat × Nat) :=
   [("home", 80, 80), ("sleep", 29, 29), ("enclosing", 32, 33), ("work", 24, 24),
-   ("habit", 30, 39), ("guess", 15, 22),
-   ("lodging", 24, 24), ("station", 33, 36),
-   ("openSpace", 3, 3), ("residential", 0, 2)]
+   ("habit", 35, 46), ("guess", 11, 16),
+   ("lodging", 25, 25), ("station", 33, 34),
+   ("openSpace", 3, 3)]
 
 /-- The chance a name from `source` is right: the rule of succession over its
     graded rows. -/
@@ -37,12 +37,17 @@ def confidence (source : String) : Float :=
 /-- The rules that guess a venue among its neighbours. -/
 def GUESS_RULES : List String := ["nearField", "geocodeVenue", "ranked"]
 
+/-- The rules that name a stay after a venue it is near or an open space it is
+in: no bed, so none of them names a night. -/
+def NO_BED_RULES : List String := ["habit", "habitHere", "landmark", "openSpace"] ++ GUESS_RULES
+
 /-- What a served name's certainty is counted under: a guessed venue under one
     key, any other rule itself. A street is not a venue claim and carries none.
     `share` is the stay's own evidence, which `shown` reads for a habit. -/
 def key (source : String) (_share : Option Float) : Option String :=
-  if source == "address" then none
+  if source == "address" || source == "residential" then none
   else if GUESS_RULES.contains source then some "guess"
+  else if source == "habitHere" then some "habit"
   else some source
 
 /-- What a served name shows: a name from his habits its own posterior,
@@ -56,10 +61,12 @@ def shown (k : String) (share : Option Float) : Float :=
 #guard key "nearField" (some 0.3) == some "guess"
 #guard key "geocodeVenue" none == some "guess"
 #guard key "home" (some 0.05) == some "home"
+#guard key "habitHere" (some 0.9) == some "habit"
 #guard key "address" none == none
+#guard key "residential" none == none
 
 #guard confidence "enclosing" == 33 / 35
-#guard confidence "guess" == 16 / 24
+#guard confidence "guess" == 12 / 18
 #guard confidence "unmeasured" == 0.5
 
 end Verified.Geo.NameConfidence

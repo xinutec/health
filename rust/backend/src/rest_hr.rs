@@ -123,6 +123,9 @@ pub async fn day(pool: &MySqlPool, user: &str, date: &str, tz: &str) -> Result<V
     Ok(row)
 }
 
+/// How many days back the card goes, today included.
+pub const DAYS_SHOWN: i64 = 90;
+
 /// Every day from `first` to `last` inclusive, oldest first.
 pub async fn days(
     pool: &MySqlPool,

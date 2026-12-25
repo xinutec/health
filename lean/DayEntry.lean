@@ -112,7 +112,7 @@ private def parseKnownPlace (j : Json) : Except String Verified.Geo.SegmentMerge
   return ⟨← (← nth a 0).getInt?, ← jBits (← nth a 1), ← jBits (← nth a 2)⟩
 
 /-- `[id, latBits, lonBits, radiusBits, uniqueDaysBits, hourProfile|null,
-displayName|null, sleepHoursBits, amenityLabel|null]`: a mined `focus_places`
+displayName|null, sleepHoursBits]`: a mined `focus_places`
 row, whole, since the stationary branch scores and labels from several of its
 fields in one decision. -/
 private def parseNamedPlace (j : Json) : Except String Verified.Geo.StayEnrich.NamedPlace := do
@@ -132,8 +132,7 @@ private def parseNamedPlace (j : Json) : Except String Verified.Geo.StayEnrich.N
       uniqueDays := ← jBits (← nth a 4)
       hourProfile := profile }
     displayName := ← optS 6
-    sleepHours := ← jBits (← nth a 7)
-    amenityLabel := ← optS 8 }
+    sleepHours := ← jBits (← nth a 7) }
 
 private def parseHmmSeg (j : Json) : Except String Verified.Geo.PlaceOverride.HmmSeg := do
   return {
@@ -221,6 +220,7 @@ private def parseWay (j : Json) : Except String Verified.Geo.RefineMode.NearbyWa
     subtype := ← (← j.getObjVal? "subtype").getStr?
     name := ← optStr j "name"
     distanceM := ← optBits j "distanceM"
+    numbered := (j.getObjValAs? Bool "numbered").toOption.getD false
   }
 
 /-- A Nominatim reverse-geocode, whole: `Verified.Geo.BestPlace` reads the
@@ -420,7 +420,7 @@ question the fold asked. Floats cross as plain numbers there. -/
 private def placeInputJson (pois : List Verified.Geo.BestPlace.Poi)
     (geo : Int → Option Verified.Geo.BestPlace.Result) (samples : List (Nat × Nat))
     (stay : Option Verified.Geo.VenuePrior.StayShape)
-    (priors : Option Verified.Geo.VenuePrior.VenuePriors) (preferResidential : Bool) : String :=
+    (priors : Option Verified.Geo.VenuePrior.VenuePriors) (slept : Bool) : String :=
   let optS := fun (o : Option String) => match o with | none => Json.null | some v => Json.str v
   let addr := fun (a : Verified.Geo.Enrich.Address) => Json.mkObj
     [("amenity", optS a.amenity), ("tourism", optS a.tourism), ("leisure", optS a.leisure),
@@ -453,13 +453,13 @@ private def placeInputJson (pois : List Verified.Geo.BestPlace.Poi)
       | none => Json.null
       | some pr => Json.mkObj [("bySubtype", pairs pr.bySubtype), ("byCategory", pairs pr.byCategory),
                                ("totalVisits", Lean.toJson pr.totalVisits)]),
-    ("preferResidential", Json.bool preferResidential)]).compress
+    ("slept", Json.bool slept)]).compress
 
 /-- Name one coordinate. `stay` is `(startUnix, endUnix, tz)` when there is a
 window to weigh. The stay-context lookup sits inside `Option.map`, so a naming
 without a window never touches the panicking table. -/
 private def Namer.name (n : Namer) (lat lon : Float) (stay : Option (Int × Int × String))
-    (preferResidential : Bool) : Option Verified.Geo.SegmentMerge.ResolvedPlace :=
+    (slept : Bool) : Option Verified.Geo.SegmentMerge.ResolvedPlace :=
   let ctx := stay.map fun (s, e, tz) => n.stayCtx lat lon s e tz
   let pois := (n.landmarksAt lat lon).toList
   let samples := (ctx.map (·.1)).getD []
@@ -469,10 +469,10 @@ private def Namer.name (n : Namer) (lat lon : Float) (stay : Option (Int × Int 
   -- The dump is inert without `LEAN_DUMP_DIR`; with it, the geocode table
   -- is read at both zooms, which may ask the host a zoom the chain would not.
   DayEntry.Host.dump "place"
-    (fun _ => placeInputJson pois (n.geocodeAt lat lon) samples shape n.priors preferResidential)
+    (fun _ => placeInputJson pois (n.geocodeAt lat lon) samples shape n.priors slept)
     (Verified.Geo.BestPlace.resolve
       { landmarks := pois, geocode := n.geocodeAt lat lon, samples := samples, habits := n.habits }
-      shape n.priors preferResidential)
+      shape n.priors slept)
 
 private def parseChain (j : Json) (segs : Array Seg)
     (points : Array Shed.PointF) (display : Array Verified.Geo.WalkAnnotate.PedFix) :
@@ -493,7 +493,7 @@ private def parseChain (j : Json) (segs : Array Seg)
     -- Injected: the bracket is two `presence_log` reads and a `focus_places`
     -- centroid, from the database, which the fold cannot ask for.
     bracketPlace := (j.getObjValAs? String "bracketPlace").toOption
-    -- `bestPlace(preferResidential: true)` composed with `placeLabel`, computed
+    -- `bestPlace` for a place slept at, composed with `placeLabel`, computed
     -- here. No stay window: the sleep attribution asks about a centroid, not
     -- about a visit.
     sleepPlace := fun lat lon => (namer.name lat lon none true).map (·.label)
@@ -963,16 +963,18 @@ def dayResult (j : Json) : Json :=
         -- city fields, so the narrowing happens here rather than at the table.
         geocode := fun lat lon zoom => (namer.geocodeAt lat lon zoom).map (·.address)
         stations := env.nearbyStations
-        place := fun lat lon pref stay => namer.name lat lon stay pref
+        place := fun lat lon slept stay => namer.name lat lon stay slept
         tzAt := env.tzAt }
     let enrichPlaces := (← (← optArr envJson "enrichPlaces").mapM parseNamedPlace).toList
+    let sleeps := (← (← optArr envJson "rawSleep").mapM parseRawSleep).toList.map fun w => (w.startTs, w.endTs)
     -- The carved-stop namer, over the day's reads and mined places.
     let env := { env with
       nameStay := fun seg =>
         Verified.Geo.EnrichFold.nameStay enrichReads
           { hr := env.hr.map fun h => ⟨h.ts, h.bpm⟩
-            steps := (env.steps.map fun s => ⟨s.ts, s.steps⟩).toList }
-          enrichPlaces env.points none seg }
+            steps := (env.steps.map fun s => ⟨s.ts, s.steps⟩).toList
+            sleeps }
+          enrichPlaces env.displayFixes none seg }
     -- Under the head, the train legs the decoder's chain named nothing on (a
     -- mainline or foreign ride) take the cascade's rail-run label, one leg at a
     -- time; the named legs and the changes between them stay as decoded.
@@ -998,7 +1000,8 @@ def dayResult (j : Json) : Json :=
         let named := match Verified.Geo.Enrich.enrichMovingSegment enrichReads.ways enrichReads.geocode s pts with
           | some e => { s with wayName := e.wayName, city := e.city }
           | none => s
-        if s.mode != "walking" then named else
+        -- A drive is named by the route it is matched to (`RoadMatchAnnotate.nameByRoads`).
+        if s.mode != "walking" then { named with wayName := none } else
         -- A walk is labelled by the roads it was on longest (`roadsByTime`), as
         -- the matcher labels one; a five-sample pick named whichever road its
         -- samples hit.

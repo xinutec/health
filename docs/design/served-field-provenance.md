@@ -22,7 +22,9 @@ timeline does not describe.
 
 Its order, which is the order that decides every field below:
 
-1. `enrichSleepWindows` over `sleepCandidates` — the sleep windows
+1. `enrichSleepWindows` over `sleepCandidates` — the sleep windows of this day's
+   list (`sleepsOfDay`: a sleep belongs to the midnight it lies nearest to, since
+   the host sends tomorrow's naps with tonight's sleep)
 2. `Verified.Geo.DayState.segmentsToDayStates` — the boundary sweep
 3. the empty-day arm (`inferredEmptyDay` → `buildInferredStayState`)
 4. `Verified.Geo.DwellContinuation.applyDwellContinuation` — **the final word**
@@ -41,7 +43,7 @@ The list is `DayEntry.stateJson`; count them there.
 | --- | --- | --- |
 | `startTs` / `endTs` | `DayState.collectBoundaries` | sub-interval bounds, not copied from a segment |
 | `mode` | `DayState.stateForInterval` | `vehicleKind == "bus"` wins, else `refinedMode`, else `mode`; a sleep window can rewrite it to `sleeping` |
-| `place` | `Seg.place` via `makeStateFromSegment` | synthesized sleep takes `SleepWindow.place` instead |
+| `place` | `Seg.place` via `makeStateFromSegment` | synthesized sleep takes `SleepWindow.place` instead; a night is named by a footprint, a lodging or an address (`BestPlace.Known.slept`, `DayChain.noBed`), never by a venue beside it, because a shop has no bed |
 | `city` | `Seg.city` via `makeStateFromSegment` | the venue resolver's `extractCity`, attached by `StayEnrich.enrichStay`'s `withCity` |
 | `placeSource` | `Seg.placeSource` via `makeStateFromSegment` | `(name, rule)` — the rule that named `place`, kept with the name so a rename leaves it behind (#325); `Seg.placeKind` (the winning feature's OSM key and value) stays on the segment and is NOT served |
 | `placeConfidence` | `NameConfidence.confidence` at serialisation | the rule's measured hit rate over the corpus's graded rows, `(right + 1) / (graded + 2)`; `null` without a source |
@@ -160,3 +162,12 @@ prevent. For those five the honest procedure is per-case:
 
 Adding a row for one of the five means naming the pass that wrote it FOR A
 STATED CASE, not in general.
+
+Stated cases of `wayName`, under the decoder's head:
+
+- a walk: `nameMoves`, by the seconds it was on each road (`Enrich.roadsByTime`);
+- a drive: `roadMatch`, by the metres its matched route ran along each
+  (`RoadMatchAnnotate.nameByRoads`), so the name and the drawn line are one
+  reading; no match, or no road with 15 % of it, no name;
+- a bus on a mirrored line: `busRoutes`, `from → to · line`, every line that
+  stops at the same two poles.

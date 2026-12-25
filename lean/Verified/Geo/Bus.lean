@@ -188,15 +188,30 @@ private def bestPairFor (leg : VehicleLeg) (route : BusRoute)
       | some (b, a) => if decide (total < b.distM + a.distM) then best := some (board, alight)
   return best
 
+/-- A line that runs at night only, as its number says (N38). -/
+def isNightLine (ref : String) : Bool :=
+  match ref.toList with
+  | 'N' :: d :: ds => (d :: ds).all Char.isDigit
+  | _ => false
+
+/-- Lines that fit a ride equally well, as one name in number order ("19, 38"):
+    which of them came, no trace can tell. A night line only among its like. -/
+def linesLabel (refs : List String) : String :=
+  let day := refs.filter (!isNightLine ·)
+  let shown := (if day.isEmpty then refs else day).eraseDups
+  ", ".intercalate (shown.mergeSort fun a b => a.length < b.length || (a.length == b.length && a ≤ b))
+
 /-- Find the bus route the leg rode: the smallest combined anchor distance
-    wins, ties keep the earlier route. `none` leaves the leg driving rather
-    than forcing it onto a route. -/
+    wins, and routes that stop at the same two poles share the name
+    (`linesLabel`). `none` leaves the leg driving rather than forcing it onto a
+    route. -/
 def matchBusRoute (leg : VehicleLeg) (routes : List BusRoute)
     (anchorM : Float := BUS_STOP_ANCHOR_M) (stopPassM : Float := BUS_STOP_PASS_M)
     (minCoverage : Float := BUS_MIN_INTERMEDIATE_COVERAGE)
     (alightAnchorM : Float := anchorM) : Option BusRouteMatch := Id.run do
   let speedPlausibility := busSpeedPlausibility leg.speedKmh
   let mut best : Option BusRouteMatch := none
+  let mut refs : List String := []
   for route in routes do
     match bestPairFor leg route anchorM alightAnchorM stopPassM minCoverage speedPlausibility with
     | none => continue
@@ -207,11 +222,12 @@ def matchBusRoute (leg : VehicleLeg) (routes : List BusRoute)
           boardStop := b.stop, alightStop := a.stop,
           boardDistM := b.distM, alightDistM := a.distM,
           stopSpan := Int.ofNat a.idx - Int.ofNat b.idx + 1 }
-      match best with
-      | none => best := some cand
-      | some prev =>
-        if decide (b.distM + a.distM < prev.boardDistM + prev.alightDistM) then best := some cand
-  return best
+      let far := best.map fun prev => prev.boardDistM + prev.alightDistM
+      if far.all fun d => decide (b.distM + a.distM < d) then
+        best := some cand
+        refs := [route.routeRef]
+      else if far == some (b.distM + a.distM) then refs := route.routeRef :: refs
+  return best.map ({ · with routeRef := linesLabel refs })
 
 /-- A timeline-ready label, in the same `From → To · Ref` shape the
     ground-truth bus cells use. Falls back to the bare ref when a stop is
@@ -510,6 +526,11 @@ private def leg (trace : List LatLon) (speedKmh : Option Float := none) : Vehicl
 
 -- Two stops within the anchor radius at both ends: the smallest combined
 -- anchor distance wins the pair.
+-- Three lines at the same two poles: the day's two by number, whichever comes first.
+#guard ((matchBusRoute (leg traceOnRoute) [route38, { route38 with routeRef := "N38" }, { route38 with routeRef := "19" }]).map (·.routeRef))
+  == some "19, 38"
+#guard linesLabel ["N38"] == "N38"
+#guard linesLabel ["C1", "148", "9", "9"] == "9, C1, 148"
 #guard match matchBusRoute (leg traceOnRoute) [routeTwin] with
        | some m => m.boardStop.name == some "Twin A" && m.alightStop.name == some "Twin Y"
                    && m.stopSpan == 4

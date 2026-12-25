@@ -232,7 +232,8 @@ git push origin main
 # fails or is cancelled stops it before the roll. build.yml cancels a run
 # when a newer push lands, so do not push while a deploy is waiting.
 step "[5/6] CI, then rollout on isis: the deploy plan"
-nix run "$HOME/Code/xinutec-infra#plan-run" -- deploy \
+# The committed tool: the bare path builds whatever another session has open there.
+nix run "git+file:$HOME/Code/xinutec-infra?ref=HEAD#plan-run" -- deploy \
 	--settings "$HOME/Code/xinutec-infra/plan/settings.json" \
 	--app health --roll-forward --apply
 

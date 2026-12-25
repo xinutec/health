@@ -200,7 +200,8 @@ async fn run(st: &AppState, session: &UserSession, p: Params) -> Result<Response
 
 /// After a start, fold each user's today and yesterday once in the background,
 /// warming the walk memo (`crate::walk_memo`) that a deploy's new code version
-/// empties. One at a time through the fold slot; failures are logged.
+/// empties, one at a time through the fold slot; then the heart-rate card's days
+/// (`warm_rest_hr`). Failures are logged.
 pub async fn warm_recent(st: &AppState) {
     let users: Vec<String> = match sqlx::query_scalar("SELECT user_id FROM nc_tokens")
         .fetch_all(&st.pool)
@@ -245,6 +246,31 @@ pub async fn warm_recent(st: &AppState) {
                 }
             }
         }
+        warm_rest_hr(st, &user).await;
+    }
+}
+
+/// Compute the heart-rate card's finished days before anybody asks: a start
+/// empties their cache, and the first look would wait for all of them. Each in
+/// the fold slot, so its samples never lie in memory beside a day's fold.
+async fn warm_rest_hr(st: &AppState, user: &str) {
+    let t0 = std::time::Instant::now();
+    let done = async {
+        let tz = crate::sync_state::home_tz(&st.pool, user).await?;
+        let today = chrono::Utc::now().date_naive();
+        for back in 0..crate::rest_hr::DAYS_SHOWN {
+            let day = today - chrono::Duration::days(back);
+            let _slot = fold_slot().await;
+            crate::rest_hr::day(&st.pool, user, &day.format("%Y-%m-%d").to_string(), &tz).await?;
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    match done.await {
+        Ok(()) => tracing::info!(
+            ms = t0.elapsed().as_millis() as u64,
+            "heart-rate card warm-up: every day computed"
+        ),
+        Err(e) => tracing::warn!(error = %format!("{e:#}"), "heart-rate card warm-up failed"),
     }
 }
 

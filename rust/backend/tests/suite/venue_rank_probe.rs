@@ -6,7 +6,7 @@
 //! ⚠ The probe does not reproduce the fold: on the same landmarks, stay window
 //! and priors, `bestplace` disagreed with the fold on two of three prior blobs.
 //! Some `StayEnrich` input is not modelled: perhaps the mined centroid it names
-//! at, `preferResidential`, or `samples`. Settle naming questions with the fold:
+//! at, `slept`, or `samples`. Settle naming questions with the fold:
 //!
 //!     cargo run --release --example dump_day_request -- <day> > req.json
 //!     # rewrite req.env.venuePriors, then
@@ -102,7 +102,7 @@ fn the_chain_reports_a_label_and_an_enclosure_wins_outright() {
             "samples": [],
             "stay": Value::Null,
             "priors": Value::Null,
-            "preferResidential": false,
+            "slept": false,
         });
         let reply = lean::serve(&req.to_string()).expect("the mode answers");
         let v: Value = serde_json::from_str(&reply).expect("the reply parses");

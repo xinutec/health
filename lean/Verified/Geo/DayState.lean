@@ -191,6 +191,11 @@ def stateForInterval (start finish : Int) (seg : Option Seg) (sleep : Option Sle
                  placeAt := s.servedSource.bind (·.askedAt),
                  tz := if w.tz.isSome then w.tz else s.displayTz,
                  minutesAsleep := if w.minutesAsleep > 0 then some w.minutesAsleep else none }
+        else if w.place.isNone && s.place.isNone then
+          -- Nobody knows where, but he lay still and slept.
+          some { startTs := start, endTs := finish, mode := "sleeping"
+                 tz := if w.tz.isSome then w.tz else s.displayTz,
+                 minutesAsleep := if w.minutesAsleep > 0 then some w.minutesAsleep else none }
         else
           -- Stationary somewhere else (awake at the desk while Fitbit thinks
           -- you are asleep): defer to GPS.
@@ -480,6 +485,9 @@ private def sw (startTs endTs : Int) (place : Option String) (minutesAsleep : In
 #guard segmentsToDayStates [sg T0 (T0+3600)] [sw T0 (T0+3600) (some "Home")]
   == [{ startTs := T0, endTs := T0+3600, mode := "sleeping", place := some "Home",
         placeSource := some "sleep" }]
+-- Nobody knows where he lay: asleep all the same.
+#guard segmentsToDayStates [sg T0 (T0+3600)] [sw T0 (T0+3600) none 55]
+  == [{ startTs := T0, endTs := T0+3600, mode := "sleeping", minutesAsleep := some 55 }]
 -- A stay placed elsewhere keeps its place: awake there.
 #guard (segmentsToDayStates [sg T0 (T0+3600) (place := some "Work")]
   [sw T0 (T0+3600) (some "Home")]).head!.place == some "Work"

@@ -1,6 +1,7 @@
 import Verified.Geo.Match
 import Verified.Geo.OsmCorridor
 import Verified.Geo.WalkMatchAdapt
+import Verified.Geo.RoadMatchAnnotate
 
 /-!
 # `RoadMatchAdapt` — `RoadMatchAnnotate.Env.matcher`, backed by the real matcher
@@ -8,7 +9,7 @@ import Verified.Geo.WalkMatchAdapt
 The road counterpart of `WalkMatchAdapt`, bridging to
 `Verified.Geo.Match.qMatchRoadSegment`.
 
-    Env.matcher       Array MPt → Array Way → Option (Array MPt)
+    Env.matcher       Array MPt → Array Way → Option Matched
     qMatchRoadSegment Array QPt → Array QWay → Array (Array QPt)
                         → Option QMatchResult
 
@@ -32,12 +33,12 @@ open Verified.Geo.WalkMatchAdapt (toQ fromQ pathPtToQ)
 def waysToQ (ways : Array Way) : Array QWay :=
   ways.map fun w => { coords := w.coords.map fun p => toQ p.lat p.lon, name := w.name }
 
-/-- `RoadMatchAnnotate.Env.matcher`, backed by `qMatchRoadSegment`: the path,
-    and the time spans it crosses by a chord for want of a route. -/
-def matcher (fixes : Array MPt) (ways : Array Way) : Option (Array MPt × Array (Float × Float)) :=
-  (Verified.Geo.qMatchRoadSegment (fixes.map pathPtToQ) (waysToQ ways) #[]).map
-    fun r => (r.path.map fromQ, r.unbacked.map fun (a, b) =>
-      (Verified.Geo.WalkMatchAdapt.intToFloat a, Verified.Geo.WalkMatchAdapt.intToFloat b))
+/-- `RoadMatchAnnotate.Env.matcher`, backed by `qMatchRoadSegment`. -/
+def matcher (fixes : Array MPt) (ways : Array Way) : Option Verified.Geo.RoadMatchAnnotate.Matched :=
+  (Verified.Geo.qMatchRoadSegment (fixes.map pathPtToQ) (waysToQ ways) #[]).map fun r =>
+    { path := r.path.map fromQ, wayUm := r.wayUm
+      unbacked := r.unbacked.map fun (a, b) =>
+        (Verified.Geo.WalkMatchAdapt.intToFloat a, Verified.Geo.WalkMatchAdapt.intToFloat b) }
 
 /-- `RoadMatchAnnotate.Env.matchable`: the matcher's corridor budget
 (`Match.corridorEntries`), which it declines a leg over. -/
@@ -63,6 +64,6 @@ On literals, so these fail on a rule change rather than on a data change. -/
 
 -- No ways is nothing to match against, and the matcher says so rather than
 -- inventing a line. This is the answer the shell gave.
-#guard matcher #[⟨51.5, -0.1, 100⟩, ⟨51.6, -0.2, 200⟩] #[] == none
+#guard (matcher #[⟨51.5, -0.1, 100⟩, ⟨51.6, -0.2, 200⟩] #[]).isNone
 
 end Verified.Geo.RoadMatchAdapt

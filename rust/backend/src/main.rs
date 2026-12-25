@@ -213,8 +213,15 @@ async fn main() -> Result<()> {
         C::RecaptureAsks { user, fixture } => recapture_asks(&user, &fixture).await,
         // The decoder's cost, apart from its model build.
         C::DecodeBench { runs, days } => decode_bench(runs, &days),
-        C::DayLive(d) => day_live(&d.user, &d.date, d.display_tz.as_deref(), false).await,
-        C::DayMirror(d) => day_live(&d.user, &d.date, d.display_tz.as_deref(), true).await,
+        C::DayLive(d) => day_live(&d.user, &d.date, d.display_tz.as_deref(), None).await,
+        C::DayMirror { day: d, queue } => {
+            let misses = if queue {
+                backend::mirror_source::Misses::Queue
+            } else {
+                backend::mirror_source::Misses::Forget
+            };
+            day_live(&d.user, &d.date, d.display_tz.as_deref(), Some(misses)).await
+        }
     }
 }
 

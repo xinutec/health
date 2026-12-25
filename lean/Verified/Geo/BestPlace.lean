@@ -3,6 +3,7 @@ import Verified.Geo.VenuePrior
 import Verified.Geo.SoftVenue
 import Verified.Geo.OpeningHours
 import Verified.Geo.SegmentMerge
+import Verified.Geo.Landmarks
 /-!
 # Naming a stay
 
@@ -31,7 +32,8 @@ string as absent, while `nominatimVenueName` takes the first present key, so
 namespace Verified.Geo.BestPlace
 
 open Verified.Geo.Enrich (Address extractCity)
-open Verified.Geo.VenuePrior (Landmark StayShape VenuePriors rankVenues VENUE_RANK_FLOOR_NATS)
+open Verified.Geo.VenuePrior
+  (Landmark StayShape VenuePriors rankVenues VENUE_RANK_FLOOR_NATS NEAR_FIELD_DECISIVE_M)
 open Verified.Geo.OpeningHours (parseOpeningHours openFractionOver)
 
 /-- A Nominatim reverse-geocode response, as much of one as the naming reads. -/
@@ -160,8 +162,10 @@ def LODGING_TOURISM_SUBTYPES : List String :=
   ["hotel", "guest_house", "hostel", "apartment", "motel"]
 def LODGING_OVERRIDE_DIST_M : Float := 50
 
+/-- A place with beds: a lodging, or a hospital. -/
 def isLodgingLandmark (l : Landmark) : Bool :=
-  l.type == "tourism" && LODGING_TOURISM_SUBTYPES.contains l.subtype
+  (l.type == "tourism" && LODGING_TOURISM_SUBTYPES.contains l.subtype)
+    || (l.type == "amenity" && Verified.Geo.Landmarks.LARGE_INSTITUTION_SUBTYPES.contains l.subtype)
 
 /-- The closest lodging POI within {@link LODGING_OVERRIDE_DIST_M}; the strict
 `<` keeps the first of an exact tie. -/
@@ -266,6 +270,9 @@ inductive Source where
   /-- The venue his habits make likeliest among those near the stay
       (`SoftVenue`). -/
   | habit
+  /-- That venue, and he was at its door (`NEAR_FIELD_DECISIVE_M`): a station in
+      reach or a building's name does not take the stay from it. -/
+  | habitHere
   /-- A geocoded address or area, with no venue behind it. -/
   | address
   deriving Inhabited, BEq, Repr
@@ -274,22 +281,20 @@ def Source.key : Source → String
   | .enclosing => "enclosing" | .geocodeVenue => "geocodeVenue" | .lodging => "lodging"
   | .residential => "residential" | .nearField => "nearField" | .ranked => "ranked"
   | .landmark => "landmark" | .openSpace => "openSpace" | .address => "address"
-  | .habit => "habit"
+  | .habit => "habit" | .habitHere => "habitHere"
 
-/-- The venue his habits make likeliest for a daytime stay with a typed venue
-    within `SoftVenue.MAX_M`, and its probability. A footprint the stay lies in
-    (an institution enclosing it, an open space around it) is the stronger
-    evidence and stands; an overnight stay keeps the lodging and residence
-    rules. -/
+/-- What his habits say of a stay with a typed venue within `SoftVenue.MAX_M`:
+    the likeliest, or `none` for none of them, and its probability. Silent in an
+    open space, whose outline is the stronger evidence. -/
 def habitPick (samples : List (Nat × Nat)) (stay : Option StayShape) (priors : Option VenuePriors)
-    (preferResidential inOpenSpace : Bool) (landmarks : List Landmark) : Option (Landmark × Float) :=
+    (inOpenSpace : Bool) (landmarks : List Landmark) : Option (Option Landmark × Float) :=
   match stay, priors with
   | some st, some p =>
     -- No visit learned yet is no habit: the ranking decides.
-    if preferResidential || inOpenSpace || !(p.totalVisits > 0) then none else
+    if inOpenSpace || !(p.totalVisits > 0) then none else
     (Verified.Geo.SoftVenue.visitOf samples st landmarks).bind fun visit =>
-    (Verified.Geo.SoftVenue.best (Verified.Geo.SoftVenue.Habits.of p) visit).bind fun (c, pr) =>
-      (landmarks.find? (·.name == c.name)).map (·, pr)
+    (Verified.Geo.SoftVenue.judge (Verified.Geo.SoftVenue.Habits.of p) visit).map fun (c, pr) =>
+      (c.bind fun c => landmarks.find? (·.name == c.name), pr)
   | _, _ => none
 
 /-- The winner's share of the candidates' summed evidence, "none of these" at
@@ -300,13 +305,19 @@ def evidenceShare (top : Verified.Geo.VenuePrior.VenueCandidateScore)
   let den := ranked.foldl (fun s c => s + Float.exp (c.total - mx)) (Float.exp (VENUE_RANK_FLOOR_NATS - mx))
   Float.exp (top.total - mx) / den
 
+/-- An address without the venue in it: the street of a flat above a shop. -/
+def withoutVenue (r : Result) : Result :=
+  { r with type := "residential", category := "place"
+           address := { r.address with amenity := none, tourism := none, leisure := none, shop := none } }
+
 /--
 `bestPlace`, whole, with the branch that answered (`Source`), or `none` when
 nothing names the place. A `stay` selects the plausibility ranking, its absence
-`pickBestLandmark`; `preferResidential` enables the overnight overrides.
+`pickBestLandmark`. Where he `slept` a footprint, a lodging or an address names
+it, never a shop.
 -/
 def bestPlaceScored (reads : Reads) (stay : Option StayShape) (priors : Option VenuePriors)
-    (preferResidential : Bool) : Option (Result × Source) × Option Float :=
+    (slept : Bool) : Option (Result × Source) × Option Float :=
   let landmarks := reads.landmarks.map (toLandmark reads.samples stay.isSome)
   let openSpace := (reads.landmarks.find? (·.inside)).map (toLandmark reads.samples stay.isSome)
   let detailed := reads.geocode DETAIL_ZOOM
@@ -346,38 +357,34 @@ def bestPlaceScored (reads : Reads) (stay : Option StayShape) (priors : Option V
       else ((rankVenues landmarks none none).head?.map (·.landmark), false, false, none)
   let rankedSource : Source :=
     if stay.isNone then .landmark else if byNearField then .nearField else .ranked
-  let habit := habitPick reads.samples stay reads.habits preferResidential openSpace.isSome landmarks
   if bestLandmark.any (·.enclosing) then
     (some (withAddressFrom (landmarkToResult (bestLandmark.getD default)) detailed, .enclosing), share)
-  else if let some (l, p) := habit then
-    (some (withAddressFrom (landmarkToResult l) detailed, .habit), some p)
+  else if slept then
+    (match pickLodgingOverride landmarks with
+      | some lodging => some (withAddressFrom (landmarkToResult lodging) detailed, .lodging)
+      | none => street detailed reads.geocode, none)
+  else
+  let habit := habitPick reads.samples stay reads.habits openSpace.isSome landmarks
+  if let some (some l, p) := habit then
+    (some (withAddressFrom (landmarkToResult l) detailed,
+      if decide (l.distanceM ≤ NEAR_FIELD_DECISIVE_M) then .habitHere else .habit), some p)
   else if detailed.any (fun d => hasSpecificVenue d && (if stay.isSome then nominatimWon else true))
     then (detailed.map (·, .geocodeVenue), share)
-  else (rest bestLandmark rankedSource detailed reads.geocode preferResidential landmarks openSpace, share)
+  -- At none of the venues in reach: no ranking of them names him either.
+  else if habit.isSome then (street detailed reads.geocode, none)
+  else (rest bestLandmark rankedSource detailed reads.geocode openSpace, share)
 where
-  /-- The tail of the chain, split out because Lean has no early `return`. The
-  order is load-bearing: the lodging override beats the residential address,
-  and both beat the landmark. -/
+  /-- The address without the venue that shares its door, else the area. -/
+  street (detailed : Option Result) (geocode : Int → Option Result) : Option (Result × Source) :=
+    match detailed.filter fun r => truthy r.address.road || truthy r.address.pedestrian with
+    | some d => some (withoutVenue d, .residential)
+    | none => ((geocode AREA_ZOOM).orElse fun _ => detailed).map fun r => (withoutVenue r, .address)
+  /-- The tail of the chain, split out because Lean has no early `return`.
+  `geocode AREA_ZOOM` is applied here and nowhere earlier: asking sooner would
+  put an unneeded request on the wire. -/
   rest (bestLandmark : Option Landmark) (rankedSource : Source) (detailed : Option Result)
-      (geocode : Int → Option Result) (preferResidential : Bool)
-      (landmarks : List Landmark) (openSpace : Option Landmark) : Option (Result × Source) :=
-    if preferResidential then
-      match pickLodgingOverride landmarks with
-      | some lodging => some (withAddressFrom (landmarkToResult lodging) detailed, .lodging)
-      | none => afterLodging bestLandmark rankedSource detailed geocode preferResidential openSpace
-    else afterLodging bestLandmark rankedSource detailed geocode preferResidential openSpace
-  /-- `geocode AREA_ZOOM` is applied here and nowhere earlier: this is the only
-  branch that asks it, and asking sooner would put an unneeded request on the
-  wire. -/
-  afterLodging (bestLandmark : Option Landmark) (rankedSource : Source) (detailed : Option Result)
-      (geocode : Int → Option Result) (preferResidential : Bool)
-      (openSpace : Option Landmark) : Option (Result × Source) :=
-    -- The residential shortcut takes only a venue-free address: a zoom-18
-    -- result can print the wrong restaurant amenity-first, so a venue-bearing
-    -- one falls through to the ranked landmark.
-    if preferResidential && detailed.any (fun d => hasResidentialAddress d && !hasSpecificVenue d)
-      then detailed.map (·, .residential)
-    else match bestLandmark with
+      (geocode : Int → Option Result) (openSpace : Option Landmark) : Option (Result × Source) :=
+    match bestLandmark with
     | some bl => some (withAddressFrom (landmarkToResult bl) detailed, rankedSource)
     | none =>
       -- No venue named it: an open space it lies inside does, before any
@@ -395,24 +402,25 @@ where
 
 /-- The chain's answer and its branch. -/
 def bestPlaceSourced (reads : Reads) (stay : Option StayShape) (priors : Option VenuePriors)
-    (preferResidential : Bool) : Option (Result × Source) :=
-  (bestPlaceScored reads stay priors preferResidential).1
+    (slept : Bool) : Option (Result × Source) :=
+  (bestPlaceScored reads stay priors slept).1
 
 /-- The chain's answer without its branch — what every caller before the
 confidence number read, and what the parity guards pin. -/
 def bestPlace (reads : Reads) (stay : Option StayShape) (priors : Option VenuePriors)
-    (preferResidential : Bool) : Option Result :=
-  (bestPlaceSourced reads stay priors preferResidential).map (·.1)
+    (slept : Bool) : Option Result :=
+  (bestPlaceSourced reads stay priors slept).map (·.1)
 
 /-- `bestPlace` composed with `placeLabel` and `extractCity` — the shape the
 fold's jitter pass and the sleep-place attribution both consume. -/
 def resolve (reads : Reads) (stay : Option StayShape) (priors : Option VenuePriors)
-    (preferResidential : Bool) : Option Verified.Geo.SegmentMerge.ResolvedPlace :=
-  let (named, share) := bestPlaceScored reads stay priors preferResidential
+    (slept : Bool) : Option Verified.Geo.SegmentMerge.ResolvedPlace :=
+  let (named, share) := bestPlaceScored reads stay priors slept
   named.map fun (r, src) =>
     { label := placeLabel r, city := extractCity (some r.address), source := src.key
       category := r.category, type_ := r.type
-      share := if src == .geocodeVenue || src == .nearField || src == .ranked || src == .habit then share else none }
+      share := if src == .geocodeVenue || src == .nearField || src == .ranked || src == .habit || src == .habitHere
+        then share else none }
 
 /-! ## Guards
 
@@ -511,8 +519,10 @@ private def hotel (n : String) (d : Float) : Landmark :=
 #guard (pickLodgingOverride [hotel "Far" 60, hotel "Near" 20]).map (·.name) == some "Near"
 -- An exact tie keeps the first, which is what a stable sort would do.
 #guard (pickLodgingOverride [hotel "First" 20, hotel "Second" 20]).map (·.name) == some "First"
--- A restaurant is not lodging however close it is.
+-- A restaurant is not lodging however close it is; a hospital has beds.
 #guard pickLodgingOverride [{ cafe with distanceM := 1 }] == none
+#guard (pickLodgingOverride [{ cafe with distanceM := 1 },
+  { cafe with name := "St Elsewhere", subtype := "hospital", distanceM := 48 }]).map (·.name) == some "St Elsewhere"
 
 /-! ### The chain
 
@@ -598,8 +608,8 @@ private def areaSquare : Reads := { landmarks := [], geocode := geo none (some s
 private def areaNothing : Reads := { landmarks := [], geocode := geo none (some (res "" "boundary" A)) }
 #guard (bestPlace areaNothing none none false).map placeLabel == some "Somewhere"
 
--- `preferResidential`: an overnight stay 5 m from a guesthouse slept there,
--- beating a nearer café that wins without the flag.
+-- A night 5 m from a guesthouse was slept there, whatever café is nearer; by day
+-- the café wins.
 private def guesthouse : Poi := { name := "Sea View", type := "tourism", subtype := "guest_house", distanceM := 5 }
 private def nearerCafe : Poi := { name := "Beach Cafe", type := "amenity", subtype := "cafe", distanceM := 2 }
 private def residential : Result :=
@@ -608,9 +618,7 @@ private def lodgingReads : Reads := { landmarks := [nearerCafe, guesthouse], geo
 #guard (bestPlace lodgingReads none none true).map placeLabel == some "Sea View"
 #guard (bestPlace lodgingReads none none false).map placeLabel == some "Beach Cafe"
 
--- The residential shortcut takes only a venue-free address: with the
--- geocode naming a pizza place, the ranked restaurant names the stay; the same
--- address without the venue is taken and labels as its road.
+-- A night above a pizza place is named by its street, never by the restaurant…
 private def trattoria : Poi := { name := "L'artista", type := "amenity", subtype := "restaurant", distanceM := 13 }
 private def pizzaPlace : Poi := { name := "Fireaway Pizza", type := "amenity", subtype := "fast_food", distanceM := 57 }
 private def eveningStay : StayShape := ⟨1788715200, 1788719520, 18⟩
@@ -619,10 +627,19 @@ private def venueAddress : Result :=
 private def plainAddress : Result :=
   res "house" "building" { A with houseNumber := some "47", road := some "The Parade" }
 private def paradeReads (r : Result) : Reads := { landmarks := [trattoria, pizzaPlace], geocode := geo (some r) none }
-#guard (bestPlace (paradeReads venueAddress) (some eveningStay) none true).map placeLabel == some "L'artista"
-#guard (bestPlace (paradeReads plainAddress) (some eveningStay) none true).map placeLabel == some "The Parade"
--- Without the flag the ranking names it too.
-#guard (bestPlace (paradeReads venueAddress) (some eveningStay) none false).map placeLabel == some "L'artista"
+#guard (bestPlaceSourced (paradeReads venueAddress) (some eveningStay) none true).map
+  (fun (r, s) => (placeLabel r, s.key)) == some ("The Parade", "residential")
+#guard (bestPlace { paradeReads venueAddress with geocode := geo none none } (some eveningStay) none true) == none
+-- …a stay by the venue he was at the door of, by his habits; by the street where
+-- the only venue is 45 m off, whatever the ranking makes of it…
+private def parade (d : Float) : Reads :=
+  { paradeReads plainAddress with landmarks := [{ trattoria with distanceM := d }], habits := some cafeHabits }
+#guard (bestPlaceSourced (parade 9) (some eveningStay) none false).map (fun (r, s) => (placeLabel r, s.key))
+  == some ("L'artista", "habitHere")
+#guard (bestPlaceSourced (parade 45) (some eveningStay) none false).map (fun (r, s) => (placeLabel r, s.key))
+  == some ("The Parade", "residential")
+-- …and without habits by the ranking.
+#guard (bestPlace (paradeReads plainAddress) (some eveningStay) none false).map placeLabel == some "L'artista"
 
 /-! ### Hours resolution -/
 

@@ -16,6 +16,9 @@ dense high street teaches as much as a lone venue does.
   evenly, each subtype's dwell and hour shrunk toward his overall ones by the
   picker's own pseudo-visit counts.
 * `posterior`: each candidate's probability for one visit.
+* `judge`: the likeliest, or none of them: a stay weighs its candidates against
+  a place the map lacks. Learning does not, since that option swallows every
+  kind he seldom visits.
 * `learn`: the EM over every visit; its events are the blob's evidence, one
   per candidate and hour, weighted by the posterior.
 
@@ -32,14 +35,19 @@ open Verified.Geo.VenuePrior
   (VenuePriors VenueTypeStats PriorEvent Landmark StayShape DWELL_BUCKETS DWELL_PSEUDO_VISITS
    HOUR_PSEUDO_VISITS priorsOfEvents)
 
-/-- The spread of a visit's position about its venue, metres: the 2-D Gaussian
-    fitted on the confirmed stays' true venues (9.5–11 m; 11 held out best of
-    9.5, 11 and 14). -/
-def SIGMA_M : Float := 11
+/-- The spread of a visit's position (`EnrichFold.centreOf`) about its venue,
+    metres: 10 held out best of 8 to 14 on the confirmed stays
+    (`fits/instruments/venue/em8.py`). -/
+def SIGMA_M : Float := 10
 /-- Pseudo-visits behind the share, spread evenly over the subtypes. -/
 def ALPHA : Float := 1
 /-- How far a candidate may be: beyond it a venue is not where he sat. -/
 def MAX_M : Float := 60
+/-- His share for none of the venues in reach: a place the map lacks, or no venue
+    at all, anywhere in the `MAX_M` circle, by his pooled dwell and hours. 0.03
+    held out best of 0.01 to 0.3 on the confirmed stays
+    (`fits/instruments/venue/em15.py`). -/
+def ELSEWHERE : Float := 0.03
 /-- EM rounds: the counts settle well before. -/
 def ITERS : Nat := 30
 def HOURS : Nat := 24
@@ -140,14 +148,28 @@ def posterior (h : Habits) (v : Visit) : List (Cand × Float) :=
   let z := ws.foldl (· + ·) 0
   cs.zip (ws.map (· / z))
 
-/-- The most probable candidate and its probability; a tie keeps the first. -/
-def best (h : Habits) (v : Visit) : Option (Cand × Float) :=
-  (posterior h v).foldl (fun acc (c, p) =>
-    match acc with
-    | none => some (c, p)
-    | some (_, bp) => if p > bp then some (c, p) else acc) none
-
 private def minutes (v : Visit) : Float := v.hours.foldl (fun (a : Float) (_, m) => a + m) 0
+
+/-- `log` of the weight of being at none of them, on `logWeight`'s scale. -/
+def logElsewhere (h : Habits) (v : Visit) : Float :=
+  let mins := minutes v
+  let hourTerm := if mins > 0 then
+      v.hours.foldl (fun a (k, m) => a + m * Float.log (h.hourAll.getD k 0)) 0 / mins else 0
+  Float.log (ELSEWHERE * 2 * SIGMA_M ^ 2 / MAX_M ^ 2) + Float.log (h.dwellAll.getD v.bucket 0) + hourTerm
+
+/-- The likeliest candidate, or `none` where he was likelier at none of them,
+    with its probability; a tie keeps the first. No answer without a candidate. -/
+def judge (h : Habits) (v : Visit) : Option (Option Cand × Float) :=
+  let ls := (eligible v).map fun c => (c, logWeight h v c)
+  let top := ls.foldl (fun (acc : Option (Cand × Float)) (c, l) =>
+    match acc with
+    | none => some (c, l)
+    | some (_, bl) => if l > bl then some (c, l) else acc) none
+  top.map fun (c, l) =>
+    let e := logElsewhere h v
+    let m := max l e
+    let z := ls.foldl (fun (a : Float) (_, x) => a + Float.exp (x - m)) (Float.exp (e - m))
+    if e > l then (none, Float.exp (e - m) / z) else (some c, Float.exp (l - m) / z)
 
 /-- The evidence of one round: per visit, per candidate and hour, the
     candidate's probability times the hour's share of the visit. -/
@@ -187,7 +209,11 @@ private def visit (cs : List Cand) (hour : Nat := 10) : Visit :=
   { startUnix := 0, bucket := 2, hours := [(hour, 60)], cands := cs }
 
 -- No habits: distance alone decides, and the nearer wins.
-#guard ((best (Habits.of (startPriors [visit [cafe 14, pub 5]])) (visit [cafe 14, pub 5])).map (·.1.name)) == some "Pub"
+private def named (r : Option (Option Cand × Float)) : Option (Option String) := r.map fun x => x.1.map (·.name)
+#guard named (judge (Habits.of (startPriors [visit [cafe 14, pub 5]])) (visit [cafe 14, pub 5])) == some (some "Pub")
+-- The one venue in reach 45 m off is not where he was, and no venue in reach is no answer.
+#guard named (judge (Habits.of (startPriors [visit [pub 5]])) (visit [pub 45])) == some none
+#guard (judge (Habits.of (startPriors [visit [pub 5]])) (visit [pub 61])).isNone
 -- A candidate past `MAX_M` is no candidate.
 #guard (posterior (Habits.of (startPriors [])) (visit [cafe 61, pub 5])).length == 1
 -- Probabilities sum to one.
@@ -197,11 +223,11 @@ private def visit (cs : List Cand) (hour : Nat := 10) : Visit :=
 -- 14 m against a pub's 5: the stays that were never ambiguous teach the one
 -- that is.
 private def lone : List Visit := (List.range 20).map fun _ => visit [cafe 4]
-#guard ((best (Habits.of (priorsOfEvents (learn (lone ++ [visit [cafe 14, pub 5]])))) (visit [cafe 14, pub 5])).map (·.1.name))
-  == some "Cafe"
+#guard named (judge (Habits.of (priorsOfEvents (learn (lone ++ [visit [cafe 14, pub 5]])))) (visit [cafe 14, pub 5]))
+  == some (some "Cafe")
 -- Closed by its tagged hours, a candidate weighs less.
-#guard ((best (Habits.of (startPriors [visit [cafe 6, pub 5]])) (visit [cafe 6, { pub 5 with hoursNats := some (-2.5) }])).map (·.1.name))
-  == some "Cafe"
+#guard named (judge (Habits.of (startPriors [visit [cafe 6, pub 5]])) (visit [cafe 6, { pub 5 with hoursNats := some (-2.5) }]))
+  == some (some "Cafe")
 -- A visit's weight is spread over its hours, summing to its probability.
 #guard ((eventsOf (Habits.of (startPriors [])) [{ visit [cafe 5] with hours := [(9, 30), (10, 30)] }]).map (·.weight))
   == [0.5, 0.5]

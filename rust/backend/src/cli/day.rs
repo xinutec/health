@@ -417,7 +417,7 @@ pub(crate) async fn day_live(
     user: &str,
     date: &str,
     display_tz: Option<&str>,
-    from_mirror: bool,
+    mirror: Option<backend::mirror_source::Misses>,
 ) -> Result<()> {
     let cfg = Config::from_env().context("reading configuration")?;
     let pool = db::connect(&cfg.db.url())
@@ -452,7 +452,7 @@ pub(crate) async fn day_live(
         .map_or(0, Vec::len);
     eprintln!("head: {pts} smoothed point(s)");
 
-    let r = if from_mirror {
+    let r = if let Some(misses) = mirror {
         // The clock is read here and passed down: Lean's coverage rule takes
         // `nowMs`, so one walk cannot answer the same question two ways as
         // its staleness cutoff moves.
@@ -460,13 +460,12 @@ pub(crate) async fn day_live(
             .duration_since(std::time::UNIX_EPOCH)
             .context("the system clock is before the epoch")?
             .as_millis() as i64;
-        // A measurement: it queues nothing for the drain.
         backend::mirror_source::fold_from_mirror(
             pool.clone(),
             cap.clone(),
             inputs.clone(),
             now_ms,
-            backend::mirror_source::Misses::Forget,
+            misses,
         )
         .await?
     } else {

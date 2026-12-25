@@ -120,18 +120,16 @@ export_env < <(workload_env deployment/health-auth)
 export DB_HOST=127.0.0.1 DB_PORT="$LOCAL_PORT" TZ=UTC
 
 echo "==> opening tunnel to prod health-db" >&2
-# The [k]ubectl bracket keeps this pattern from matching its own pkill
-# command line, so cleanup only kills real kubectl port-forwards.
-PF_PATTERN="[k]ubectl.*port-forward svc/health-db $LOCAL_PORT"
-cleanup() {
-	kill "${TUNNEL_PID:-}" 2>/dev/null || true
-	ssh "$HEALTH_HOST" "pkill -f '$PF_PATTERN' 2>/dev/null || true" 2>/dev/null || true
+# ⚠ TO THE POD ITSELF, not through `kubectl port-forward`: that ends with the
+# first connection the server resets, and every later read of the run with it.
+# The service is headless, so the address is the pod's.
+DB_POD=$(ssh "$HEALTH_HOST" "kubectl -n $NS get endpointslices -l kubernetes.io/service-name=health-db \
+	-o jsonpath='{.items[0].endpoints[0].addresses[0]}'")
+[ -n "$DB_POD" ] || {
+	echo "health-db has no running pod" >&2
+	exit 1
 }
-trap cleanup EXIT
-# Clear any forward left behind by an interrupted earlier run, then
-# open a fresh one: Mac:LOCAL_PORT -(ssh -L)- isis:LOCAL_PORT
-# -(kubectl)- svc/health-db:3306.
-ssh "$HEALTH_HOST" "pkill -f '$PF_PATTERN' 2>/dev/null || true" 2>/dev/null || true
+trap 'kill "${TUNNEL_PID:-}" 2>/dev/null || true' EXIT
 
 # A back-to-back run can still find the PREVIOUS run's local listener
 # bound here — ssh releases the port some time after it is killed, not
@@ -156,24 +154,16 @@ fi
 # HSMM decode loop) — without these the upstream resets the
 # connection after a few minutes of silence and the MariaDB pool
 # fails on the next query.
-# ⚠ >&2 ON THE TUNNEL, because kubectl's "Forwarding from ..." and one
-# "Handling connection" per query go to ITS stdout, which is this script's
-# stdout, which is the command's. The header above has always promised a clean
-# stdout and did not deliver: a 2026-08-26 `decode-day --dry-run | diff` picked
-# up three kubectl lines mixed into the JSON, and a run whose output is piped
-# somewhere less forgiving would have carried them silently.
-ssh -o ExitOnForwardFailure=yes -o ServerAliveInterval=60 -o ServerAliveCountMax=10 \
-	-L "$LOCAL_PORT:127.0.0.1:$LOCAL_PORT" "$HEALTH_HOST" \
-	"kubectl -n $NS port-forward svc/health-db $LOCAL_PORT:3306" >&2 &
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=60 -o ServerAliveCountMax=10 \
+	-L "$LOCAL_PORT:$DB_POD:3306" "$HEALTH_HOST" >&2 &
 TUNNEL_PID=$!
 
 # Readiness has to test the FAR end. A bare connect proves only that the
 # local ssh listener is bound, and ssh binds it the moment it connects —
-# whether or not kubectl ever bound its own end, and whether or not the
-# server behind it is up. That is why a back-to-back run could print
+# whether or not the server behind it is up. That is why a back-to-back run could print
 # "ok" and then fail on the very first query with ER_SOCKET_UNEXPECTED_CLOSE.
 # MariaDB sends its handshake greeting unprompted on accept, so one byte
-# arriving here proves the whole chain: Mac, ssh, kubectl, server. Cost is
+# arriving here proves the whole chain: Mac, ssh, node, server. Cost is
 # one aborted connection per invocation, which the server does not mind.
 db_greets() {
 	local b rc

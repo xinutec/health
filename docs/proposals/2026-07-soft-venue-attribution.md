@@ -530,7 +530,7 @@ fix cannot reach it.**
 What this proposal's P1 measured as truth-neutral fed soft habits to the
 unchanged ranking, whose near-field rule overrode them. What ships instead
 makes the habits the decision for a daytime stay among typed venues: every
-candidate within 60 m weighed by distance (σ 11 m), his habits for its kind of
+candidate within 60 m weighed by distance (σ 10 m), his habits for its kind of
 place (share, dwell, hour, each smoothed) and its tagged hours, the habits
 learned by EM over every mined stay outside Home and Work
 (`Verified.Geo.SoftVenue`; the weekly miner stores them as `habits.events` in
@@ -545,5 +545,28 @@ with the miner's habits 9 confirmed names gained (Urban Social Coffee 7 times,
 Starbucks, Bread Ahead) and 4 lost (Olivomare, Black Sheep Coffee, La Viña,
 The Chess Shop — `KNOWN_UNHELD`). On the 38 graded stays it names: shown
 0.98 right 0.92, 0.79 right 0.82, 0.59 right 0.70, below one half 0 of 4. It
-has no "none of these": where the true venue is not mapped it still names a
-neighbour, with a confidence it has not earned (06-18, 99%).
+had no "none of these" (below).
+
+**The habits come from the last mining run, up to the day** (2026-12-25), not from
+the day's weekly snapshot: the first snapshot that holds them is of 2026-11-22, so
+half a year of live days was named by the ranking alone while the golden days, given
+habits from one dry mine, showed the better names. The gate now grades what is
+served. Two more were measured and left: his whole history on every day (through
+the gate 2 names better, 2 worse) and the venue itself as a habit, his returns to
+one café (46 to 47 right of 63 against 48).
+
+**A stay is asked its name where his fixes put him** (2026-12-25;
+`EnrichFold.centreOf`: as the phone reported them, each weighted by its accuracy),
+not at the mean of the day's `points` blended with the learned place: a coarse fix
+near a learned place is pulled onto it before the filter, so among many shops the
+question sat at the middle of every earlier visit, and moved with each weekly
+mining. Held out by day, 50 of 63 names right against 48, log-likelihood −81.0
+against −94.0; with the learned place blended in, 49 and −80.3.
+
+**He may be at none of them** (2026-12-25; `SoftVenue.judge`): a stay weighs its
+venues against a place the map lacks, anywhere in the 60 m circle, by his pooled
+dwell and hours, with a share of 3 % (the held-out likelihood's own choice). Where
+that wins, the street names the stay, because a shop 46 m off at 99 % is a wrong
+answer and a street is not. On the confirmed stays 47 names right for 50 and 16
+wrong for 19. The habits are learned without it: learned with it, every kind he
+seldom visits loses its visits to it.

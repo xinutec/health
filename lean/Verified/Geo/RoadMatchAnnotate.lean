@@ -49,6 +49,14 @@ it; it names the whole thing so that `Verified.Geo.PassFold` can hand the same
 value to every pass in the cascade without a lossy projection at each hop. -/
 abbrev Seg := Verified.Geo.SegmentMerge.Seg
 
+/-- What the matcher makes of a leg. -/
+structure Matched where
+  path : Array MPt
+  /-- The time spans the path crosses by a chord for want of a route. -/
+  unbacked : Array (Float × Float) := #[]
+  /-- The route's length by road (`QMatchResult.wayUm`). -/
+  wayUm : Array (Option String × Nat) := #[]
+
 /-- The shell: the mirror read and the matcher. -/
 structure Env where
   /-- `osm.drivableRoads(lat, lon, radiusM)`. `none` is a decline — the mirror
@@ -58,9 +66,8 @@ structure Env where
   /-- Whether the matcher would take these fixes at all (its corridor budget):
   a leg it would decline is not read for. -/
   matchable : Array MPt → Bool := fun _ => true
-  /-- `matchRoadSegment(fixes, { ways })`: the path and the time spans it
-  crosses by a chord for want of a route; `none` means "draw the raw fixes". -/
-  matcher : Array MPt → Array Way → Option (Array MPt × Array (Float × Float))
+  /-- `matchRoadSegment(fixes, { ways })`; `none` means "draw the raw fixes". -/
+  matcher : Array MPt → Array Way → Option Matched
 
 /-! ## Constants -/
 
@@ -128,6 +135,15 @@ def backedRuns (path : Array MPt) (unbacked : Array (Float × Float)) : Array (A
     cur := cur.push (PathPt.pt q)
   return (runs.push cur).filter (·.size ≥ 2)
 
+/-- A ride with no name yet is called after the roads its route ran along
+farthest; a bus named by its line keeps that. Five sampled points named whichever
+road they hit, often the street the drive set out from. -/
+def nameByRoads (seg : Seg) (wayUm : Array (Option String × Nat)) : Seg :=
+  let roads := (wayUm.filterMap fun (n, um) => n.map (·, Verified.FloatConst.natToFloat um)).toList.mergeSort
+    fun a b => b.2 ≤ a.2
+  { seg with roads := (roads.map (·.1)).toArray
+             wayName := seg.wayName <|> Verified.Geo.SegmentMerge.composeWayName roads.toArray }
+
 /-! ## The pass -/
 
 /--
@@ -169,7 +185,7 @@ def annotateRoadMatchesTraced (env : Env) (segments : Array Seg) (points : Array
           let fixes := mfixes
           match env.matcher fixes ways with
           | none => out := out.push seg
-          | some (path, unbacked) =>
+          | some { path, unbacked, wayUm } =>
             -- Match first, then decide on the drawn line.
             let d := matchImprovesDisplay (fixes.map PathPt.pt) (path.map PathPt.pt)
               (ways.map (·.coords)) NEEDS_MATCH_M MATCH_MAX_STRAY_M
@@ -179,7 +195,7 @@ def annotateRoadMatchesTraced (env : Env) (segments : Array Seg) (points : Array
               (path.map PathPt.pt) none 200 1.5
               (matchedRuns := if unbacked.isEmpty then #[] else backedRuns path unbacked)
             out := out.push (if d.use then
-              { seg with matchedPath := some path, roadUnbacked := unbacked } else seg)
+              nameByRoads { seg with matchedPath := some path, roadUnbacked := unbacked } wayUm else seg)
   return out
 
 /-- `annotateRoadMatchesTraced` with the read trace discarded. -/
@@ -342,9 +358,18 @@ private def stubMatcherPath (fixes : Array MPt) (_ways : Array Way) : Option (Ar
   | some e => e.path
   | none => some MISS
 
-private def stubMatcher (fixes : Array MPt) (ways : Array Way) : Option (Array MPt × Array (Float × Float)) :=
-  (stubMatcherPath fixes ways).map (·, #[])
+private def stubMatcher (fixes : Array MPt) (ways : Array Way) : Option Matched :=
+  (stubMatcherPath fixes ways).map ({ path := · })
 private def ENV : Env := { drivableRoads := stubRoads, matcher := stubMatcher }
+
+-- Named by what it drove along, not by the street it set out from; unnamed
+-- metres name nothing, and a bus its line named keeps that name.
+private def drove : Array (Option String × Nat) :=
+  #[(some "Side Street", 200), (none, 5000), (some "Ring Road", 9000), (some "A 1", 2500)]
+#guard (nameByRoads (sg 0 1800 "driving") drove).wayName == some "Ring Road, A 1"
+#guard (nameByRoads (sg 0 1800 "driving") drove).roads == #["Ring Road", "A 1", "Side Street"]
+#guard (nameByRoads { sg 0 1800 "driving" with wayName := some "A → B · 38" } drove).wayName == some "A → B · 38"
+#guard (nameByRoads (sg 0 1800 "driving") #[(none, 5000)]).wayName == none
 
 private def LONG_ONROAD : Array Fix :=
   #[fx 1000 51.5 (-0.14) 30.0,

@@ -95,7 +95,13 @@ pub enum Command {
     /// the day fold against live data
     DayLive(UserDay),
     /// the day fold against the OSM mirror
-    DayMirror(UserDay),
+    DayMirror {
+        #[command(flatten)]
+        day: UserDay,
+        /// queue the lookups it misses for the drain, as a served day does (a write)
+        #[arg(long)]
+        queue: bool,
+    },
     /// write a golden fixture for one day from the live mirror
     CaptureDay {
         user: String,

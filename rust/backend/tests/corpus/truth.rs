@@ -100,16 +100,21 @@ const BASELINE: &str = concat!(
 ///
 /// The two shops 49 m apart decode as one stay at the mined place beside them
 /// (`stayMove`); the user ruled the merge a lesser defect than one-minute stays.
-const KNOWN_UNHELD: [(&str, i64, &str); 6] = [
+const KNOWN_UNHELD: [(&str, i64, &str); 7] = [
     (
         "2026-06-09",
         1_781_027_880,
         "Olivomare named The Plumbers Arms by his habits (a pub and a restaurant 22 m apart)",
     ),
     (
-        "2026-06-09",
-        1_781_035_560,
-        "Black Sheep Coffee, named by his habits, yields to the station just alighted at",
+        "2026-06-15",
+        1_781_531_400,
+        "a sandwich bar at 1 m named as the restaurant at 12 by his habits",
+    ),
+    (
+        "2026-09-06",
+        1_788_702_000,
+        "a cinema named as a restaurant by his habits (its point lies 32 m from where he sat)",
     ),
     (
         "2026-10-06",

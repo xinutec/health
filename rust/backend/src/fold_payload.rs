@@ -337,8 +337,7 @@ pub fn encode_places(known: Option<&Value>) -> Map<String, Value> {
                 num_bits_or(p, "uniqueDays", 0.0),
                 hour_profile(p.get("hourProfile")),
                 opt_str(p, "displayName"),
-                num_bits_or(p, "sleepHours", 0.0),
-                opt_str(p, "amenityLabel")
+                num_bits_or(p, "sleepHours", 0.0)
             ])
         }),
     );

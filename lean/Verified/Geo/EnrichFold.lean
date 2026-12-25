@@ -1,21 +1,20 @@
 import Verified.Geo.Enrich
 import Verified.Geo.StayEnrich
--- For `Shed.PointF`, the Kalman fix as the day's `Env` carries it.
-import Verified.Geo.StaySplit
+import Verified.Geo.Kalman
+-- For `PedFix`, a fix as the phone reported it.
+import Verified.Geo.WalkAnnotate
 /-!
 # Naming one stay from its own fixes
 
-The stationary branch of the OSM enrichment for one stay, with the window's
-centroid and scatter computed here. `walkDwell` names a stop carved out of a
-walk with it ({@link Verified.Geo.StayEnrich.enrichStay}), by the same rules.
+The stationary branch of the OSM enrichment for one stay, with the position it
+is asked at computed here. `walkDwell` names a stop carved out of a walk with it
+({@link Verified.Geo.StayEnrich.enrichStay}), by the same rules.
 -/
 
 namespace Verified.Geo.EnrichFold
 
 open Verified.Geo.SegmentMerge (Seg ResolvedPlace)
--- `Shed` is top-level, not nested under `StaySplit`.
-open Shed (PointF)
-open Verified.Hsmm.FloatScore (haversineMeters)
+open Verified.Geo.WalkAnnotate (PedFix)
 
 /-- What the passes ask the world, each already answered in the fold's `Env`. -/
 structure Reads where
@@ -34,36 +33,49 @@ structure Reads where
   stored coordinates and resolves the zone there too. -/
   tzAt : Float → Float → String
 
+/-- What a fix is off by beside the radius it reports, metres: the floor of the
+fix law fitted in `tests/golden/fits/instruments/fixfit`. -/
+def FIX_FLOOR_M : Float := 6.4
+
+/-- Where he was over some fixes: their mean, each weighted by the precision it
+reports, `1/(b² + accuracy²)`. Asked of the fixes as the phone reported them, not
+of the day's `points`: those are pulled onto learned places
+({@link Verified.Geo.PlacePrior.snapToPlace}), so a stay among many shops was
+asked its name at the middle of every earlier visit nearby. -/
+def centreOf (fixes : Array PedFix) : Option (Float × Float) :=
+  if fixes.isEmpty then none else
+  let (lat, lon, w) := fixes.foldl (fun (la, lo, w) f =>
+    let a := f.accuracy.getD Verified.Geo.Kalman.DEFAULT_ACCURACY_M
+    let k := 1 / (FIX_FLOOR_M * FIX_FLOOR_M + a * a)
+    (la + f.lat * k, lo + f.lon * k, w + k)) (0, 0, 0)
+  some (lat / w, lon / w)
+
 /-- Name one stay from its own fixes (Home and Work outright, a residence at its
-place, the rest at the naming coordinate), with its `focusPlaceId`. A window
-with no fixes comes back unchanged. -/
+place, the rest where he was), with its `focusPlaceId`. A window with no fixes
+comes back unchanged. -/
 def nameStay (reads : Reads) (biom : Verified.Geo.StayEnrich.Biom)
     (places : List Verified.Geo.StayEnrich.NamedPlace)
-    (points : Array PointF) (prev : Option Seg) (seg : Seg) : Seg :=
-  let segPoints := points.filter fun p => p.ts ≥ seg.startTs && p.ts ≤ seg.endTs
-  if segPoints.isEmpty then seg else
-  let n := Float.ofNat segPoints.size
-  let cLat := (segPoints.foldl (fun acc p => acc + p.lat) 0) / n
-  let cLon := (segPoints.foldl (fun acc p => acc + p.lon) 0) / n
-  -- How precisely the fixes locate the user, weighed against the place's σ: the
-  -- RMS scatter about their mean, divided by √(observed fraction), since a few
-  -- fixes through a window say nothing about the rest of a long indoor stay.
-  let scatterM := Float.sqrt ((segPoints.foldl (fun acc p =>
-    let d := haversineMeters cLat cLon p.lat p.lon
-    acc + d * d) 0) / n)
-  let minutes := max 1.0 (Float.ofInt (seg.endTs - seg.startTs) / 60)
-  let observed := min 1.0 (n / minutes)
-  -- Floored before the inflation: three coincident fixes have no scatter and
-  -- would otherwise inflate to nothing.
-  let spreadM := max scatterM Verified.Geo.StayEnrich.SPREAD_FLOOR_M / Float.sqrt observed
+    (fixes : Array PedFix) (prev : Option Seg) (seg : Seg) : Seg :=
+  match centreOf (fixes.filter fun p => p.ts ≥ seg.startTs && p.ts ≤ seg.endTs) with
+  | none => seg
+  | some (cLat, cLon) =>
   Verified.Geo.StayEnrich.enrichStay
     { stations := reads.stations
       -- The window and the zone are the segment's, so they are bound here
       -- rather than passed through the cascade: which coordinate to ask about
       -- is the cascade's decision, and the zone follows the coordinate.
-      place := fun lat lon pref withStay =>
-        reads.place lat lon pref
+      place := fun lat lon slept withStay =>
+        reads.place lat lon slept
           (if withStay then some (seg.startTs, seg.endTs, reads.tzAt lat lon) else none) }
-    biom places prev seg cLat cLon spreadM
+    biom places prev seg cLat cLon
+
+/-! ## Guards -/
+
+private def fx (ts : Int) (lat : Float) (acc : Float) : PedFix := ⟨ts, lat, -0.13, some acc⟩
+#guard centreOf #[] == none
+-- A fix of 5 m decides against one of 100 m beside it…
+#guard (centreOf #[fx 0 51.5 5, fx 60 51.501 100]).any fun (la, _) => la < 51.50001
+-- …and two alike share the middle.
+#guard (centreOf #[fx 0 51.5 20, fx 60 51.501 20]).any fun (la, _) => (la - 51.5005).abs < 1e-9
 
 end Verified.Geo.EnrichFold

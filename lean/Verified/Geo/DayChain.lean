@@ -1,6 +1,8 @@
 import Verified.Geo.DayState
 import Verified.Geo.DwellContinuation
 import Verified.Geo.EpisodeGeometry
+import Verified.Geo.NameConfidence
+import Verified.Geo.StayEnrich
 /-!
 # The day after the fold
 
@@ -65,7 +67,7 @@ structure Env where
   /-- Shell: re-resolve a stay centroid to a lodging name. `none` keeps the label
   the focus-place match gave it. -/
   sleepPlace : Float → Float → Option String := fun _ _ => none
-  /-- The day's start instant. Only the empty-day arm reads it — a day with
+  /-- The day's start instant, for the empty-day arm and `sleepsOfDay`; a day with
   observations takes its bounds from the observations. -/
   dayStartTs : Int := 0
   /-- The day's display zone, carried onto an inferred stay so it renders in
@@ -197,6 +199,24 @@ def distinctSleepWindows (raw : List RawSleepWindow) : List RawSleepWindow :=
     [{ startTs := 50, endTs := 120, tz := none, minutesAsleep := 60 },
      { startTs := 0, endTs := 100, tz := none, minutesAsleep := 60 }]).map (·.startTs) == [0]
 
+/-- The windows a day's list may show. Tonight's sleep closes it, and the host
+sends every sleep filed under tomorrow: one belongs to the midnight it lies
+nearest to, so tomorrow afternoon's nap does not. -/
+def sleepsOfDay (raw : List RawSleepWindow) (dayStartTs dayEndTs : Int) : List RawSleepWindow :=
+  raw.filter fun w => decide (w.startTs - dayEndTs < (dayEndTs - dayStartTs) / 2)
+
+-- A night begun an hour after midnight, broken at four, and a nap at half past four in the afternoon.
+#guard (sleepsOfDay
+    [{ startTs := 90000, endTs := 100000, tz := none, minutesAsleep := 150 },
+     { startTs := 102000, endTs := 120000, tz := none, minutesAsleep := 250 },
+     { startTs := 145800, endTs := 148200, tz := none, minutesAsleep := 38 }] 0 86400).map (·.startTs) == [90000, 102000]
+
+/-- A venue he was near does not name his night: the restaurant of the evening is
+no bed. A nap keeps the name of the stay it fell in. -/
+def noBed (w : RawSleepWindow) (s : Verified.Geo.DayState.Seg) : Bool :=
+  s.placeSource.any fun p => Verified.Geo.NameConfidence.NO_BED_RULES.contains p.rule
+    && p.askedAt.any fun (_, lon) => Verified.Geo.StayEnrich.hasOvernightPresence w.startTs w.endTs lon
+
 /-- The raw sleep windows, each given the place its onset side points at
 (`derivePlaceForSleepAt`). The bracket goes first: where both sides agree it
 beats the side-and-gap ranking, which cannot see across a silence. -/
@@ -206,9 +226,18 @@ def enrichSleepWindows (raw : List RawSleepWindow)
   raw.map fun w =>
     let named : Option (String × Option (Float × Float)) :=
       ((bracket w.startTs w.endTs).map fun (n, pos) => (n, some pos)).orElse fun _ =>
-        Verified.Geo.DayState.derivePlaceForSleepAt w.startTs w.endTs candidates
+        Verified.Geo.DayState.derivePlaceForSleepAt w.startTs w.endTs (candidates.filter (!noBed w ·))
     { startTs := w.startTs, endTs := w.endTs, tz := w.tz, minutesAsleep := w.minutesAsleep
       place := named.map (·.1), placeAt := named.bind (·.2) }
+
+private def evening (place rule : String) : Verified.Geo.DayState.Seg :=
+  { startTs := 72000, endTs := 79200, mode := "stationary", place := some place
+    placeSource := some ⟨place, rule, some (51.5, 0)⟩ }
+private def sleepAt (startTs endTs : Int) : RawSleepWindow := { startTs, endTs, tz := none, minutesAsleep := 60 }
+-- The night after dinner is not slept at the restaurant, one at the hotel is; a nap in the cinema is.
+#guard (enrichSleepWindows [sleepAt 82800 108000] [evening "Bistro" "habit"] fun _ _ => none).map (·.place) == [none]
+#guard (enrichSleepWindows [sleepAt 82800 108000] [evening "Sea View" "lodging"] fun _ _ => none).map (·.place) == [some "Sea View"]
+#guard (enrichSleepWindows [sleepAt 73000 76000] [evening "Odeon" "geocodeVenue"] fun _ _ => none).map (·.place) == [some "Odeon"]
 
 /-- The one state a fully-unobserved day gets, or nothing. Bracketed by the
 same place on both sides, the day is constrained, not unknown: a multi-day stay
@@ -321,7 +350,7 @@ private def fx (t : Int) : Verified.Geo.EpisodeGeometry.Fix := ⟨t, 51.52, -0.1
 1:1 with the final states. -/
 def dayChain (e : Env) :
     Array DayState × Array Verified.Geo.EpisodeGeometry.Episode :=
-  let windows := enrichSleepWindows (distinctSleepWindows e.sleep) (sleepCandidates e)
+  let windows := enrichSleepWindows (distinctSleepWindows (sleepsOfDay e.sleep e.dayStartTs e.dayEndTs)) (sleepCandidates e)
     (fun ws we => bracketPlaceForSleep ws we
       (e.prevEveningFixes ++ e.points.toList.map (fun p => { ts := p.ts, lat := p.lat, lon := p.lon })
         ++ e.morningFixes) e.stayPlaces)

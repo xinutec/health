@@ -251,7 +251,8 @@ the head's `nameMoves` ran the same pick over the decoder's 35 fixes from
 outside the building by the second minute (09-15 16:36: 39–58 m, 16:37:
 74–100 m).
 
-Done: a walk under the head is labelled by the roads it was on longest
+Done (drives follow on 2026-12-25, by their matched route): a walk under the
+head is labelled by the roads it was on longest
 (`Enrich.roadsByTime`: the nearest named highway at every fix, weighted by the
 seconds to the next, composed by `composeWayName`, the matcher's rule), and
 carries every road as `roads`; the truth check holds a "walking on X" row when

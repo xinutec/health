@@ -20,6 +20,8 @@ structure NearbyWay where
   subtype : String
   name : Option String := none
   distanceM : Option Float := none
+  /-- The way has no name and `name` is its number (OSM `ref`). -/
+  numbered : Bool := false
   deriving Inhabited, Repr
 
 /-- What the cascade decides. -/

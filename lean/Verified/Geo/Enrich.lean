@@ -208,10 +208,15 @@ def roadsByTime (waysLookup : Float → Float → Array NearbyWay) (pts : Array 
 where
   /-- A way without a distance ranks behind every way with one. -/
   FAR_M : Float := 1e9
+  /-- A road for cars goes by its number (M4, A 5); a station's stairs and corridors
+  carry one that is on no sign (F59, TR08). -/
+  byNumber (subtype : String) : Bool :=
+    ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified"].any
+      fun (road : String) => subtype.startsWith road
   /-- The nearest named highway among `ways`. -/
   nearestRoad (ways : Array NearbyWay) : Option NearbyWay :=
     ways.foldl (init := none) fun (best : Option NearbyWay) (way : NearbyWay) =>
-      if way.type != "highway" || way.name.isNone then best else
+      if way.type != "highway" || way.name.isNone || (way.numbered && !byNumber way.subtype) then best else
       match best with
       | none => some way
       | some b => if way.distanceM.getD FAR_M < b.distanceM.getD FAR_M then some way else best
@@ -274,6 +279,9 @@ private def fixAt (ts : Int) (lon : Float) : Pt := { ts, lat := 51.5, lon }
   (roadsByTime waysAt #[fixAt 0 0.1, fixAt 60 0.1, fixAt 120 0.9, fixAt 180 0.9] 300)
   == some "B Road, A Road"
 #guard roadsByTime waysAt #[] 300 == #[]
+-- The stairs' number is no street he walked along; the motorway's is.
+#guard (["steps", "motorway"].map fun s => (roadsByTime (fun _ _ => #[{ roadB with subtype := s, name := some "TR08", numbered := true }, roadA])
+  #[fixAt 0 0.1] 60).map (·.1)) == [#["A Road"], #["TR08"]]
 
 end EnrichGuards
 

@@ -155,7 +155,7 @@ fn the_irregular_forms_keep_their_meaning() {
     ));
     assert!(matches!(
         parse(&["day-mirror", "u", "2026-09-30"]),
-        Ok(Command::DayMirror(_))
+        Ok(Command::DayMirror { queue: false, .. })
     ));
     assert!(matches!(
         parse(&["decode-bench", "--runs", "3", "2026-05-12"]),

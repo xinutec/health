@@ -79,7 +79,8 @@ def VELOCITY_OBSERVABILITY_FACTOR : Float := 2
 which shows zero displacement while the wearer really is moving) cannot pin the
 velocity state to zero and make the next genuine fix look like a jump. -/
 def VELOCITY_OBSERVABILITY_FLOOR_KMH : Float := 5
-private def defaultAccuracy : Float := 20
+/-- What a fix that reports no accuracy is taken for, metres. -/
+def DEFAULT_ACCURACY_M : Float := 20
 
 private def mod360 (x : Float) : Float := x - Float.floor (x / 360) * 360
 /-- `Math.round` — round half toward +∞; the emitted values are non-negative. -/
@@ -93,7 +94,7 @@ def filterGpsTrack (points : Array GpsPoint) : Array FilteredPoint :=
   let p0 := points[0]
   if n == 1 then
     return #[⟨p0.ts, p0.lat, p0.lon, 0, 0⟩]
-  let acc0 := p0.accuracy.getD defaultAccuracy
+  let acc0 := p0.accuracy.getD DEFAULT_ACCURACY_M
   let initVarLat := metersToDegreesLat acc0 ^ 2
   let initVarLon := metersToDegreesLon acc0 p0.lat ^ 2
   let mut stateLat : KState := ⟨p0.lat, 0, initVarLat, initVarLat, 0⟩
@@ -120,7 +121,7 @@ def filterGpsTrack (points : Array GpsPoint) : Array FilteredPoint :=
         || (decide (dt ≥ 600) && decide (impliedDist ≥ 500)) || reacquire
       if shouldReset then
         consecutiveRejects := 0
-        let acc := p.accuracy.getD defaultAccuracy
+        let acc := p.accuracy.getD DEFAULT_ACCURACY_M
         let posVarLat := metersToDegreesLat acc ^ 2
         let posVarLon := metersToDegreesLon acc p.lat ^ 2
         -- Forward-look seed from (this, next) if the next fix is close in time.
@@ -153,7 +154,7 @@ def filterGpsTrack (points : Array GpsPoint) : Array FilteredPoint :=
         let qLonDeg := metersToDegreesLon qLon stateLat.x ^ 2
         stateLat := predict1D stateLat dt qLatDeg
         stateLon := predict1D stateLon dt qLonDeg
-        let accM := p.accuracy.getD defaultAccuracy
+        let accM := p.accuracy.getD DEFAULT_ACCURACY_M
         let rLat := metersToDegreesLat accM ^ 2
         let rLon := metersToDegreesLon accM p.lat ^ 2
         let innovLat := p.lat - stateLat.x
