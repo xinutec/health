@@ -44,6 +44,7 @@ pub(crate) async fn save_decode(
 
 /// Declared once, in `classification_inputs`.
 use crate::classification_inputs::CLASSIFIER_VERSION;
+use backend::mirror_source::Misses;
 
 /// Decode a day's HSMM and persist it to `decoded_days`. The whole model is
 /// built and decoded in Lean (`assemblesegments` takes raw edges, nodes,
@@ -108,13 +109,7 @@ pub(crate) async fn decode_day(
             let (date, result) = joined.context("a decode task panicked")?;
             attempted += 1;
             match result {
-                Ok(n) => {
-                    // `decode_one` already printed the dry-run line.
-                    if !dry_run {
-                        eprintln!("[{user_id} {date}] {n} segments");
-                    }
-                    written += 1;
-                }
+                Ok(()) => written += 1,
                 Err(e) => {
                     // One bad day must not strand the rest of the window; the
                     // refusal below catches every day failing.
@@ -150,7 +145,7 @@ pub(crate) async fn decode_day(
     Ok(())
 }
 
-/// One day: gather, decode in Lean, persist.
+/// One day: gather, decode in Lean, persist; says on stderr what it did.
 pub(crate) async fn decode_one(
     st: &backend::state::AppState,
     pool: &sqlx::MySqlPool,
@@ -158,7 +153,7 @@ pub(crate) async fn decode_one(
     date: &str,
     tz: &str,
     dry_run: bool,
-) -> Result<usize> {
+) -> Result<()> {
     let bounds = backend::timezone::date_bounds_utc(date, Some(tz))?;
     let loaded_at = chrono::Utc::now().timestamp();
     // Where building the request goes, one line a decode: the loader's reads,
@@ -201,7 +196,7 @@ pub(crate) async fn decode_one(
                 eprintln!(
                     "[{user_id} {date}] DRY RUN — a bracketed day: 1 segment, nothing written"
                 );
-                return Ok(1);
+                return Ok(());
             }
             let reach = backend::decode_freshness::reach(
                 bounds.end_utc,
@@ -212,7 +207,8 @@ pub(crate) async fn decode_one(
                 loaded_at,
             );
             save_decode(pool, user_id, date, &segments, reach, None).await?;
-            return Ok(1);
+            eprintln!("[{user_id} {date}] a bracketed day: 1 segment");
+            return Ok(());
         }
     }
     // `head::capture` owns the observation tensor; nothing here rebuilds it.
@@ -245,7 +241,20 @@ pub(crate) async fn decode_one(
     // The decoder's places are not `focus_places` rows: `decode_places` maps the
     // column names to the wire's concepts, and the row shape is refused by name.
     let places = backend::classification_inputs::decode_places(inputs.get("knownPlaces"))?;
-    let osm = day_osm(pool, bounds.start_utc, bounds.end_utc, &cleaned, &places).await?;
+    let misses = if dry_run {
+        Misses::Forget
+    } else {
+        Misses::Queue
+    };
+    let osm = day_osm(
+        pool,
+        misses,
+        bounds.start_utc,
+        bounds.end_utc,
+        &cleaned,
+        &places,
+    )
+    .await?;
     println!("osm {date}: {}", osm.note);
     step("osm", &mut steps);
 
@@ -344,7 +353,7 @@ pub(crate) async fn decode_one(
         };
         std::fs::write(&path, serde_json::to_vec(&handoff)?)
             .with_context(|| format!("writing {path}"))?;
-        return Ok(0);
+        return Ok(());
     }
 
     // `DECODE_REQ_DUMP=<dir>`: the live request, as `<dir>/<date>.json`, to set
@@ -384,14 +393,15 @@ pub(crate) async fn decode_one(
             println!("{}", serde_json::to_string(seg)?);
         }
         eprintln!("[{user_id} {date}] DRY RUN — {n} segments, nothing written");
-        return Ok(n);
+        return Ok(());
     }
     if nothing_observed(n, observed_through) {
         eprintln!("[{user_id} {date}] nothing observed yet: no decode to write");
-        return Ok(0);
+        return Ok(());
     }
     save_decode(pool, user_id, date, &segments, reach, observed_through).await?;
-    Ok(n)
+    eprintln!("[{user_id} {date}] {n} segments");
+    Ok(())
 }
 
 /// Where the decode of a day in progress ends (the answer's `observedThrough`);
@@ -518,6 +528,7 @@ pub(crate) struct DayOsm {
 
 pub(crate) async fn day_osm(
     pool: &sqlx::MySqlPool,
+    misses: Misses,
     start_utc: i64,
     end_utc: i64,
     points: &[backend::lean::GpsFix],
@@ -547,7 +558,7 @@ pub(crate) async fn day_osm(
     let now_ms = chrono::Utc::now().timestamp_millis();
     let want_lines = lines.clone();
     let (answers, stations) =
-        backend::mirror_source::with_mirror_answerer(pool.clone(), now_ms, move |ans| {
+        backend::mirror_source::with_mirror(pool.clone(), now_ms, misses, move |ans| {
             let mut out = Vec::with_capacity(queries.len());
             for q in &queries {
                 // `None` is "the mirror could not vouch for this coordinate",
@@ -945,12 +956,12 @@ pub(crate) fn decode_bench(runs: usize, days: &[String]) -> Result<()> {
 }
 
 /// `backend watch-decode-queue`: the decoder beside the serving pod. Each turn
-/// takes a day a read queued, else the newest stale stored day in
-/// `window_days`, and decodes it in a child process (one process over many days
-/// held memory), then writes its presence row. Each decode counts an attempt
-/// before it starts, so a day that keeps failing or crashing is tried ever
-/// less often; a SIGTERM hands it back. `backend serve` migrates.
-pub(crate) async fn watch_decode_queue(interval_s: u64, window_days: i64) -> Result<()> {
+/// takes a day a read queued, else the newest stale stored day, and decodes it
+/// in a child process (one process over many days held memory), then writes its
+/// presence row. Each decode counts an attempt before it starts, so a day that
+/// keeps failing or crashing is tried ever less often; a SIGTERM hands it back.
+/// `backend serve` migrates.
+pub(crate) async fn watch_decode_queue(interval_s: u64) -> Result<()> {
     use backend::decode_freshness as fresh;
     use backend::fetch_queue as queue;
     let cfg = backend::config::Config::from_env().context("reading configuration")?;
@@ -961,11 +972,9 @@ pub(crate) async fn watch_decode_queue(interval_s: u64, window_days: i64) -> Res
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("installing the SIGTERM handler")?;
     let mut today_worker: Option<TodayWorker> = None;
-    eprintln!(
-        "decode watch: idle every {interval_s}s, decodes kept current over {window_days} day(s)"
-    );
+    eprintln!("decode watch: idle every {interval_s}s, every stored day kept current");
     loop {
-        let next = match next_stale_day(&pool, window_days).await {
+        let next = match next_stale_day(&pool).await {
             Ok(n) => n,
             Err(e) => {
                 eprintln!("decode watch: choosing a day failed: {e:#}");
@@ -1177,16 +1186,24 @@ async fn decode_today(
         return Ok(" (nothing observed yet: no decode written)".into());
     }
     save_decode(pool, user_id, date, &segments, reach, observed_through).await?;
-    Ok(format!(" ({})", answer["incremental"]))
+    // `incremental`: the minute it took up the day's last decode at and the input
+    // that set it there, or the one that left nothing to take up; null, the first.
+    let inc = &answer["incremental"];
+    let input = |key: &str| {
+        inc[key]
+            .as_str()
+            .map_or(String::new(), |i| format!(" ({i})"))
+    };
+    Ok(match inc["resumedAt"].as_i64() {
+        Some(minute) => format!(", from minute {minute} on{}", input("by")),
+        None => format!(", in full{}", input("full")),
+    })
 }
 
-/// What a read queued, else the newest stale day among the stored decodes in
-/// the window and today; a day resting after a failed decode is not offered
-/// until its wait is over (`fetch_queue::retry_wait_s`).
-async fn next_stale_day(
-    pool: &sqlx::MySqlPool,
-    window_days: i64,
-) -> Result<Option<(String, String)>> {
+/// What a read queued, else today or the newest stale day among the stored
+/// decodes; a day resting after a failed decode is not offered until its wait
+/// is over (`fetch_queue::retry_wait_s`).
+async fn next_stale_day(pool: &sqlx::MySqlPool) -> Result<Option<(String, String)>> {
     use backend::decode_freshness as fresh;
     use backend::fetch_queue as queue;
     if let Some(p) = queue::due(pool, fresh::QUEUE_KIND, 1)
@@ -1206,35 +1223,22 @@ async fn next_stale_day(
     for user_id in users {
         let tz = backend::sync_state::home_tz(pool, &user_id).await?;
         let today = backend::timezone::local_date_at(now.timestamp(), Some(&tz))?;
-        let cutoff = (chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d")?
-            - chrono::Duration::days(window_days))
-        .format("%Y-%m-%d")
-        .to_string();
-        let mut dates: Vec<String> = sqlx::query_scalar(
-            "SELECT CAST(date AS CHAR) FROM decoded_days WHERE user_id = ? AND date >= ? ORDER BY date DESC",
-        )
-        .bind(&user_id)
-        .bind(&cutoff)
-        .fetch_all(pool)
-        .await
-        .context("listing the stored decodes")?;
-        if !dates.contains(&today) {
-            dates.insert(0, today.clone());
+        let mut days = fresh::stored(pool, &user_id).await?;
+        if !days.iter().any(|(date, _)| *date == today) {
+            days.insert(0, (today, None));
         }
         let steps_through: Option<i64> =
             backend::classification_inputs::steps_through(pool, &user_id)
                 .await?
                 .as_i64();
         let last_report = backend::classification_inputs::last_report(pool, &user_id).await?;
-        for date in dates {
+        for (date, saw) in days {
             if resting.contains(&fresh::queue_key(&user_id, &date)) {
                 continue;
             }
             let end = backend::timezone::date_bounds_utc(&date, Some(&tz))?.end_utc;
             let reach = fresh::reach(end, steps_through, last_report, now.timestamp());
-            if fresh::freshness(pool, &user_id, &date, reach, None).await?
-                != fresh::Freshness::Current
-            {
+            if fresh::judge(saw, reach, None) != fresh::Freshness::Current {
                 // Through the queue, so its attempts are counted.
                 queue::record(pool, fresh::QUEUE_KIND, &fresh::queue_key(&user_id, &date)).await;
                 return Ok(Some((user_id, date)));

@@ -102,10 +102,6 @@ structure Env where
   /-- The HSMM's decode for this day, or empty when none has run; empty means
   "no decode". -/
   hmmDecode : Array Verified.Geo.PlaceOverride.HmmSeg := #[]
-  /-- How far a leg's start may sit from its pull-away, for the bus passes'
-  boarding wait (`Bus.detectBoardingWait`): 0 for the cascade's legs, a
-  minute when the decoder's minute-aligned segments head the fold. -/
-  boundarySlackS : Int := 0
   /-- Place id → display name and centroid, for resolving the HSMM's picks. -/
   hsmmPlaces : List (Int × Verified.Geo.PlaceOverride.PlaceLookup) := []
   /-- Mined focus places, for the far-phantom swallow. -/
@@ -462,13 +458,12 @@ def passes (e : Env) : Array Pass := #[
   -- bus_stop nodes is a bus. After all mode refinement, so it judges the final
   -- driving legs.
   ("busEvidence", fun segs =>
-    Verified.Geo.Bus.annotateBusEvidence segs e.geoFixes.toList e.transitStops e.boundarySlackS),
+    Verified.Geo.Bus.annotateBusEvidence segs e.geoFixes.toList e.transitStops),
 
   -- Anchor a leg's boarding wait (or first fix) and last fix to a mirrored
   -- route's stops and name the bus: catches short rides too few dwells score.
   ("busRoutes", fun segs =>
-    Verified.Geo.Bus.annotateBusRoutes segs e.geoFixes.toList e.busRouteCache
-      (slackS := e.boundarySlackS)),
+    Verified.Geo.Bus.annotateBusRoutes segs e.geoFixes.toList e.busRouteCache),
 
   -- Snap each road-vehicle leg onto the street network, after all mode
   -- refinement. With no road data the raw track draws.

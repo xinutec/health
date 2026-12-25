@@ -200,6 +200,14 @@ fn boxes_meet(a: &[f64; 4], b: &[f64; 4]) -> bool {
     a[0] <= b[1] && a[1] >= b[0] && a[2] <= b[3] && a[3] >= b[2]
 }
 
+/// What becomes of a lookup the mirror cannot answer: queued for the drain, or
+/// forgotten by a run that only reads (a dry run, a capture, a check).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Misses {
+    Queue,
+    Forget,
+}
+
 /// Rows from the live mirror, one per fold: the coverage decisions it memoises
 /// hold only for the `now_ms` it was built with.
 pub struct MirrorSource {
@@ -226,10 +234,7 @@ pub struct MirrorSource {
     rail_stations: Option<Vec<Value>>,
     /// The line and point reads, by tile ([`TileCache`]).
     tiles: TileCache,
-    /// Whether an unanswered lookup is recorded for the drain. Off for a
-    /// measurement over old days ([`with_mirror_reader`]): it would queue every
-    /// place the mirror never held.
-    record_declines: bool,
+    misses: Misses,
     /// The drain's notes this fold made, `(kind, key, refresh)`: written in one
     /// batch when the fold is done ([`Drop`]), not one commit per lookup.
     notes: Vec<(String, String, bool)>,
@@ -263,7 +268,7 @@ impl MirrorSource {
             coverage: HashMap::new(),
             decided: HashMap::new(),
             tiles: TileCache::default(),
-            record_declines: true,
+            misses: Misses::Queue,
             notes: Vec::new(),
         }
     }
@@ -589,7 +594,7 @@ impl MirrorSource {
         // no place inside a fold. Inside the memo, so one question is recorded
         // once even though `nearbyWays` asks four buckets per coordinate.
         if !covered
-            && self.record_declines
+            && self.misses == Misses::Queue
             && crate::osm_mirror::bucket_of(&crate::osm_mirror::queue_kind(bucket)).is_some()
         {
             self.notes.push((
@@ -941,11 +946,13 @@ impl RowSource for MirrorSource {
             Some(crate::nominatim::Cached::Answer(None)) => Some(Value::Null),
             // Recorded for the drain, which fills it within seconds.
             Some(crate::nominatim::Cached::Failed { .. }) | None => {
-                self.notes.push((
-                    crate::nominatim::query_type(zoom).to_string(),
-                    crate::nominatim::queue_key(lat, lon),
-                    false,
-                ));
+                if self.misses == Misses::Queue {
+                    self.notes.push((
+                        crate::nominatim::query_type(zoom).to_string(),
+                        crate::nominatim::queue_key(lat, lon),
+                        false,
+                    ));
+                }
                 None
             }
         })
@@ -1032,20 +1039,19 @@ where
     F: FnOnce(&mut crate::rowset_answerer::OsmAnswerer<MirrorSource>) -> Result<T> + Send + 'static,
     T: Send + 'static,
 {
-    with_mirror(pool, now_ms, true, f).await
+    with_mirror(pool, now_ms, Misses::Queue, f).await
 }
 
-/// [`with_mirror_answerer`] that only reads: an unanswered way lookup is not
-/// queued for the drain.
+/// [`with_mirror_answerer`] that only reads ([`Misses::Forget`]).
 pub async fn with_mirror_reader<F, T>(pool: MySqlPool, now_ms: i64, f: F) -> Result<T>
 where
     F: FnOnce(&mut crate::rowset_answerer::OsmAnswerer<MirrorSource>) -> Result<T> + Send + 'static,
     T: Send + 'static,
 {
-    with_mirror(pool, now_ms, false, f).await
+    with_mirror(pool, now_ms, Misses::Forget, f).await
 }
 
-async fn with_mirror<F, T>(pool: MySqlPool, now_ms: i64, record_declines: bool, f: F) -> Result<T>
+pub async fn with_mirror<F, T>(pool: MySqlPool, now_ms: i64, misses: Misses, f: F) -> Result<T>
 where
     F: FnOnce(&mut crate::rowset_answerer::OsmAnswerer<MirrorSource>) -> Result<T> + Send + 'static,
     T: Send + 'static,
@@ -1053,7 +1059,7 @@ where
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         let mut source = MirrorSource::new(pool, handle, now_ms);
-        source.record_declines = record_declines;
+        source.misses = misses;
         f(&mut crate::rowset_answerer::OsmAnswerer::with_source(
             source,
         ))
@@ -1064,8 +1070,8 @@ where
 
 /// [`fold_from_mirror`], recording every row served as `osmRowSet` and the
 /// matcher reads as `osmTrace`, declines included (else a replay answers where
-/// production could not). Returns `(folded, row_set, matcher_trace,
-/// geocode_section)`.
+/// production could not). It only reads. Returns `(folded, row_set,
+/// matcher_trace, geocode_section)`.
 pub async fn fold_from_mirror_recording(
     pool: MySqlPool,
     cap: Value,
@@ -1074,7 +1080,8 @@ pub async fn fold_from_mirror_recording(
 ) -> Result<(crate::fold::Folded, Value, Value, Option<Value>)> {
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
-        let source = MirrorSource::new(pool, handle, now_ms);
+        let mut source = MirrorSource::new(pool, handle, now_ms);
+        source.misses = Misses::Forget;
         let (recording, rec) = crate::rowset_capture::RecordingSource::new(source);
         let mut answerer = crate::osm_trace::RecordingAnswerer::new(
             crate::rowset_answerer::OsmAnswerer::with_source(recording),
@@ -1208,16 +1215,15 @@ pub async fn rerecord_unanswered(
 }
 
 /// Fold a day against the live mirror. See [`with_mirror_answerer`] for why
-/// this hop exists. `record_declines`: queue each unanswered lookup for the
-/// drain, as a served day does; a measurement queues nothing.
+/// this hop exists. A served day queues its misses; a measurement forgets them.
 pub async fn fold_from_mirror(
     pool: MySqlPool,
     cap: Value,
     inputs: Value,
     now_ms: i64,
-    record_declines: bool,
+    misses: Misses,
 ) -> Result<crate::fold::Folded> {
-    with_mirror(pool, now_ms, record_declines, move |answerer| {
+    with_mirror(pool, now_ms, misses, move |answerer| {
         crate::fold::run_day(&cap, &inputs, answerer)
     })
     .await

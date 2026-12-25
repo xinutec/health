@@ -1631,10 +1631,11 @@ fn write_fit(
             ));
         }
     }
-    // With `fitAboard`, steps aboard a train (`SegmentEmission.Aboard`): over the
-    // ride minutes carried through, and those carried off in, the share without a
-    // step and the mean of the rest. Carried is what the decoder calls it
-    // (`Assemble.carriedShare`): the walk's outlier share outweighs its pace.
+    // With `fitAboard`, steps aboard (`SegmentEmission.Aboard`): over a train's
+    // minutes carried through, and those carried off in, and a drive's carried
+    // through, the share without a step and the mean of the rest. Carried is what
+    // the decoder calls it (`Assemble.carriedShare`): the walk's outlier share
+    // outweighs its pace.
     if form.decoder["fitAboard"].as_bool() == Some(true)
         && let (Some(mu), Some(sd), Some(eps)) = (
             sp["modePriors"]["walking"][1].as_f64(),
@@ -1644,15 +1645,15 @@ fn write_fit(
     {
         let carried =
             |v: Option<f64>| v.is_some_and(|v| eps / u_max > (1.0 - eps) * normal_pdf(v, mu, sd));
-        let steps = |through: bool| -> Vec<f64> {
-            of("train")
+        let steps = |mode: &'static str, through: bool| -> Vec<f64> {
+            of(mode)
                 .iter()
                 .flat_map(|r| r.inner.iter())
                 .filter(|m| carried(m.pair_kmh) && carried(m.into_kmh) == through)
                 .filter_map(|m| m.cadence)
                 .collect()
         };
-        let (through, off) = (steps(true), steps(false));
+        let (through, off) = (steps("train", true), steps("train", false));
         if through.len() >= MIN_N && off.len() >= MIN_N {
             se["aboard"] = json!({ "through": steps_law(&through), "off": steps_law(&off) });
             let boarding: Vec<f64> = of("train")
@@ -1664,6 +1665,15 @@ fn write_fit(
             if boarding.len() >= MIN_N {
                 se["aboard"]["boarding"] = steps_law(&boarding);
             }
+            let drive = steps("driving", true);
+            if drive.len() >= MIN_N {
+                se["aboard"]["driving"] = steps_law(&drive);
+            }
+            log.push(format!(
+                "steps in a car or a bus: {} min carried through {}",
+                drive.len(),
+                steps_law(&drive)
+            ));
             log.push(format!(
                 "steps in a ride's first minute, carried into it: {} min {}",
                 boarding.len(),

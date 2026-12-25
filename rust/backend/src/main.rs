@@ -162,10 +162,7 @@ async fn main() -> Result<()> {
         } => watch_fetch_queue(interval_s, no_overpass).await,
         // The decodes, continuously, beside the serving pod: what a read
         // found stale, then the newest stale day held; one process per day.
-        C::WatchDecodeQueue {
-            interval_s,
-            window_days,
-        } => watch_decode_queue(interval_s, window_days).await,
+        C::WatchDecodeQueue { interval_s } => watch_decode_queue(interval_s).await,
         // Several days in one process, so the arena's high-water is visible;
         // `velocity` restarts the process each time.
         C::VelocityMany { user, dates } => velocity_many(&user, &dates).await,

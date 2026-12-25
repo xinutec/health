@@ -399,8 +399,16 @@ def trainSteps (a : SegmentEmission.Aboard) (prior : Emissions.ModePrior) (carri
   Float.log ((MIN_ONE - out) * Float.exp (Emissions.logCadencePdf steps prior)
     + through * a.through.pdf steps + off * a.off.pdf steps)
 
-/-- A minute's steps under a state: the mode's prior, a train's by how much of
-    the minute he was carried (`trainSteps`). -/
+/-- A drive's minute: carried through it the steps are a passenger's, else the
+    mode's prior stays. -/
+def driveSteps (law : SegmentEmission.Steps) (prior : Emissions.ModePrior) (carried : Carried)
+    (steps : Float) : Float :=
+  let through := carried.1 * carried.2
+  Float.log ((MIN_ONE - through) * Float.exp (Emissions.logCadencePdf steps prior)
+    + through * law.pdf steps)
+
+/-- A minute's steps under a state: the mode's prior, a ride's by how much of
+    the minute he was carried (`trainSteps`, `driveSteps`). -/
 def stepsTerm (q : SegmentEmission.Prepared) (c : ModelContext) (st : State) (o : ObsRow)
     (carried : Carried) : Float :=
   match o.cadence with
@@ -409,6 +417,7 @@ def stepsTerm (q : SegmentEmission.Prepared) (c : ModelContext) (st : State) (o 
     let prior := Emissions.priorOf c.priors st
     match st.mode, q.p.aboard with
     | .train, some a => trainSteps a prior carried k
+    | .driving, some { driving := some law, .. } => driveSteps law prior carried k
     | _, _ => Emissions.logCadencePdf k prior
 
 /-- What minute `t`'s steps add where a ride begins in it: as far as he is
@@ -434,7 +443,7 @@ def arrivalStepsAt (c : ModelContext) (t : Nat) : Float :=
 /-- The base emission terms a minute keeps under `SegmentEmission`: cadence,
     the bed, a listed place's distance, a fitless mode's presence and heart
     rate, and a fixless minute's speed. The segment scores the rest. `carried`
-    (`carriedAt`) is read by a train's steps alone. -/
+    (`carriedAt`) is read by a ride's steps alone. -/
 def segBaseAt (q : SegmentEmission.Prepared) (c : ModelContext) (st : State) (o : ObsRow)
     (carried : Carried) : Float :=
   let thin := EmissionFull.toThin o
@@ -487,7 +496,8 @@ def emitAt (c : ModelContext) (t s : Nat) (gap : Bool := true) : Float :=
       else match c.railByMinute[t]? with
         | some m => m.getD (StateSpace.stateKey st) 0.0
         | none => RouteModel.routeRailEvidence c.model c.connGraph st o false
-    let carried : Carried := if st.mode == .train && c.segEm.p.aboard.isSome then carriedAt c t else (SEG_ZERO, SEG_ZERO)
+    let rides := st.mode == .train || st.mode == .driving
+    let carried : Carried := if rides && c.segEm.p.aboard.isSome then carriedAt c t else (SEG_ZERO, SEG_ZERO)
     let w := if gap then c.weights else { c.weights with gap := SEG_ZERO }
     c.weights.base * segBaseAt c.segEm c st o carried
       + EmissionFull.emissionRestWith c.modeledLines minute railEv c.placeCoords c.continuity
@@ -906,6 +916,11 @@ private def riding : SegmentEmission.Aboard := { through := ⟨0.735, 13.7⟩, o
   > trainSteps riding (Emissions.modePriors .train) (0, 0) 96 + 20
 #guard trainSteps riding (Emissions.modePriors .train) (0, 1) 20
   < trainSteps riding (Emissions.modePriors .train) (1, 1) 20
+-- In a car the same: fifty steps at speed are a passenger's, at the kerb a walk's.
+#guard driveSteps ⟨0.94, 15⟩ (Emissions.modePriors .driving) (1, 1) 50
+  > driveSteps ⟨0.94, 15⟩ (Emissions.modePriors .driving) (0, 0) 50 + 5
+#guard driveSteps ⟨0.94, 15⟩ (Emissions.modePriors .driving) (0, 1) 50
+  == Emissions.logCadencePdf 50 (Emissions.modePriors .driving)
 -- Four kilometres in the dark: over four minutes he rode it all; over fifteen
 -- there was time to change trains.
 private def segWalk : SegmentEmission.Params := { segNone with speedEps := [(.walking, 0.05)] }

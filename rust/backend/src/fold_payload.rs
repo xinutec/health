@@ -1005,7 +1005,7 @@ pub fn build_day_request(cap: &Value, inputs: &Value) -> Result<Value> {
                 for k in ["boardStation", "alightStation"] {
                     o.insert(k.into(), opt_str(h, k));
                 }
-                for k in ["boardTs", "alightTs"] {
+                for k in ["boardTs", "alightTs", "leftTs", "arrivedTs"] {
                     o.insert(k.into(), h.get(k).cloned().unwrap_or(Value::Null));
                 }
                 // The last segment of a day in progress (`ServedJourneys.markUnderWay`).

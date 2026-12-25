@@ -305,7 +305,7 @@ pub(crate) async fn mirror_check(fixture: &str) -> Result<()> {
         .as_millis() as i64;
     let questions = asks.clone();
     let from_mirror =
-        backend::mirror_source::with_mirror_answerer(pool.clone(), now_ms, move |answerer| {
+        backend::mirror_source::with_mirror_reader(pool.clone(), now_ms, move |answerer| {
             questions
                 .iter()
                 .map(|m| answerer.answer(m))
@@ -466,7 +466,7 @@ pub(crate) async fn day_live(
             cap.clone(),
             inputs.clone(),
             now_ms,
-            false,
+            backend::mirror_source::Misses::Forget,
         )
         .await?
     } else {

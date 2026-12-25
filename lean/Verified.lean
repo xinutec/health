@@ -32,6 +32,7 @@ import Verified.Hsmm.Journey
 import Verified.Hsmm.JourneyBuild
 import Verified.Hsmm.JourneyPath
 import Verified.Hsmm.JourneyStations
+import Verified.Hsmm.RideEdges
 import Verified.Hsmm.Ckpt
 import Verified.Hsmm.Packed
 import Verified.Hsmm.ByStart

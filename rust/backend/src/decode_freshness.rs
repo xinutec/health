@@ -131,9 +131,26 @@ pub enum Freshness {
     Missing,
 }
 
-/// The stored decode against the inputs' `reach`; and, for a read, against
-/// the phone's newest fix (`viewed`, `behind_the_phone`). The decode watch
-/// passes none: unread, a day waits for the watch's sync.
+/// What a stored decode saw: `inputs_through`, `steps_through`, `observed_through`.
+pub type Saw = (Option<i64>, Option<i64>, Option<i64>);
+
+/// The stored decode, `None` without one at the current version, against the
+/// inputs' `reach`; and, for a read, against the phone's newest fix (`viewed`,
+/// `behind_the_phone`). The decode watch passes none: unread, a day waits for
+/// the watch's sync.
+pub fn judge(saw: Option<Saw>, reach: Reach, viewed: Option<i64>) -> Freshness {
+    match saw {
+        None => Freshness::Missing,
+        Some((Some(inputs), steps, through))
+            if stands(inputs, steps, through, reach) && !behind_the_phone(through, viewed) =>
+        {
+            Freshness::Current
+        }
+        Some(_) => Freshness::Stale,
+    }
+}
+
+/// [`judge`] for one day.
 pub async fn freshness(
     pool: &MySqlPool,
     user_id: &str,
@@ -141,7 +158,7 @@ pub async fn freshness(
     reach: Reach,
     viewed: Option<i64>,
 ) -> Result<Freshness> {
-    let row: Option<(Option<i64>, Option<i64>, Option<i64>)> = sqlx::query_as(
+    let saw: Option<Saw> = sqlx::query_as(
         "SELECT inputs_through, steps_through, observed_through FROM decoded_days \
          WHERE user_id = ? AND date = ? AND classifier_version = ?",
     )
@@ -151,16 +168,30 @@ pub async fn freshness(
     .fetch_optional(pool)
     .await
     .with_context(|| format!("reading decoded_days.inputs_through for {user_id} {date}"))?;
-    Ok(match row {
-        None => Freshness::Missing,
-        Some((None, ..)) => Freshness::Stale,
-        Some((Some(inputs), steps, through))
-            if stands(inputs, steps, through, reach) && !behind_the_phone(through, viewed) =>
-        {
-            Freshness::Current
-        }
-        Some(_) => Freshness::Stale,
-    })
+    Ok(judge(saw, reach, viewed))
+}
+
+/// Every stored day, newest first, with what its decode saw (`None`: another
+/// version's).
+pub async fn stored(pool: &MySqlPool, user_id: &str) -> Result<Vec<(String, Option<Saw>)>> {
+    type Row = (String, i32, Option<i64>, Option<i64>, Option<i64>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT CAST(date AS CHAR), classifier_version, inputs_through, steps_through, \
+         observed_through FROM decoded_days WHERE user_id = ? ORDER BY date DESC",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .context("listing the stored decodes")?;
+    Ok(rows
+        .into_iter()
+        .map(|(date, version, inputs, steps, through)| {
+            (
+                date,
+                (version == CLASSIFIER_VERSION).then_some((inputs, steps, through)),
+            )
+        })
+        .collect())
 }
 
 /// Queue the day a read found without a decode that stands, and say whether

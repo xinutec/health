@@ -189,11 +189,11 @@ structure DrivingLimit where
   sd : Float
   deriving Inhabited
 
-/-- Steps taken aboard a train (`Params.aboard`), fitted on the narrated ride
-    minutes (`fitAboard`): a quarter of the minutes at speed hold some. A minute
-    he was not carried through keeps the train's own step prior, since steps
-    there are a walk through the station and what parts two rides: with the
-    arriving minutes' own, every ride ended a minute late. -/
+/-- Steps taken aboard (`Params.aboard`), fitted on the narrated ride minutes
+    (`fitAboard`): a quarter of a train's minutes at speed hold some, a tenth of
+    a car's. A minute he was not carried through keeps the mode's own step prior,
+    since steps there are a walk through the station or to the car, and what parts
+    two rides: with the arriving minutes' own, every ride ended a minute late. -/
 structure Aboard where
   /-- A minute he is carried into and out of. -/
   through : Steps
@@ -202,6 +202,8 @@ structure Aboard where
   /-- A ride's first minute, when he is carried into it: the steps before the
       doors closed. -/
   boarding : Option Steps := none
+  /-- A minute he is carried through in a car or a bus. -/
+  driving : Option Steps := none
   deriving Inhabited
 
 /-- The one-minute pair across a ride's edges (`Params.ridePair`). Any other

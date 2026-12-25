@@ -10,8 +10,8 @@
     "test:frontend": "cd frontend && pnpm test",
     "typecheck:frontend": "cd frontend && pnpm exec tsc --noEmit -p tsconfig.app.json && pnpm exec tsc --noEmit -p tsconfig.e2e.json",
     "lint:frontend": "cd frontend && pnpm run lint",
-    "verify": "scripts/dev nix run ../dev-lint#gate -- . gate-commit.json",
+    "verify": "scripts/dev nix run 'git+file:../dev-lint?ref=HEAD#gate' -- . gate-commit.json",
     "lean-check": "scripts/lean-check.sh",
-    "verify:deploy": "scripts/dev nix run ../dev-lint#gate -- . gate.json"
+    "verify:deploy": "scripts/dev nix run 'git+file:../dev-lint?ref=HEAD#gate' -- . gate.json"
   }
 }

@@ -146,6 +146,8 @@ private def parseHmmSeg (j : Json) : Except String Verified.Geo.PlaceOverride.Hm
     alightStation := ← optStr j "alightStation"
     boardTs := ← optInt j "boardTs"
     alightTs := ← optInt j "alightTs"
+    leftTs := ← optInt j "leftTs"
+    arrivedTs := ← optInt j "arrivedTs"
   }
 
 /-- `[id, displayName|null, latBits|null, lonBits|null]`. -/
@@ -779,88 +781,16 @@ private def episodeJson (e : Verified.Geo.EpisodeGeometry.Episode) : Json :=
 
 def MS_TO_KMH : Float := 3.6
 
-/-- The decoder's boundaries fall on whole minutes, so a ride's pull-away may
-sit up to one either side of its start. -/
-def DECODER_BOUNDARY_SLACK_S : Int := 60
 def ZERO_F : Float := 0
 
 /-- `Seg`'s defaults, built once: its Float defaults are literals. -/
 def HEAD_SEG : Seg := { startTs := 0, endTs := 0, mode := "" }
 
-private def isVehicle (mode : String) : Bool :=
-  mode == "train" || mode == "driving" || mode == "bus" || mode == "cycling"
-private def isAfoot (mode : String) : Bool := mode == "walking" || mode == "stationary"
-
 /-- The fastest anyone walks, km/h: the worldline's hard bound on a walk's true
 speed (`docs/design/probabilistic-principles.md`, C2). -/
 def WALK_MAX_KMH : Float := 12
 
-/-- A vehicle/walk or vehicle/stay boundary at fix resolution inside the
-decoder's minute grid: among the fix-pair speeds within `DECODER_BOUNDARY_SLACK_S`,
-the split with the least squared deviation either side, kept when the vehicle's
-side is faster; else the minute stands. A ride ends at the fix that shows it
-over. It begins inside its first pair, which can span minutes: he left after the
-one fix and in time to reach the other, and the decoder's minute stands between
-those. -/
-def refineBoundary (pts : Array Verified.SpeedFix) (b : Int) (vehicleFirst : Bool) : Int := Id.run do
-  -- The fixes within the slack, and the one either side of it: the pair across
-  -- the slack's edge can be where the speeds part.
-  let lo := (pts.findIdx? fun p => decide (p.ts ≥ b - DECODER_BOUNDARY_SLACK_S)).getD pts.size
-  let hi := (pts.findIdx? fun p => decide (p.ts > b + DECODER_BOUNDARY_SLACK_S)).getD pts.size
-  let w := pts.extract (lo - 1) (hi + 1)
-  -- `v[k]` is the pair `(w[k], w[k+1])`'s speed.
-  let v : Array Float := (Array.range (w.size - 1)).filterMap fun k =>
-    match w[k]?, w[k + 1]? with
-    | some a, some c =>
-      if c.ts > a.ts then
-        some (Verified.Hsmm.FloatScore.haversineMeters a.lat a.lon c.lat c.lon
-          / Float.ofInt (c.ts - a.ts) * MS_TO_KMH)
-      else none
-    | _, _ => none
-  if v.size < 2 || v.size + 1 != w.size then return b
-  let stats := fun (xs : Array Float) =>
-    let n := Verified.FloatConst.natToFloat xs.size
-    let m := xs.foldl (· + ·) ZERO_F / n
-    (m, xs.foldl (fun a x => a + (x - m) * (x - m)) ZERO_F)
-  let mut best : Option (Float × Nat) := none
-  for k in [1:v.size] do
-    let (ml, sl) := stats (v.extract 0 k)
-    let (mr, sr) := stats (v.extract k v.size)
-    let faster := if vehicleFirst then ml > mr else mr > ml
-    if faster && (best.all fun (s, _) => sl + sr < s) then
-      best := some (sl + sr, k)
-  let some (_, split) := best | return b
-  -- A pair past the split at more than a walk's pace is the ride's as well.
-  let mut k := split
-  if vehicleFirst then
-    while k < v.size && v[k]! > WALK_MAX_KMH do k := k + 1
-    return (w[k]?.map (·.ts)).getD b
-  while k > 0 && v[k - 1]! > WALK_MAX_KMH do k := k - 1
-  let some a := w[k]? | return b
-  let some c := w[k + 1]? | return b
-  let way := (Verified.Hsmm.JourneyBuild.leastSeconds
-    (Verified.Hsmm.FloatScore.haversineMeters a.lat a.lon c.lat c.lon)).ceil.toInt64.toInt
-  return min (max a.ts (c.ts - way)) (max a.ts b)
-
--- A train pulling in at 48 km/h, then a walk at 5: the boundary moves to the
--- fix where the speeds part (the decoder's minute put it 30 s early).
-private def rbFix (ts : Int) (lat : Float) : Verified.SpeedFix := ⟨ts, lat, -0.1, 0⟩
-private def rbPts : Array Verified.SpeedFix :=
-  #[rbFix 940 51.5, rbFix 955 51.5020, rbFix 970 51.5040, rbFix 985 51.5060,
-    rbFix 1000 51.5080, rbFix 1015 51.5081, rbFix 1030 51.5082, rbFix 1045 51.5083]
-#guard refineBoundary rbPts 970 true == 1000
-#guard refineBoundary rbPts 970 false == 970
-#guard refineBoundary #[] 970 true == 970
--- A train braking: its last 170 m in 15 s are no walk's, though nearer to one's pace
--- than to the train's before.
-private def rbBraking : Array Verified.SpeedFix :=
-  #[rbFix 940 51.5, rbFix 970 51.5075, rbFix 985 51.509, rbFix 1000 51.5091, rbFix 1015 51.5092, rbFix 1030 51.5093]
-#guard refineBoundary rbBraking 1000 true == 985
--- At rest till 930, the next fix a kilometre on at 1060: he left between then and
--- 1008, in the decoder's minute if it lies there.
-private def rbLeft : Array Verified.SpeedFix :=
-  #[rbFix 870 51.5, rbFix 900 51.5, rbFix 930 51.5, rbFix 1060 51.509, rbFix 1075 51.512]
-#guard [900, 960, 1020].map (refineBoundary rbLeft · false) == [930, 960, 1008]
+private def fixAt (ts : Int) (lat : Float) : Verified.SpeedFix := ⟨ts, lat, -0.1, 0⟩
 
 /-- The fewest pairs of fixes a walk's speed is read from. -/
 private def WALK_SPEED_MIN_PAIRS : Nat := 3
@@ -888,7 +818,7 @@ def joinRidesAcrossAboardWalks (hmm : Array Verified.Geo.PlaceOverride.HmmSeg)
             else none).toArray.qsort (· < ·)
           if speeds.size ≥ WALK_SPEED_MIN_PAIRS && speeds[speeds.size / 4]! > WALK_MAX_KMH then
             some { prev with endTs := next.endTs, alightStation := next.alightStation,
-                             alightTs := next.alightTs }
+                             alightTs := next.alightTs, arrivedTs := next.arrivedTs }
           else none
         else none
       | _, _ => none
@@ -909,42 +839,38 @@ private def aboard : Array Verified.Geo.PlaceOverride.HmmSeg :=
     ride 780 900 "Finchley Road" "Wembley Park"]
 -- 280 m every 10 s along the walk (100 km/h): one ride, Farringdon → Wembley Park.
 #guard (joinRidesAcrossAboardWalks aboard ((List.range 10).toArray.map fun k =>
-    rbFix (600 + 10 * Int.ofNat k) (51.5 + 0.0025 * Verified.FloatConst.natToFloat k))).map
+    fixAt (600 + 10 * Int.ofNat k) (51.5 + 0.0025 * Verified.FloatConst.natToFloat k))).map
     (fun h => (h.startTs, h.endTs, h.boardStation, h.alightStation))
   == #[(0, 900, some "Farringdon", some "Wembley Park")]
 -- 15 m every 10 s (5 km/h): a change of trains, kept.
 #guard (joinRidesAcrossAboardWalks aboard ((List.range 10).toArray.map fun k =>
-    rbFix (600 + 10 * Int.ofNat k) (51.5 + 0.000135 * Verified.FloatConst.natToFloat k))).size == 3
+    fixAt (600 + 10 * Int.ofNat k) (51.5 + 0.000135 * Verified.FloatConst.natToFloat k))).size == 3
 -- Half of the pairs at train speed (the ride before, its edge late), half at a
 -- walk: a change of trains, kept.
 #guard (joinRidesAcrossAboardWalks aboard ((List.range 10).toArray.map fun k =>
-    rbFix (600 + 10 * Int.ofNat k) (51.5 + (if k < 5 then 0.0025 else 0.000135) * Verified.FloatConst.natToFloat k))).size == 3
+    fixAt (600 + 10 * Int.ofNat k) (51.5 + (if k < 5 then 0.0025 else 0.000135) * Verified.FloatConst.natToFloat k))).size == 3
 -- No fixes to read a speed from: kept.
 #guard (joinRidesAcrossAboardWalks aboard #[]).size == 3
 
-/-- The decoder's segments with each vehicle ↔ walk-or-stay boundary at fix
-resolution (`refineBoundary`). The head's segments and every pass that reads
-the decode take these, so no two readers disagree about where a ride ended. -/
-def refineDecoderBoundaries (hmm : Array Verified.Geo.PlaceOverride.HmmSeg)
-    (pts : Array Verified.SpeedFix) : Array Verified.Geo.PlaceOverride.HmmSeg :=
+/-- The decoder's segments with each ride from when it left to when it arrived,
+to the second, and its neighbours up to there. The head's segments and every pass
+that reads the decode take these, so no two readers disagree about where a ride
+ended. -/
+def atRideTimes (hmm : Array Verified.Geo.PlaceOverride.HmmSeg) :
+    Array Verified.Geo.PlaceOverride.HmmSeg :=
   hmm.mapIdx fun i h =>
-    let startTs := match hmm[i - 1]? with
-      | some p =>
-        if i > 0 && p.endTs == h.startTs && isVehicle p.mode && isAfoot h.mode then
-          refineBoundary pts h.startTs true
-        else if i > 0 && p.endTs == h.startTs && isAfoot p.mode && isVehicle h.mode then
-          refineBoundary pts h.startTs false
-        else h.startTs
-      | none => h.startTs
-    let endTs := match hmm[i + 1]? with
-      | some n =>
-        if n.startTs == h.endTs && isVehicle h.mode && isAfoot n.mode then
-          refineBoundary pts h.endTs true
-        else if n.startTs == h.endTs && isAfoot h.mode && isVehicle n.mode then
-          refineBoundary pts h.endTs false
-        else h.endTs
-      | none => h.endTs
+    let arrived := (if i == 0 then none else hmm[i - 1]?).bind fun p =>
+      if p.endTs == h.startTs then p.arrivedTs else none
+    let left := (hmm[i + 1]?).bind fun n => if n.startTs == h.endTs then n.leftTs else none
+    let startTs := (h.leftTs <|> arrived).getD h.startTs
+    let endTs := (h.arrivedTs <|> left).getD h.endTs
     if startTs < endTs then { h with startTs, endTs } else h
+
+-- A walk, a ride that left at 125 and arrived at 290, a stay: they meet there.
+#guard (atRideTimes #[{ startTs := 0, endTs := 120, mode := "walking" },
+    { startTs := 120, endTs := 300, mode := "train", leftTs := some 125, arrivedTs := some 290 },
+    { startTs := 300, endTs := 900, mode := "stationary" }]).map (fun h => (h.startTs, h.endTs))
+  == #[(0, 125), (125, 290), (290, 900)]
 
 /-- The decoder's segments as the fold's input, measured from the fixes inside
 each (mean speed, centroid, count). A train keeps `board → alight · line` as
@@ -1027,8 +953,8 @@ def dayResult (j : Json) : Json :=
     let rideUnderWay := ((← optArr envJson "hmmDecode").back?).any fun h =>
       (h.getObjValAs? Bool "underWay").toOption == some true
         && (h.getObjValAs? String "mode").toOption == some "train"
-    let env := { env with hmmDecode :=
-      refineDecoderBoundaries (joinRidesAcrossAboardWalks env.hmmDecode env.points) env.points }
+    let hmmDecode := atRideTimes (joinRidesAcrossAboardWalks env.hmmDecode env.points)
+    let env := { env with hmmDecode }
     let segs := decoderSegs env.hmmDecode env.points env.hsmmPlaces
     let namer ← namerOf envJson
     let enrichReads : Verified.Geo.EnrichFold.Reads :=
@@ -1042,7 +968,6 @@ def dayResult (j : Json) : Json :=
     let enrichPlaces := (← (← optArr envJson "enrichPlaces").mapM parseNamedPlace).toList
     -- The carved-stop namer, over the day's reads and mined places.
     let env := { env with
-      boundarySlackS := DECODER_BOUNDARY_SLACK_S
       nameStay := fun seg =>
         Verified.Geo.EnrichFold.nameStay enrichReads
           { hr := env.hr.map fun h => ⟨h.ts, h.bpm⟩

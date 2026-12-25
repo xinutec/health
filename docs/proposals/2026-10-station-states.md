@@ -505,9 +505,22 @@ A wait was scored as a stay, whose numbers are a home's. What sets it apart
   pays for being less likely there than anywhere within reach, and for the way across
   a gap inside it, or a wait ran on past the fix that shows the next station.
 
-The served start of a ride (`refineBoundary`) lay at the last fix on the platform,
-which the next can follow by minutes. He left after that fix and in time for a train
-to reach the next; between those the decoder's minute stands.
+**When a ride left and arrived, to the second** (`RideEdges`, in the decode as
+`leftTs` and `arrivedTs`). Each pair of fixes speaks for being aboard or on foot under
+the decoder's own pair laws; a ride is the run of pairs that speaks most for being
+aboard, both ends chosen at once. An end stays within a minute of the decoder's,
+since underground the phone repeats a position and that reads as standing. He left
+after the last fix on the platform, which the next can follow by minutes, and in time
+for a train to reach that one; between them the decoder's minute stands. He arrived by
+the fix that shows him there. The fold's split into a faster and a slower side ended a
+ride at a stop before its last hop, and 600 m of train were drawn as a walk. Of 506
+rides those with over 100 m covered by a vehicle outside them fall from 27 to 14, the
+rest misread by the decoder or jitter. A learned spread about the decoder's minute in
+place of the window puts some starts right to the second and others minutes off.
+
+**Steps in a car** (`aboard.driving`): a minute carried through in a car or a bus holds
+none in 90 of 100, else 11 on average (229 narrated ones). The hand prior, none in 99
+and else 5 ± 10, made a drive with 40 steps a minute in it a walk at 30 km/h.
 
 The fixes themselves judge the start: where he is at rest for 45 s and more than
 60 m on within the next 75 s, the train has left in between. Of 69 such departures

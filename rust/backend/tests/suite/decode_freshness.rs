@@ -1,8 +1,8 @@
 //! `decode_freshness`: what a day's inputs reach, when a decode stands, and the
 //! queue key.
 use backend::decode_freshness::{
-    MOVING_REFRESH_S, Reach, VIEW_REFRESH_S, behind_the_phone, now_behind, parse_key, queue_key,
-    reach, stands,
+    Freshness, MOVING_REFRESH_S, Reach, VIEW_REFRESH_S, behind_the_phone, judge, now_behind,
+    parse_key, queue_key, reach, stands,
 };
 
 #[test]
@@ -142,6 +142,28 @@ fn now_is_decoded_again_sooner_while_the_owner_moves() {
     assert!(!now_behind(end, Some(60_000 + MOVING_REFRESH_S), false));
     assert!(now_behind(end, Some(60_000 + VIEW_REFRESH_S), false));
     assert!(!now_behind(None, Some(999_999), true));
+}
+
+#[test]
+fn a_day_of_another_version_is_missing_however_old() {
+    // A day long over, the watch and the phone years past it.
+    let past = reach(10_000, Some(90_000_000), Some(90_000_000), 90_000_000);
+    assert_eq!(judge(None, past, None), Freshness::Missing);
+    let whole = (Some(10_000), Some(10_000), None);
+    assert_eq!(judge(Some(whole), past, None), Freshness::Current);
+    // Decoded while in progress, or before decodes recorded what they saw.
+    let begun = (Some(8_000), Some(8_000), Some(8_000));
+    assert_eq!(judge(Some(begun), past, None), Freshness::Stale);
+    assert_eq!(
+        judge(Some((None, None, None)), past, None),
+        Freshness::Stale
+    );
+    // In progress: it stands for the watch, and is stale to who reads it.
+    let today = reach(100_000, Some(50_000), Some(51_000), 52_000);
+    let now = (Some(50_000), Some(50_000), Some(50_000));
+    assert_eq!(judge(Some(now), today, None), Freshness::Current);
+    let fix = Some(50_000 + VIEW_REFRESH_S);
+    assert_eq!(judge(Some(now), today, fix), Freshness::Stale);
 }
 
 #[test]

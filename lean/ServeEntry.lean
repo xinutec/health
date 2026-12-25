@@ -745,10 +745,11 @@ private def parseSegEmission (flags : Json) : Option Verified.Hsmm.SegmentEmissi
     if presence.size == 2 && presence.all (·.size == 2) then
       pure { presence, coarseM := ← g "coarseM", eps := ← g "eps" }
     else none
-  -- `aboard: {through: [zero, mean], off: [..], boarding: [..]}`, steps aboard a train.
+  -- `aboard: {through: [zero, mean], off: [..], boarding: [..], driving: [..]}`, steps aboard.
   let aboard : Option Verified.Hsmm.SegmentEmission.Aboard := do
     let ab ← (f.getObjVal? "aboard").toOption.filter (!·.isNull)
-    pure { through := ← stepsOf ab "through", off := ← stepsOf ab "off", boarding := stepsOf ab "boarding" }
+    pure { through := ← stepsOf ab "through", off := ← stepsOf ab "off", boarding := stepsOf ab "boarding"
+           driving := stepsOf ab "driving" }
   -- `drivingLimit: [mean, sd]`, driving speed as a share of the road's limit.
   let drivingLimit : Option Verified.Hsmm.SegmentEmission.DrivingLimit := do
     let arr ← ((f.getObjVal? "drivingLimit") >>= (·.getArr?)).toOption
@@ -2057,6 +2058,8 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
           (legAt[t]?.bind id).bind fun l => tb.legStation[l]?.bind id
       let segs := folded.map fun s =>
         if s.lineName == some Verified.Hsmm.Assemble.WAIT_MARK then { s with lineName := none } else s
+      let rideTimes := Verified.Hsmm.RideEdges.times c segs fun ts =>
+        (path[((ts - obsT0) / 60).toNat]?).bind (c.states[·]?)
       -- The station chain runs here, where the tensor already is.
       let chained : Except String (Array Json) := do
         -- Absent and `[]` differ: absent means the mirror was never consulted
@@ -2178,6 +2181,8 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
                 | none, some l => Json.str l) ]
             -- The last segment of a day in progress has not ended.
             ++ (if i + 1 == segs.size && underWay then [("underWay", Json.bool true)] else [])
+            ++ (match (rideTimes.getD i (none, none)).1 with | some t => [("leftTs", Lean.toJson t)] | none => [])
+            ++ (match (rideTimes.getD i (none, none)).2 with | some t => [("arrivedTs", Lean.toJson t)] | none => [])
           -- A segment the resolver did not reach has no board/alight keys; a
           -- resolved one whose side could not be separated carries an explicit
           -- null. The stored `segments_json` keeps the difference.

@@ -504,10 +504,10 @@ on ten (−16), the trailing mostly 10-08 (−4: Paris, the TGV, the Métro),
    naming tail does label a decoder ride a bus (06-09). On 06-12 and 09-06 the
    bus labellers found no wait at first: they look for the stop wait strictly
    before the leg, and the decoder's minute boundaries put it inside the 06-12
-   ride and a minute before the 09-06 one. With the head, the bus passes take
-   the wait within a minute of the start either side
-   (`Bus.detectBoardingWaitNear`, `Env.boundarySlackS`; the cascade's walk-back
-   is unchanged at 0), and both rides read `bus`. Neither journey turns: on
+   ride and a minute before the 09-06 one. With the head, the bus passes took
+   the wait within a minute of the start either side; since a ride's start is
+   known to the second (`RideEdges`, version 22) they walk back from it again,
+   and both rides read `bus`. Neither journey turns: on
    06-12 the decoder's alight is 09:28, where the steps put it (61 a minute),
    against his narrated 09:29; on 09-06 the decoder reads 18:53, the pull-away
    at 19–40 km/h, as walking, because the 48 boarding steps at 18:52 make a
