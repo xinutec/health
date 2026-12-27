@@ -40,9 +40,6 @@ in  { ceilings =
       , subject "lean/experiments/stay-edge-fit.py" Class.OutOfScope ""
       , subject "lean/experiments/stay-footprint-census.py" Class.OutOfScope ""
       , subject "lean/experiments/stay-return-census.py" Class.OutOfScope ""
-      , subject "lean/experiments/venue-census.py" Class.OutOfScope ""
-      , subject "lean/experiments/venue-fit-outside.py" Class.OutOfScope ""
-      , subject "lean/experiments/venue-fit.py" Class.OutOfScope ""
       , subject "lean/experiments/walk-ends-census.py" Class.OutOfScope ""
       , subject "lean/experiments/walk-spread-fit.py" Class.OutOfScope ""
       , subject "scripts/_devshell.sh" Class.OutOfScope ""
@@ -62,7 +59,6 @@ in  { ceilings =
           Class.ByDesign
           "health's release pipeline: full gate, commit, push, memory smoke; the CI wait and the roll are the deploy plan's"
       , subject "scripts/lean-check.sh" Class.OutOfScope ""
-      , subject "scripts/place-census.py" Class.OutOfScope ""
       , subject "scripts/probe-cosq-monotonicity.py" Class.OutOfScope ""
       , subject
           "scripts/prod-db.sh"
@@ -73,7 +69,6 @@ in  { ceilings =
       , subject "scripts/rules-live-in-lean.sh" Class.OutOfScope ""
       , subject "scripts/setup-hooks.sh" Class.OutOfScope ""
       , subject "scripts/smoke-summary.py" Class.OutOfScope ""
-      , subject "scripts/venue-prior-drift.sh" Class.OutOfScope ""
       , subject "scripts/venue-rank-census.py" Class.OutOfScope ""
       , subject
           "scripts/webview-inspect.py"

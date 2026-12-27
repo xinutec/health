@@ -16,10 +16,24 @@ export function selectDayActivity(activity: readonly ActivityDay[], date: string
 }
 
 /**
+ * Each date's night: the longest sleep marked main. A nap can carry the mark
+ * too (Google's do), and is no night.
+ */
+export function nights(sleep: readonly SleepLog[]): SleepLog[] {
+	const byDate = new Map<string, SleepLog>();
+	for (const s of sleep) {
+		if (!s.is_main_sleep) continue;
+		const other = byDate.get(s.date);
+		if (!other || s.minutes_asleep > other.minutes_asleep) byDate.set(s.date, s);
+	}
+	return [...byDate.values()];
+}
+
+/**
  * The day's main sleep, or `null`. Naps (`is_main_sleep === false`) are
  * never promoted to the summary card — only the night's main sleep
  * counts, so a day with just a nap logged shows no sleep yet.
  */
 export function selectDayMainSleep(sleep: readonly SleepLog[], date: string): SleepLog | null {
-	return sleep.find((s) => s.is_main_sleep && s.date.startsWith(date)) ?? null;
+	return nights(sleep).find((s) => s.date.startsWith(date)) ?? null;
 }

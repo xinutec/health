@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use super::Replay;
 
@@ -48,43 +48,10 @@ const UNANSWERED_KINDS: [&str; 6] = [
 /// so a shard can check it and it says which day grew. A change moving stays
 /// or walks derives new `reverseGeocode` keys and moves this table in the same
 /// commit; `DAY_UNANSWERED_OUT=<path>` prints what a run measured.
-const UNANSWERED_BY_DAY: [(&str, usize); 37] = [
-    ("2026-04-29", 1),
-    ("2026-05-15", 2),
-    ("2026-05-17", 1),
-    ("2026-05-18", 1),
+const UNANSWERED_BY_DAY: [(&str, usize); 4] = [
     ("2026-05-22", 1),
-    ("2026-05-25", 2),
-    ("2026-06-09", 1),
-    ("2026-06-12", 2),
-    ("2026-06-15", 3),
-    ("2026-06-17", 1),
-    ("2026-06-22", 1),
-    ("2026-06-23", 1),
-    ("2026-06-24", 1),
-    ("2026-06-28", 1),
-    ("2026-06-29", 2),
-    ("2026-07-01", 1),
-    ("2026-07-06", 1),
-    ("2026-07-07", 2),
-    ("2026-07-10", 1),
-    ("2026-07-16", 1),
-    ("2026-07-19", 1),
-    ("2026-07-31", 3),
-    ("2026-08-05", 3),
-    ("2026-08-06", 1),
-    ("2026-08-08", 1),
-    ("2026-08-09", 1),
-    ("2026-08-11", 1),
-    ("2026-08-14", 1),
-    ("2026-08-25", 2),
-    ("2026-09-27", 1),
-    ("2026-10-11", 2),
-    ("2026-10-25", 1),
-    ("2026-10-27", 2),
-    ("2026-11-01", 1),
-    ("2026-11-03", 1),
-    ("2026-11-08", 2),
+    ("2026-07-06", 2),
+    ("2026-09-30", 1),
     ("2026-11-16", 2),
 ];
 
@@ -113,11 +80,6 @@ fn drop_nulls(v: &Value) -> Value {
 
 pub struct Day {
     golden: &'static str,
-    /// Injection makes the run report-only: the oracle was not blessed under
-    /// these priors, so a mismatch is the measurement. It covers the stays no
-    /// narrative row grades.
-    report_only: bool,
-    places: BTreeMap<String, Vec<Value>>,
     measured: BTreeMap<String, usize>,
     failures: Vec<String>,
     unanswered: Vec<String>,
@@ -128,11 +90,9 @@ pub struct Day {
 }
 
 impl Day {
-    pub fn new(golden: &'static str, report_only: bool) -> Self {
+    pub fn new(golden: &'static str) -> Self {
         Self {
             golden,
-            report_only,
-            places: BTreeMap::new(),
             measured: BTreeMap::new(),
             failures: Vec::new(),
             unanswered: Vec::new(),
@@ -194,29 +154,6 @@ impl Day {
 
         let got = rep.out.get("states").cloned().unwrap_or(Value::Null);
 
-        // Every stay's place, positionally: a ts-keyed diff lies, because 06-22
-        // carries two rows with the same `startTs`.
-        if self.report_only || std::env::var("VENUE_PLACES_OUT").is_ok() {
-            let rows: Vec<Value> = got
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-                .iter()
-                .filter(|st| st.get("mode").and_then(Value::as_str) == Some("stationary"))
-                .map(|st| {
-                    json!({
-                        "startTs": st.get("startTs").cloned().unwrap_or(Value::Null),
-                        "endTs": st.get("endTs").cloned().unwrap_or(Value::Null),
-                        "place": st.get("place").cloned().unwrap_or(Value::Null),
-                    })
-                })
-                .collect();
-            self.places.insert(name.to_string(), rows);
-        }
-        if self.report_only {
-            self.agreed += 1;
-            return;
-        }
         let same = drop_nulls(&got) == drop_nulls(&want);
         if !same && std::env::var("DAY_BLESS").is_ok() {
             let mut fx2 = fx.clone();
@@ -246,14 +183,6 @@ impl Day {
     }
 
     pub fn finish(self) -> Vec<String> {
-        if let Ok(out) = std::env::var("VENUE_PLACES_OUT") {
-            std::fs::write(
-                &out,
-                serde_json::to_string_pretty(&self.places).expect("the place dump serialises"),
-            )
-            .expect("writing VENUE_PLACES_OUT");
-            eprintln!("day: {} day(s) of stay places -> {out}", self.places.len());
-        }
         // The table this run measured, for re-blessing `UNANSWERED_BY_DAY`.
         // Appends: the two shards each write their own half.
         if let Ok(out) = std::env::var("DAY_UNANSWERED_OUT") {
@@ -271,14 +200,6 @@ impl Day {
                 .expect("DAY_UNANSWERED_OUT is writable");
             f.write_all(lines.as_bytes()).expect("writing the table");
         }
-        if self.report_only {
-            eprintln!(
-                "day: REPORT-ONLY — replayed under $VENUE_PRIORS_FILE, so the oracle is not \
-                 enforced against an arm nobody blessed. Diff two arms' $VENUE_PLACES_OUT files."
-            );
-            return Vec::new();
-        }
-
         for d in &self.divergent {
             eprintln!("  #1054     {d}");
         }

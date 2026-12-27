@@ -16,7 +16,7 @@ use anyhow::{Context, Result};
 use sqlx::{MySqlPool, Row};
 
 use crate::google::health::SleepLogId;
-use crate::routes::tables::{sql_heartrate_intraday, sql_sleep_stages};
+use crate::routes::tables::{sql_heartrate_intraday, sql_night, sql_sleep_stages};
 use crate::{lean, row_json};
 
 /// Print one line per endpoint: `<name>\t<rows as compact JSON>`.
@@ -94,17 +94,15 @@ pub async fn run(pool: &MySqlPool, user: &str, since: &str, date: &str) -> Resul
         failures += emit(name, row_json::rows_to_json(&rows))?;
     }
 
-    // `sleep/stages` resolves its main-sleep log first, as the endpoint does,
-    // without `ORDER BY`. The stage query is the route's own macro, so it
-    // cannot drift; the arrays above hold copies and are compared.
-    let log = sqlx::query(
-        "SELECT log_id FROM sleep WHERE user_id = ? AND date = ? AND is_main_sleep = 1 LIMIT 1",
-    )
-    .bind(user)
-    .bind(date)
-    .fetch_optional(pool)
-    .await
-    .context("sleep/stages: main sleep log")?;
+    // `sleep/stages` resolves its main-sleep log first, as the endpoint does. Both
+    // queries are the route's own macros, so they cannot drift; the arrays above
+    // hold copies and are compared.
+    let log = sqlx::query(sql_night!())
+        .bind(user)
+        .bind(date)
+        .fetch_optional(pool)
+        .await
+        .context("sleep/stages: main sleep log")?;
     let stages = match log {
         None => Vec::new(),
         Some(row) => {

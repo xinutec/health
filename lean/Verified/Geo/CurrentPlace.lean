@@ -62,6 +62,44 @@ indistinguishable — not worth offering. -/
 def isNamedPlace (displayName amenityLabel : Option String) : Bool :=
   (displayName.any (· != STAY_DISPLAY_NAME)) || amenityLabel.isSome
 
+/-- What sort of place a venue's kind is, for a picker. Enumerated rather than
+pattern-matched on purpose; an unknown kind is `"other"`. -/
+def VENUE_CATEGORY : List (String × String) :=
+  [("restaurant", "food"), ("cafe", "food"), ("fast_food", "food"), ("bar", "food"),
+   ("pub", "food"), ("biergarten", "food"), ("food_court", "food"), ("ice_cream", "food"),
+   ("nightclub", "food"), ("bakery", "food"),
+   ("hotel", "lodging"), ("guest_house", "lodging"), ("hostel", "lodging"),
+   ("apartment", "lodging"), ("motel", "lodging"),
+   ("cinema", "leisure"), ("theatre", "leisure"), ("arts_centre", "leisure"),
+   ("museum", "leisure"), ("gallery", "leisure"), ("library", "leisure"),
+   ("fitness_centre", "leisure"), ("sports_centre", "leisure"), ("swimming_pool", "leisure"),
+   ("park", "leisure"), ("playground", "leisure"), ("attraction", "leisure"),
+   ("zoo", "leisure"), ("casino", "leisure"),
+   ("pharmacy", "errand"), ("supermarket", "errand"), ("convenience", "errand"),
+   ("clothes", "errand"), ("shoes", "errand"), ("hairdresser", "errand"),
+   ("beauty", "errand"), ("bank", "errand"), ("post_office", "errand"),
+   ("dry_cleaning", "errand"), ("laundry", "errand"), ("optician", "errand"),
+   ("jewelry", "errand"), ("books", "errand"), ("gift", "errand"), ("florist", "errand"),
+   ("furniture", "errand"), ("mobile_phone", "errand"), ("electronics", "errand"),
+   ("bicycle", "errand"), ("car_repair", "errand"), ("butcher", "errand"),
+   ("greengrocer", "errand"), ("chemist", "errand"), ("department_store", "errand"),
+   ("mall", "errand"), ("kiosk", "errand"), ("travel_agency", "errand"),
+   ("estate_agent", "errand"), ("fuel", "errand"),
+   ("hospital", "institution"), ("clinic", "institution"), ("doctors", "institution"),
+   ("dentist", "institution"), ("veterinary", "institution"), ("school", "institution"),
+   ("college", "institution"), ("university", "institution"), ("kindergarten", "institution"),
+   ("townhall", "institution"), ("courthouse", "institution"), ("police", "institution"),
+   ("place_of_worship", "institution"), ("community_centre", "institution"),
+   ("social_facility", "institution"), ("coworking_space", "institution"),
+   ("station", "transport"), ("bus_station", "transport"), ("ferry_terminal", "transport"),
+   ("airport", "transport"), ("parking", "transport"), ("car_rental", "transport"),
+   ("charging_station", "transport"), ("taxi", "transport")]
+
+def categoryOfSubtype (subtype : String) : String :=
+  match VENUE_CATEGORY.find? (fun (k, _) => k == subtype) with
+  | some (_, v) => v
+  | none => "other"
+
 /-- The nearest focus place whose centroid is within `PRESENCE_RADIUS_M` of the
 fix, or `none`. Ties keep the earlier place: the scan improves on strict `<`. -/
 def pickCurrentPlace (lat lon : Float) (places : Array FocusPlaceForPresence) : Option CurrentPlace :=
@@ -81,6 +119,10 @@ def pickCurrentPlace (lat lon : Float) (places : Array FocusPlaceForPresence) : 
       distanceM := jsRound d }
 
 /-! ## Guards -/
+
+#guard categoryOfSubtype "restaurant" == "food"
+#guard categoryOfSubtype "hospital" == "institution"
+#guard categoryOfSubtype "wormhole" == "other"
 
 -- A specific auto-name wins outright.
 #guard placeLabel (some "Home") (some "Gym") == "Home"

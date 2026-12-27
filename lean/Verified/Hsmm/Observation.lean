@@ -78,6 +78,9 @@ structure ObsRow where
   roadMaxKmh : Option Float := none
   prevGpsFix : Option Fix
   nextGpsFix : Option Fix
+  /-- The accuracy (m) those two fixes report, 0 where they carry none. -/
+  prevAccM : Float := 0
+  nextAccM : Float := 0
   /-- The minute's own first and last raw fix. `gps` is the minute's median,
       and on a minute straddling a ride's end that is a point between two
       stations; a boundary is read from the fix at it. -/
@@ -91,6 +94,9 @@ structure ObsRow where
       say where he passed, too coarse to say that he stood there. -/
   restored : Bool := false
   deriving Inhabited, BEq
+
+/-- The squared accuracies (m²) of the fixes either side of the minute, together. -/
+def ObsRow.gapAcc2 (o : ObsRow) : Float := o.prevAccM * o.prevAccM + o.nextAccM * o.nextAccM
 
 /-- `mean` — sum in original (insertion) order / length. Empty → 0. Order is
     load-bearing: float addition is not associative. -/
@@ -111,6 +117,26 @@ def bucketize {α : Type} (startUtc : Int) (minutes : Nat) (tsOf : α → Int) (
     match bucketIndex startUtc endUtc (tsOf x) with
     | none => buckets
     | some m => buckets.modify m (·.push x)) (Array.replicate minutes #[])
+
+/-- How the day before ended: its decode's last segment, and the last fix good enough
+    to use. -/
+structure DayBefore where
+  mode : String
+  since : Int
+  fix : ReportedFix
+
+/-- Where he was as the day began, as a fix of its first instant: the last one before
+    it, if the day before ended at rest and it is of that rest. Without it a day knows no
+    place before its own first fix: his first walk began while he was still at home,
+    pottering, and a night the phone was silent was spent at the next afternoon's café. -/
+def atMidnight (startUtc : Int) (d : DayBefore) : Option ReportedFix :=
+  if d.mode == "stationary" && d.since ≤ d.fix.ts then some { d.fix with ts := startUtc } else none
+
+private def lastFix : ReportedFix := ⟨85000, 51.5, -0.1, some 12⟩
+#guard atMidnight 86400 ⟨"stationary", 80000, lastFix⟩ == some ⟨86400, 51.5, -0.1, some 12⟩
+-- On his way at midnight, or silent since before he arrived: not known.
+#guard atMidnight 86400 ⟨"train", 80000, lastFix⟩ == none
+#guard atMidnight 86400 ⟨"stationary", 85500, lastFix⟩ == none
 
 /-- How far ahead (s) the next fix may lie for a speed on to it. -/
 def AHEAD_MAX_S : Int := 600
@@ -213,17 +239,15 @@ def buildObservationTensor
           && (match nd[m]?.getD none with | some d => d ≤ WATCH_LIVENESS_WINDOW_MIN | none => false)
         a.push (if impute then some 0 else c0)) #[]
     else cad0
-  -- Pass 3: forward prev-fix, backward next-fix.
-  let prevArr : Array (Option Fix) := (List.range minutes).foldl
-    (fun (st : (Option Fix) × Array (Option Fix)) m =>
-      let ts := startUtc + (Int.ofNat m) * SECONDS_PER_MINUTE
-      let running := match gpsArr[m]?.getD none with | some g => some ⟨ts, g.lat, g.lon⟩ | none => st.1
-      (running, st.2.push running)) (none, #[]) |>.2
-  let nextArr : Array (Option Fix) := ((List.range minutes).reverse.foldl
-    (fun (st : (Option Fix) × Array (Option Fix)) m =>
-      let ts := startUtc + (Int.ofNat m) * SECONDS_PER_MINUTE
-      let running := match gpsArr[m]?.getD none with | some g => some ⟨ts, g.lat, g.lon⟩ | none => st.1
-      (running, st.2.push running)) (none, #[]) |>.2).reverse
+  -- Pass 3: forward prev-fix, backward next-fix, each with its accuracy.
+  let nearest := fun (st : Option (Fix × Float) × Array (Option (Fix × Float))) (m : Nat) =>
+    let ts := startUtc + (Int.ofNat m) * SECONDS_PER_MINUTE
+    let running := match gpsArr[m]?.getD none with
+      | some g => some (⟨ts, g.lat, g.lon⟩, g.accuracyM.getD 0)
+      | none => st.1
+    (running, st.2.push running)
+  let prevArr := ((List.range minutes).foldl nearest (none, #[])).2
+  let nextArr := ((List.range minutes).reverse.foldl nearest (none, #[])).2.reverse
   -- Assemble.
   (List.range minutes).foldl (fun a m =>
     let ts := startUtc + (Int.ofNat m) * SECONDS_PER_MINUTE
@@ -234,7 +258,8 @@ def buildObservationTensor
       ts, gps := gpsArr[m]?.getD none, hr := hrArr[m]?.getD none, cadence := cad[m]?.getD none,
       hourLocal := hour, dayOfWeekLocal := dow, inBed := inBed[m]?.getD false,
       roadDistM := road, railDistM := rail, proxKnown := prox.isSome, roadMaxKmh := roadMax,
-      prevGpsFix := prevArr[m]?.getD none, nextGpsFix := nextArr[m]?.getD none,
+      prevGpsFix := (prevArr[m]?.getD none).map (·.1), nextGpsFix := (nextArr[m]?.getD none).map (·.1),
+      prevAccM := ((prevArr[m]?.getD none).map (·.2)).getD 0, nextAccM := ((nextArr[m]?.getD none).map (·.2)).getD 0,
       reported := (reportedB[m]?.getD #[]).toList
       restored := (smoothB[m]?.getD #[]).isEmpty && (gpsArr[m]?.getD none).isSome,
       firstFix := (ends[m]?.getD #[]).foldl (fun (acc : Option Fix) p =>

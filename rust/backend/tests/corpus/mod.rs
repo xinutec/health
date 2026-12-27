@@ -1,12 +1,6 @@
 //! One replay of one golden day, shared by every corpus grader: `corpus_gate`
 //! replays once per day and hands the result to `day_corpus`, `truth_corpus`,
 //! `journey_corpus` and `walk_gate`, so the walk matcher runs once.
-//!
-//! `priors` is a parameter because the graders differ: `day_corpus` and
-//! `truth_corpus` take `VENUE_PRIORS_FILE` when set, the other two never do. A
-//! guess would fail silently, so `corpus_gate` replays one arm when it is unset
-//! and two when set. The trace is loaded once (`load_trace`) and both arms
-//! borrow it.
 
 use serde_json::Value;
 
@@ -24,8 +18,7 @@ pub mod walk;
 // dev-lint: allow-keep-allow `corpus` is compiled into several test binaries, and dead_code fires in some and not others
 #[allow(dead_code, reason = "the graders use different subsets (doc above)")]
 pub struct Replay {
-    /// The fixture, after any priors injection — so a grader reads the same
-    /// inputs the fold saw rather than what was on disk.
+    /// The fixture as the fold read it.
     pub fx: Value,
     /// The fold's reply, parsed.
     pub out: Value,
@@ -115,76 +108,6 @@ pub fn read_fixture(golden: &str, name: &str) -> Result<Value, String> {
     let text = std::fs::read_to_string(format!("{golden}/{name}"))
         .map_err(|e| format!("{name}: reading: {e}"))?;
     serde_json::from_str(&text).map_err(|e| format!("{name}: parsing: {e}"))
-}
-
-/// Which venue priors an A/B arm replays under. `VENUE_PRIORS_FILE=<blob.json>`
-/// is one blob for every day. `VENUE_PRIORS_DIR=<dir>` holds `<as_of>.json`
-/// snapshots and `current.json`; each day takes the newest at or before its
-/// date, else `current.json`, as `classification_inputs::venue_priors` serves.
-pub enum Injection {
-    File(Value),
-    Dir(std::path::PathBuf),
-}
-
-impl Injection {
-    pub fn from_env() -> Option<Self> {
-        if let Ok(path) = std::env::var("VENUE_PRIORS_FILE") {
-            let text = std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("VENUE_PRIORS_FILE {path}: {e}"));
-            let blob = serde_json::from_str(&text)
-                .unwrap_or_else(|e| panic!("VENUE_PRIORS_FILE {path}: {e}"));
-            return Some(Self::File(blob));
-        }
-        std::env::var("VENUE_PRIORS_DIR")
-            .ok()
-            .map(|d| Self::Dir(std::path::PathBuf::from(d)))
-    }
-
-    /// The blob for a fixture named `YYYY-MM-DD-….json`.
-    pub fn for_fixture(&self, name: &str) -> Value {
-        match self {
-            Self::File(v) => v.clone(),
-            Self::Dir(dir) => {
-                let date = &name[..10.min(name.len())];
-                let mut best: Option<String> = None;
-                for entry in std::fs::read_dir(dir)
-                    .unwrap_or_else(|e| panic!("VENUE_PRIORS_DIR {}: {e}", dir.display()))
-                {
-                    let file = entry
-                        .expect("a directory entry")
-                        .file_name()
-                        .to_string_lossy()
-                        .into_owned();
-                    let Some(as_of) = file.strip_suffix(".json") else {
-                        continue;
-                    };
-                    // `<=` on the ISO date string, and never a later snapshot:
-                    // a day before the first one falls through to `current`.
-                    if as_of.len() == 10
-                        && as_of <= date
-                        && best.as_deref().is_none_or(|b| as_of > b)
-                    {
-                        best = Some(as_of.to_string());
-                    }
-                }
-                let file = best.unwrap_or_else(|| "current".to_string());
-                let path = dir.join(format!("{file}.json"));
-                let text = std::fs::read_to_string(&path)
-                    .unwrap_or_else(|e| panic!("VENUE_PRIORS_DIR {}: {e}", path.display()));
-                serde_json::from_str(&text)
-                    .unwrap_or_else(|e| panic!("VENUE_PRIORS_DIR {}: {e}", path.display()))
-            }
-        }
-    }
-}
-
-/// The fixture with `priors` injected, or a plain clone when `None`.
-pub fn with_priors(fx: &Value, priors: Option<&Value>) -> Value {
-    let mut fx = fx.clone();
-    if let Some(blob) = priors {
-        fx["inputs"]["venuePriors"] = blob.clone();
-    }
-    fx
 }
 
 /// Index the day's recorded walkable roads, buildings and drivable ways, so the
@@ -286,13 +209,4 @@ pub fn replay(name: &str, mut fx: Value, trace: Option<&TraceAnswerer>) -> Resul
         request: r.request,
         asks: r.asks,
     })
-}
-
-/// The per-grader entry point for graders not yet on `corpus_gate`. It does
-/// not load the trace: such a grader replays the arm it was blessed against.
-// dev-lint: allow-keep-allow `corpus` is compiled into several test binaries, and dead_code fires in some and not others
-#[allow(dead_code, reason = "kept for graders still on this path (doc above)")]
-pub fn replay_own(golden: &str, name: &str, priors: Option<&Value>) -> Result<Replay, String> {
-    let fx = read_fixture(golden, name)?;
-    replay(name, with_priors(&fx, priors), None)
 }

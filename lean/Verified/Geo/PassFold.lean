@@ -10,6 +10,7 @@ import Verified.Geo.RefineMode
 import Verified.Geo.Bus
 import Verified.Geo.PlaceOverride
 import Verified.Geo.TransitPlace
+import Verified.Geo.NameConfidence
 import Verified.Geo.BiometricWindows
 import Verified.Geo.BiometricLabels
 import Verified.Geo.RoadMatchAnnotate
@@ -217,17 +218,20 @@ private def isStationStay (s : Seg) : Bool :=
   Verified.Geo.SegmentMerge.effectiveMode s == "stationary" && s.placeSource.any (·.rule == "station")
 
 /-- The stations in range of a stay's centroid, nearest first, or the stay's own
-name when it must keep it. A name yields only when the picker found it by rank
-alone or by his habits among its neighbours, the weakest sources; a name from the stay's own
-fixes, a station's, the decoder's, a night's or an established focus place's
-stands. -/
-private def stationsAtAlight (e : Env) (s : Seg) : Array String := Id.run do
-  if s.place.isSome && !s.placeSource.any (fun ps => ps.rule == "ranked" || ps.rule == "habit") then
+name when it must keep it. A street yields, which does not explain the stop, and a
+venue his habits found among its neighbours, the weakest source; one at whose door
+he was, a station's, the decoder's, a night's or an established focus place's
+stands. With `asWait` only those a stay of its length can be a wait at
+(`TransitPlace.stationsForWait`). -/
+private def stationsAtAlight (e : Env) (asWait : Bool) (s : Seg) : Array String := Id.run do
+  let yields := s.placeSource.any fun p => p.rule == "habit" || (Verified.Geo.NameConfidence.key p.rule).isNone
+  if s.place.isSome && !yields then
     return s.place.toArray
   if (s.focusPlaceId.bind e.focusPlaceDays).any
       (· ≥ Verified.Geo.TransitPlace.INTERCHANGE_FOCUS_GUARD_MIN_DAYS) then return #[]
   let some (cLat, cLon) := centroidOf e s | return #[]
-  return Verified.Geo.TransitPlace.stationsWithin cLat cLon e.nearbyStations
+  return if asWait then Verified.Geo.TransitPlace.stationsForWait cLat cLon (s.endTs - s.startTs) e.nearbyStations
+    else Verified.Geo.TransitPlace.stationsWithin cLat cLon e.nearbyStations
 
 /-- Name the first stay after a train for the station its label alighted at,
 when in range (`TransitPlace.stationsAfterAlighting`): the mirror of
@@ -238,8 +242,8 @@ def alightStayLabels (e : Env) (segs : Array Seg) : Array Seg := Id.run do
     let s ← segs[i]?
     let rail ← Verified.Geo.RailAbsorbers.parseRailWayName s.wayName
     if rail.alight.isEmpty then none else some rail.alight
-  let names := Verified.Geo.TransitPlace.stationsAfterAlighting segs
-    (fun i => (segs[i]?.map (stationsAtAlight e)).getD #[]) trainAlight
+  let near := fun (asWait : Bool) (i : Nat) => (segs[i]?.map (stationsAtAlight e asWait)).getD #[]
+  let names := Verified.Geo.TransitPlace.stationsAfterAlighting segs (near false) (near true) trainAlight
   let mut out := segs
   for i in [0 : out.size] do
     let some s := out[i]? | continue
@@ -271,11 +275,20 @@ private def stationsAround (e : Env) (s : Seg) : Array String := Id.run do
 (`TransitPlace.stationsBeforeBoarding`), else forward from a stay the station
 building encloses (`stationsFromEnclosed`). `none` where neither speaks. -/
 private def boardingNames (e : Env) (segs : Array Seg) : Array (Option (String × String)) :=
-  let stationsAt (i : Nat) : Array String := (segs[i]?.map (stationsAround e)).getD #[]
-  let trainBoard (i : Nat) : Option String := do
-    let s ← segs[i]?
-    let rail ← Verified.Geo.RailAbsorbers.parseRailWayName s.wayName
-    if rail.board.isEmpty then none else some rail.board
+  let named := fun (n : String) => if n.isEmpty then none else some n
+  let ride := fun (i : Nat) =>
+    (segs[i]?).bind fun s => Verified.Geo.RailAbsorbers.parseRailWayName s.wayName
+  let trainBoard := fun (i : Nat) => (ride i).bind (named ·.board)
+  let trainAlight := fun (i : Nat) => (ride i).bind (named ·.alight)
+  let stationsAt (i : Nat) : Array String := Id.run do
+    let some s := segs[i]? | return #[]
+    -- A venue that explains the stop stands; a street does not explain it.
+    let street := s.placeSource.all fun p => (Verified.Geo.NameConfidence.key p.rule).isNone
+    let some at_ := Verified.Geo.TransitPlace.changeWait segs trainBoard trainAlight i
+      | return stationsAround e s
+    let inRange := (centroidOf e s).any fun (la, lo) =>
+      (Verified.Geo.TransitPlace.stationsWithin la lo e.nearbyStations).contains at_
+    return if street && inRange then #[at_] else stationsAround e s
   let walkWithin (i : Nat) (st : String) : Bool :=
     match segs[i]? with
     | some w => let pts := inWindow e w; !pts.isEmpty && pts.all (inStation e st)
@@ -369,7 +382,8 @@ def alightAfterHold (e : Env) (segs : Array Seg) : Array Seg := Id.run do
     if heldTo - last.ts < ALIGHT_HOLD_MIN_S then continue
     let dist := fun (st : LineStation) =>
       Verified.Hsmm.FloatScore.haversineMeters fresh.lat fresh.lon st.lat st.lon
-    let stations := e.stationsOnLine line
+    let stations := (e.stationsOnLine line).filter fun st =>
+      Verified.Geo.LineStoppingPattern.mayCallAt line st.name e.railStops
     let some labelled := stations.find? (·.name == rail.alight) | continue
     let some nearest := stations.foldl (fun (b : Option LineStation) st =>
       match b with
@@ -612,12 +626,12 @@ private def fires (e : Env) (name : String) (day : Array Seg) : Bool :=
 
 -- A decode with a place pick overrides the pipeline's attribution.
 #guard fires MIX "hsmmOverride" #[st 0 600, wk 600 1200]
--- The first stay after a train is at its label's alight station: a change, a
--- wait however long, across the walk up from the platform; the label's station,
--- not the nearest; not after a stay, nor without a train.
+-- The first stay after a train is at its label's alight station: a change, a wait
+-- however long, a shorter one across the walk up from the platform; the label's
+-- station, not the nearest; not after a stay, nor without a train.
 #guard fires MIX "alightStayLabel" #[tr 0 600 (some "A → S"), st 600 900, tr 900 1500 (some "S → T")]
 #guard fires MIX "alightStayLabel" #[tr 0 600 (some "A → S"), st 600 1800, dr 1800 2400]
-#guard (runNamed MIX "alightStayLabel" #[tr 0 600 (some "A → S"), wk 600 720, st 720 1800, dr 1800 2400])[2]!.place
+#guard (runNamed MIX "alightStayLabel" #[tr 0 600 (some "A → S"), wk 600 720, st 720 1500, dr 1500 2400])[2]!.place
   == some "S"
 #guard (runNamed MIX "alightStayLabel" #[tr 0 600 (some "A → S"), st 600 900, wk 900 1000, st 1000 1800])[3]!.place
   == none
@@ -625,13 +639,22 @@ private def fires (e : Env) (name : String) (day : Array Seg) : Bool :=
 #guard !(fires MIX "alightStayLabel" #[tr 0 600 (some "Metropolitan Line"), st 600 1800])
 #guard !(fires MIX "alightStayLabel" #[wk 0 600, st 600 1800, dr 1800 2400])
 -- A stay the decoder named (a place and no source) keeps its name, and so does
--- one the picker named from the stay's own fixes; a name by rank alone yields.
+-- a venue at whose door he was; one among its neighbours yields, and so does a street…
 #guard !(fires MIX "alightStayLabel" #[tr 0 600 (some "A → S"), st 600 1800 (some "T")])
 #guard !(fires MIX "alightStayLabel"
-  #[tr 0 600 (some "A → S"), { st 600 1800 (some "T") with placeSource := some ⟨"T", "nearField", none⟩ }])
+  #[tr 0 600 (some "A → S"), { st 600 1800 (some "T") with placeSource := some ⟨"T", "habitHere", none⟩ }])
 #guard (runNamed MIX "alightStayLabel"
-  #[tr 0 600 (some "A → S"), { st 600 1800 (some "T") with placeSource := some ⟨"T", "ranked", none⟩ }])[1]!.place
+  #[tr 0 600 (some "A → S"), { st 600 1800 (some "T") with placeSource := some ⟨"T", "habit", none⟩ }])[1]!.place
   == some "S"
+#guard (runNamed MIX "alightStayLabel"
+  #[tr 0 600 (some "A → S"), wk 600 840, { st 840 1500 (some "T Road") with placeSource := some ⟨"T Road", "residential", none⟩ }])[2]!.place
+  == some "S"
+-- …but not after a walk longer than one inside the station, nor for longer than the
+-- wait for a metro, however it was named.
+#guard !(fires MIX "alightStayLabel"
+  #[tr 0 600 (some "A → S"), wk 600 840, wk 840 1080, { st 1080 1500 (some "T Road") with placeSource := some ⟨"T Road", "residential", none⟩ }])
+#guard !(fires MIX "alightStayLabel"
+  #[tr 0 600 (some "A → S"), wk 600 840, { st 840 1800 (some "T Road") with placeSource := some ⟨"T Road", "residential", none⟩ }])
 -- A change of trains is at its station and on none of the streets above it…
 private def onStreet (a b : Int) : Seg := { wk a b with wayName := some "Alpha Road", roads := #["Alpha Road"] }
 private def changing : Array Seg := #[tr 0 600 (some "A → S"), onStreet 600 720, tr 720 1500 (some "S → T")]
@@ -653,6 +676,14 @@ private def sharpAt (offM : List Float) : Env := { MIX with
 #guard (runNamed MIX "boardingStayLabel" #[st 0 600, wk 600 900, st 900 1500, tr 1500 3000 (some "S → T")]).all
   fun s => s.mode != "stationary" || s.placeSource.any (·.rule == "station")
 #guard !(fires MIX "boardingStayLabel" #[st 0 7200, tr 7200 9000 (some "S → T")])
+-- Sixteen minutes between two trains at S: at S, unless a venue explains them or
+-- the first train ended elsewhere.
+private def stood (rule : String) (alight : String := "S") : Array Seg :=
+  #[tr 0 600 (some s!"A → {alight}"), wk 600 720
+  , { st 720 1680 (some "Mews") with placeSource := some ⟨"Mews", rule, none⟩ }, tr 1680 2400 (some "S → T")]
+#guard (runNamed MIX "boardingStayLabel" (stood "residential"))[2]!.place == some "S"
+#guard !(fires MIX "boardingStayLabel" (stood "habit"))
+#guard !(fires MIX "boardingStayLabel" (stood "residential" (alight := "T")))
 #guard !(fires MIX "boardingStayLabel" #[tr 0 600 (some "A → S"), st 600 900])
 /-! ### `displayTz`, whose branches nothing else owns
 
@@ -715,6 +746,11 @@ private def holdRide : Seg := { tr 0 1000 (some "B → V · L") with }
 #guard (runNamed (HOLD 300 100) "alightAfterHold" #[holdRide]).map (·.wayName) == #[some "B → M · L"]
 #guard !fires (HOLD 120 100) "alightAfterHold" #[holdRide]
 #guard !fires (HOLD 300 450) "alightAfterHold" #[holdRide]
+-- A station beside the track its services do not call at is no alight; one of theirs is.
+private def callsOf (stops : List String) : Array Verified.Geo.LineStoppingPattern.RailStopRelation :=
+  #[{ lineRef := some "L", stops := (stops.map fun n => { name := some n }).toArray }]
+#guard !fires { HOLD 300 100 with railStops := callsOf ["B", "V"] } "alightAfterHold" #[holdRide]
+#guard fires { HOLD 300 100 with railStops := callsOf ["B", "M", "V"] } "alightAfterHold" #[holdRide]
 
 /-- A road-vehicle leg at a bus's pace: the matcher reads `seg.avgSpeed`, and
 `dr`'s 45 km/h is too fast to be a bus (0.24 against a 0.6 floor). -/

@@ -558,8 +558,7 @@ pub struct GoogleSleepSession {
     /// equalling Fitbit's ids; the `(user_id, start_time, is_main_sleep)` key
     /// merges a night from either source.
     pub log_id: SleepLogId,
-    /// The civil date the sleep ended. Some Fitbit rows date a night by its
-    /// start; `date` overwrites on duplicate, so the last writer decides.
+    /// The civil date the sleep ended, the day every reader looks a night up under.
     pub date: String,
     pub start_time: String,
     pub end_time: String,

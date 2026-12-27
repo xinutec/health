@@ -107,28 +107,62 @@ private def indexOfStop (rel : RailStopRelation) (station : String) : Int :=
   | none => -1
   | some i => Int.ofNat i
 
-/-! ## `intermediateStopCount` -/
+/-- Whether the line may call at a station: one of its services stops there, or the mirror
+holds none of them. A station beside the track is not on the line for that. -/
+def mayCallAt (line station : String) (relations : Array RailStopRelation) : Bool :=
+  let rels := railRelationsForLine relations line
+  rels.isEmpty || rels.any fun r => indexOfStop r station ≥ 0
 
-/--
-How many stations this line calls at between the two named ones (`0` for
-non-stop), or `none` when the mirror cannot say. A relation is one direction, so
-the count is the absolute hop distance; with several relations the fewest hops
-wins (a semi-fast variant is still the line).
--/
+/-- The least a name must have to be found inside a longer one: "Waterloo" is no
+"Waterloo East". -/
+def MIN_CONTAINED_CHARS : Nat := 9
+
+/-- Whether two names may be one station's, one being the longer: the services' "London St
+Pancras" is the map's "St Pancras International". -/
+def sameStationName (a b : String) : Bool :=
+  let plain := fun (n : String) => ((normalizeStationName n).dropPrefix "london").toString
+  let (a, b) := (plain a, plain b)
+  let within := fun (x y : String) => x.length ≥ MIN_CONTAINED_CHARS && (y.splitOn x).length > 1
+  a == b || within a b || within b a
+
+/-- Whether one service calls at both stations, first at `board`. -/
+def oneService (board alight : String) (relations : Array RailStopRelation) : Bool :=
+  relations.any fun r =>
+    let at_ := fun (n : String) => r.stops.findIdx? fun s => s.name.any (sameStationName n)
+    match at_ board, at_ alight with
+    | some b, some a => b < a
+    | _, _ => false
+
+/-! ## The calls between two stations -/
+
+/-- The stations (normalized names, in the ride's order) this line calls at between the
+two named ones, or `none` when the mirror cannot say. A relation is one direction and
+serves for both; with several the fewest calls win (a semi-fast variant is still the
+line). -/
+def intermediateCalls (line board alight : String) (relations : Array RailStopRelation) :
+    Option (List String) :=
+  (railRelationsForLine relations line).foldl (init := none) fun acc rel =>
+    let b := indexOfStop rel board
+    let a := indexOfStop rel alight
+    if b < 0 || a < 0 || a == b then acc
+    else
+      let between := (rel.stops.extract ((min a b).toNat + 1) (max a b).toNat).toList.map
+        fun s => normalizeStationName (s.name.getD "")
+      if acc.all (between.length < ·.length) then
+        some (if a < b then between.reverse else between)
+      else acc
+
+/-- How many stations this line calls at between the two (`0` for non-stop). -/
 def intermediateStopCount (line board alight : String)
     (relations : Array RailStopRelation) : Option Float :=
-  let fewest := (railRelationsForLine relations line).foldl (init := (none : Option Nat))
-    fun acc rel =>
-      let b := indexOfStop rel board
-      let a := indexOfStop rel alight
-      if b < 0 || a < 0 then acc
-      else
-        let hops := (a - b).natAbs
-        if hops == 0 then acc
-        else match acc with
-          | none => some hops
-          | some f => if hops < f then some hops else acc
-  fewest.map fun f => Float.ofNat f - 1
+  (intermediateCalls line board alight relations).map fun c => Float.ofNat c.length
+
+/-- Another of `lines` makes the same ride, call for call: neither the fixes nor the
+time tell which of them it was. -/
+def sharedRide (lines : List String) (line board alight : String)
+    (relations : Array RailStopRelation) : Bool :=
+  (intermediateCalls line board alight relations).any fun own =>
+    lines.any fun l => l != line && intermediateCalls l board alight relations == some own
 
 /-! ## `stopBounds` -/
 
@@ -258,6 +292,14 @@ private def rels : Array RailStopRelation := #[metRel, jubRel, metReverse]
 -- An empty base must not become a `'%%'` that matches everything.
 #guard (railRelationsForLine rels " Line").size == 0
 
+private def crossing : Array RailStopRelation :=
+  #[{ lineName := some "Eurostar: Bruxelles → London", stops := #[stop "Bruxelles-Midi - Brussel-Zuid", stop "London St Pancras"] }]
+#guard oneService "Bruxelles-Midi - Brussel-Zuid" "London St. Pancras International" crossing
+#guard !oneService "Bruxelles-Midi - Brussel-Zuid" "London King's Cross" crossing
+#guard !oneService "London St. Pancras International" "Bruxelles-Midi - Brussel-Zuid" crossing
+#guard sameStationName "London St Pancras" "St Pancras International"
+#guard !sameStationName "Waterloo" "Waterloo East" && !sameStationName "St Pancras International" "London King's Cross"
+
 /-! ### `intermediateStopCount` -/
 
 #guard intermediateStopCount "Metropolitan Line" "Wembley Park" "Finchley Road" rels == some 0
@@ -274,6 +316,27 @@ private def rels : Array RailStopRelation := #[metRel, jubRel, metReverse]
 #guard intermediateStopCount "Jubilee Line" "Neasden" "Neasden" rels == none
 -- Three relations name Baker Street ↔ Finchley Road at 1 hop; the fewest wins.
 #guard intermediateStopCount "Metropolitan Line" "Baker Street" "Finchley Road" rels == some 0
+
+/-! ### `sharedRide` -/
+
+private def onLine (n : String) (stops : List String) : RailStopRelation :=
+  { lineName := some n, lineRef := some n, stops := (stops.map stop).toArray }
+/-- Three lines on one track from Farringdon to Baker Street, parting after it. -/
+private def oneTrack : Array RailStopRelation :=
+  #[onLine "Metropolitan" ["Farringdon", "King's Cross St Pancras", "Euston Square", "Baker Street", "Finchley Road"]
+  , onLine "Circle" ["Edgware Road", "Baker Street", "Euston Square", "King's Cross St. Pancras", "Farringdon"]
+  , onLine "Jubilee" ["Baker Street", "St John's Wood", "Swiss Cottage", "Finchley Road"]]
+private def threeLines : List String := ["Metropolitan Line", "Circle Line", "Jubilee Line"]
+#guard intermediateCalls "Circle Line" "King's Cross St Pancras" "Baker Street" oneTrack == some ["eustonsquare"]
+#guard intermediateCalls "Metropolitan Line" "Finchley Road" "Euston Square" oneTrack == some ["bakerstreet"]
+-- Call for call the same, either way round.
+#guard sharedRide threeLines "Metropolitan Line" "King's Cross St Pancras" "Baker Street" oneTrack
+#guard sharedRide threeLines "Circle Line" "Baker Street" "Farringdon" oneTrack
+-- Past where they part, and beside a line with calls of its own, it is known.
+#guard !sharedRide threeLines "Metropolitan Line" "King's Cross St Pancras" "Finchley Road" oneTrack
+#guard !sharedRide threeLines "Metropolitan Line" "Baker Street" "Finchley Road" oneTrack
+-- A line the mirror has no stops of shares nothing that is known.
+#guard !sharedRide threeLines "Victoria Line" "King's Cross St Pancras" "Baker Street" oneTrack
 
 /-! ### `stopBounds`
 

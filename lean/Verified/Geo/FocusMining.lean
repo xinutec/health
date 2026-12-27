@@ -18,8 +18,7 @@ landmarks, and tally order breaks ties. Rust supplies resolved `localHour`,
 namespace Verified.Geo.FocusMining
 
 open Verified.Geo.VenuePrior
-  (Landmark StayShape AttributedStay rankVenues attributeStayVenue
-   isLabelWorthyVenue VENUE_RANK_FLOOR_NATS NEAR_FIELD_DECISIVE_M)
+  (Landmark StayShape rankVenues isLabelWorthyVenue VENUE_RANK_FLOOR_NATS NEAR_FIELD_DECISIVE_M)
 open Verified.Geo.FocusPlaces (pickWinningAmenity)
 
 /-- One stay of the cluster, with the venues near it. -/
@@ -29,6 +28,9 @@ structure MinedStay where
   /-- `nearbyLandmarks` at this stay's centroid, hours already resolved
       against this stay's window. -/
   landmarks : List Landmark
+  /-- Inside an open space's outline (`Landmarks.ENCLOSING_OPEN_SPACES`): an
+      afternoon on the grass, which teaches no habit of the shops round it. -/
+  inOpenSpace : Bool := false
   deriving Inhabited
 
 /-- Which gate refused a label, when one was refused. A null `amenity_label`
@@ -55,10 +57,6 @@ structure Mined where
       classify the place without parsing its name. Read off the CENTROID's
       landmark, which is the one the centroid gate accepted. -/
   kind : Option String
-  /-- Training records for the venue-type prior: one per stay whose venue was
-      geometrically unambiguous. The ambiguous stays are exactly what the
-      scorer must predict, so they never train it. -/
-  attributed : List AttributedStay
   refusal : Option Refusal
   deriving Inhabited
 
@@ -75,28 +73,18 @@ private def tallyTotal (votes : List (String × Float)) : Float :=
   votes.foldl (fun a p => a + p.2) 0
 
 /--
-The vote, in the cron's own order. Per stay: attribute it (for the prior), rank
-its venues over the stay's window (opening hours count), and let the leader
-vote its dwell if it is a real venue type close enough and plausible.
-
-Ranked with `priors = none`: this pass rebuilds the priors, and voting with the
-previous run's would echo a bad label.
+The vote, in the cron's own order. Per stay: rank its venues over the stay's
+window (opening hours count), and let the leader vote its dwell if it is a real
+venue type close enough and plausible.
 -/
 def mineCluster (stays : List MinedStay) (centroid : List Landmark)
     (minWeight minFraction : Float) : Mined := Id.run do
   let mut votes : List (String × Float) := []
   let mut voteDist : List (String × Float) := []
-  let mut attributed : List AttributedStay := []
   for s in stays do
-    -- An empty landmark list is not a vote for nothing; it is no evidence.
-    if s.landmarks.isEmpty then continue
-    match attributeStayVenue s.landmarks with
-    | some a =>
-      attributed := attributed ++
-        [{ subtype := a.subtype, durationSec := Float.ofInt s.durationSec,
-           localHour := s.shape.localHour, startUnix := s.shape.startUnix }]
-    | none => pure ()
-    match rankVenues s.landmarks (some s.shape) none with
+    -- A label is a name, so a venue without one casts no vote.
+    let landmarks := s.landmarks.filter (·.name != "")
+    match rankVenues landmarks (some s.shape) with
     | [] => pure ()
     | top :: _ =>
       let best := top.landmark
@@ -116,7 +104,7 @@ def mineCluster (stays : List MinedStay) (centroid : List Landmark)
       if votes.isEmpty then none
       else if decide (tallyTotal votes < minWeight) then some Refusal.weight
       else some Refusal.majority
-    pure { label := none, kind := none, attributed := attributed, refusal := refusal }
+    pure { label := none, kind := none, refusal := refusal }
   | some winner =>
     -- The centroid gate: the winner must be within venue range of the
     -- cluster's centroid, not just of some stays, or a residence's drifting
@@ -124,14 +112,11 @@ def mineCluster (stays : List MinedStay) (centroid : List Landmark)
     match centroid.find? (fun l => l.name == winner) with
     | some here =>
       if isLabelWorthyVenue here.type here.distanceM then
-        pure { label := some winner, kind := some here.subtype,
-               attributed := attributed, refusal := none }
+        pure { label := some winner, kind := some here.subtype, refusal := none }
       else
-        pure { label := none, kind := none, attributed := attributed,
-               refusal := some Refusal.centroid }
+        pure { label := none, kind := none, refusal := some Refusal.centroid }
     | none =>
-      pure { label := none, kind := none, attributed := attributed,
-             refusal := some Refusal.centroid }
+      pure { label := none, kind := none, refusal := some Refusal.centroid }
 
 /-! ## Guards
 
@@ -176,12 +161,7 @@ private def shop : Landmark := LM "Shop" "shop" "books" 80
 -- label-worthy, so a match 80 m from the centroid still refuses.
 #guard (mineCluster [ST 3600 13 [cafe]] [LM "Cafe" "amenity" "cafe" 80] 1800 0.5).refusal
        == some Refusal.centroid
--- The prior trains on the unambiguous stay even when a gate refuses the label:
--- attribution and labelling answer different questions.
-#guard (mineCluster [ST 3600 13 [cafe]] [] 1800 0.5).attributed.length == 1
-#guard ((mineCluster [ST 3600 13 [cafe]] [] 1800 0.5).attributed.head!).subtype == "cafe"
--- An ambiguous stay trains nothing: two differently-named venues inside the
--- 20 m margin is exactly what the scorer must learn to predict.
-#guard (mineCluster [ST 3600 13 [cafe, LM "Other" "amenity" "bar" 12]] [] 1800 0.5).attributed.length == 0
+-- A venue the map has no name for casts no vote, and takes none.
+#guard (mineCluster [ST 3600 13 [LM "" "amenity" "toilets" 2, cafe]] [cafe] 1800 0.5).label == some "Cafe"
 
 end Verified.Geo.FocusMining

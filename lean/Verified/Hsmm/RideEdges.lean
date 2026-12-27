@@ -12,7 +12,9 @@ and a one-minute ride's ends cannot cross.
 
 The ends stay beside the decoder's minutes: it weighed steps and stations the
 pairs know nothing of, and underground the phone repeats a position for
-minutes, which reads as standing still.
+minutes, which reads as standing still. A ride shorter than any train makes it was
+read off such a position, and its start comes from the line's usual time
+(`leftInTime`).
 
 UNPROVEN; pinned by the `#guard`s.
 -/
@@ -101,11 +103,40 @@ def footLaw (c : Assemble.ModelContext) : PairLaw :=
   let stand := lawOf c ⟨.stationary, none, none⟩
   fun v noise => Float.log (Journey.HALF * (Float.exp (walk v noise) + Float.exp (stand v noise)))
 
+/-- A ride's way between its stations: the line, the metres along it, the calls between. -/
+structure Way where
+  line : String
+  pathM : Float
+  calls : Float
+
+private def S_PER_MIN : Float := 60
+
+/-- The least seconds a train takes for the way. -/
+def Way.least (w : Way) : Float :=
+  JourneyBuild.leastSeconds w.pathM + StationStops.CALL_LEAST_S * w.calls
+
+/-- What a ride takes on top of its line's law, which is fitted on whole minutes from
+    the last fix at the station and knows no pulling away. The 37 rides shorter than any
+    train makes them lay 70 s off TfL's timetable, with it 17. -/
+def PULL_AWAY_S : Float := 30
+
+/-- The seconds a ride usually takes for the way. -/
+def Way.usual (w : Way) : Float :=
+  (StationChain.rideLaw w.line (some w.calls.toUInt64.toNat) w.pathM).1 * S_PER_MIN + PULL_AWAY_S
+
+/-- When he left, `left` by the fixes: underground the phone goes on showing the station,
+    so where no train makes the way in the time he left as long before he arrived as the
+    ride usually takes, no further than `limit`. -/
+def leftInTime (w : Way) (limit left arrived : Int) : Int :=
+  if Float.ofInt (arrived - left) ≥ w.least then left
+  else max limit (min left (arrived - w.usual.toInt64.toInt))
+
 /-- When each ride among the day's segments left and arrived, where a walk or a
     stay stands beside it: the decode's `leftTs` and `arrivedTs`. `stateAt` is a
-    minute's decoded state. -/
+    minute's decoded state, `wayOf` a named ride's way. -/
 def times (c : Assemble.ModelContext) (segs : Array HsmmSegments.Segment)
-    (stateAt : Int → Option Emissions.State) : Array (Option Int × Option Int) :=
+    (stateAt : Int → Option Emissions.State)
+    (wayOf : HsmmSegments.Segment → Option Way := fun _ => none) : Array (Option Int × Option Int) :=
   let fixes : Array ReportedFix := c.obs.foldl (fun acc o => acc ++ o.reported.toArray) #[]
   let foot := footLaw c
   let onFoot := fun (s : HsmmSegments.Segment) => s.mode == "walking" || s.mode == "stationary"
@@ -123,6 +154,9 @@ def times (c : Assemble.ModelContext) (segs : Array HsmmSegments.Segment)
           some { minute := s.endTs, limit := s.endTs + (n.endTs - s.endTs) / 2 }
         else none
       let (left, arrived) := edges (lawOf c st) foot fixes s.startTs s.endTs before after
+      let left := match before, wayOf s with
+        | some b, some w => leftInTime w b.limit left arrived
+        | _, _ => left
       (before.map fun _ => left, after.map fun _ => arrived)
 
 /-! ## Guards -/
@@ -149,5 +183,11 @@ private def dark : Array ReportedFix := #[fix 0 0, fix 60 0, fix 420 3000, fix 4
 #guard (edges rides walks hops 120 180 (side 120 60) (side 180 190)).2 ≤ 190
 #guard edges rides walks hops 60 180 none (side 180 300) == (60, 215)
 #guard edges rides walks #[] 60 120 (side 60 0) (side 120 300) == (60, 120)
+-- Two stops of 1.5 km in 71 s no train makes: he left three minutes before he arrived,
+-- but not before the middle of the wait. A ride in time stays.
+private def twoStops : Way := ⟨"Metropolitan Line", 1500, 1⟩
+#guard let t := leftInTime twoStops 0 1000 1071; 850 < t && t < 900
+#guard leftInTime twoStops 940 1000 1071 == 940
+#guard leftInTime twoStops 0 1000 1180 == 1000
 
 end Verified.Hsmm.RideEdges

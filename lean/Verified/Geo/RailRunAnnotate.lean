@@ -21,8 +21,9 @@ Every decision is exact except the float distance comparisons. UNPROVEN.
 namespace Verified.Geo.RailRunAnnotate
 
 open Verified.Geo.RailRuns (Fix expandTubeLineNames findRunBoardingFix findRunAlightFix besideRide)
-open Verified.Geo.TubeHop (NearbyStation pickBestStation rankStations stationTier)
-open Verified.Geo.LineStoppingPattern (RailStopRelation pickLineByStoppingPattern intermediateStopCount)
+open Verified.Geo.TubeHop (NearbyStation pickBestStation rankStations stationTier isTrackName)
+open Verified.Geo.LineStoppingPattern (RailStopRelation pickLineByStoppingPattern intermediateStopCount
+  oneService sameStationName)
 open Verified.Geo.RailAbsorbers (parseRailWayName)
 
 /-! ## Shapes -/
@@ -75,9 +76,9 @@ private def pushUnique (xs : Array String) (x : String) : Array String :=
   if xs.contains x then xs else xs.push x
 
 /-- A raw `linesAtPoint` result as a directionless line set: OSM tags each
-direction as its own relation ("Jubilee Line Eastbound"). -/
+direction as its own relation ("Jubilee Line Eastbound"). A track is no line. -/
 def canonicalLines (lines : Array String) : Array String :=
-  lines.foldl (fun acc l => (expandTubeLineNames l).foldl pushUnique acc) #[]
+  (lines.filter (!isTrackName ·)).foldl (fun acc l => (expandTubeLineNames l).foldl pushUnique acc) #[]
 
 /-- Intersect, keeping the first collection's order — `[...a].filter(l => b.has(l))`. -/
 private def intersect (a b : Array String) : Array String := a.filter b.contains
@@ -102,6 +103,24 @@ def alightCandidates (stations : Array NearbyStation) (chosen : NearbyStation) :
     if stationTier s ≥ 2 then out
     else if out.any (·.name == s.name) then out
     else out.push s
+
+/-- Whether a station is a railway's, or a metro's or tram's; `none` where the map does
+not say. -/
+def ofRailway (s : NearbyStation) : Option Bool :=
+  if s.subtype == "rail" || s.subtype == "halt" then some true
+  else if s.subtype == "subway" || s.subtype == "light_rail" || s.subtype == "tram" then some false
+  else none
+
+/-- The pairs of stations a ride may be between, `starts` and `ends` best first: the
+nearest the front first. -/
+def pairsOf (starts ends : Array NearbyStation) : List (NearbyStation × NearbyStation) :=
+  let pairs := starts.toList.zipIdx.flatMap fun (b, i) => ends.toList.zipIdx.map fun (a, k) => (i + k, b, a)
+  ((pairs.filter fun (_, b, a) => b.name != a.name).mergeSort fun x y => x.1 ≤ y.1).map (·.2)
+
+/-- Whether both are of one kind, as far as the map says: no intercity leaves from a tram stop. -/
+def oneKind (b a : NearbyStation) : Bool := match ofRailway b, ofRailway a with
+  | some x, some y => x == y
+  | _, _ => true
 
 /-! ## `lineUnderTheTrack` -/
 
@@ -149,6 +168,15 @@ private def stayStation (env : Env) (segments : Array Seg) (points : Array Fix) 
     if s.mode != "stationary" then return none else
     let some last := (samplesInWindowExclusiveEnd points s).back? | return none
     return (pickBestStation (← fetchStations env last.lat last.lon)).map (·, last)
+
+/-- The station he waited at right before the ride, where the decoder names one:
+walks between are passed over, as in `stayStation`. -/
+private def waitedAt (segments : Array Seg) : Nat → Option String
+  | 0 => none
+  | i + 1 => do
+    let s ← segments[i]?
+    if s.mode == "walking" then waitedAt segments i
+    else if s.mode == "stationary" && s.placeSource.any (·.rule == "station") then s.place else none
 
 /-- The line suffix for a resolved pair, or the bare pair: the endpoints' line
 sets, then the ride's track, then its stopping pattern, each only when the
@@ -214,9 +242,9 @@ def resolveRideLabel (env : Env) (segments : Array Seg) (i : Nat)
     | none => points) ride.endTs
   match slowBefore, after with
   | some slowBefore, some after => do
-    let start := pickBestStation (← fetchStations env slowBefore.lat slowBefore.lon)
+    let startStations ← fetchStations env slowBefore.lat slowBefore.lon
     -- No station at the last slow fix: the one the stay he boarded from is at.
-    let (start, at_) ← match start with
+    let (start, at_) ← match pickBestStation startStations with
       | some s => pure (some s, slowBefore)
       | none => (fun st? => (st?.map (·.1), (st?.map (·.2)).getD slowBefore)) <$> stayStation env segments points i
     let endStations ← fetchStations env after.lat after.lon
@@ -228,11 +256,19 @@ def resolveRideLabel (env : Env) (segments : Array Seg) (i : Nat)
     let bestEnd := pickBestStation endStations preferEnd
     match start, bestEnd with
     | some start, some bestEnd =>
-      let startStation := start.name
       -- Same station at both ends: probably hanging around one station rather
       -- than riding. Skip the annotation — and do not even fetch lines for it.
-      if startStation == bestEnd.name then return none
+      -- So where he waited for the ride at the station it ends at: the last fix
+      -- before a wait in the dark is of a station passed long before.
+      if start.name == bestEnd.name || (waitedAt segments i).any (sameStationName bestEnd.name) then return none
       else do
+        let pairs := pairsOf (alightCandidates startStations start) (alightCandidates endStations bestEnd)
+        -- A service of the mirror's that calls at both decides: King's Cross and St Pancras
+        -- stand side by side, and the Eurostar knows one.
+        let ofKind := fun (s : NearbyStation) (r : RailStopRelation) => (ofRailway s).all (· == (r.routeType == "train"))
+        let (start, bestEnd) := (pairs.find? fun (b, a) =>
+          oneService b.name a.name (railStops.filter fun r => ofKind b r && ofKind a r)).getD (start, bestEnd)
+        let startStation := start.name
         let endCandidates := alightCandidates endStations bestEnd
         let base := s!"{startStation} → {bestEnd.name}"
         let startCanon := canonicalLines (← fetchLines env at_.lat at_.lon)
@@ -255,8 +291,12 @@ def resolveRideLabel (env : Env) (segments : Array Seg) (i : Nat)
           let startRetry ← match stationCoord (some start) with
             | some (la, lo) => canonicalLines <$> fetchLines env la lo
             | none => pure startCanon
-          return some (← sweepAlight env startRetry endCanon startStation points
-            slowBefore.ts after.ts railStops base endCandidates.toList)
+          -- With no line in common two stations of two kinds are no ride.
+          let bare := if oneKind start bestEnd then base else
+            ((pairs.find? fun (b, a) => oneKind b a).map fun (b, a) => s!"{b.name} → {a.name}").getD ""
+          let label ← sweepAlight env startRetry endCanon startStation points
+            slowBefore.ts after.ts railStops bare endCandidates.toList
+          return if label == "" then none else some label
     | _, _ => return none
   | _, _ => return none
 

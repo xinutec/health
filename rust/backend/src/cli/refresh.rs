@@ -14,10 +14,10 @@ pub(crate) struct MineSinks {
     /// centroid, the visit count and spread — before the amenity vote; a dry
     /// run with no other sink stops there.
     pub(crate) places_out: Option<String>,
-    /// The priors blob as it would be written, his habits included.
+    /// The blob of his habits as it would be written.
     pub(crate) priors_out: Option<String>,
-    /// Mine as the window stood at this instant: a measurement flag, far too
-    /// slow to serve (a 730-day mine is ~273,000 points).
+    /// Mine as the window stood at this instant: a measurement flag, for a dry
+    /// run only, since the rows describe now.
     pub(crate) as_of: Option<chrono::DateTime<chrono::Utc>>,
 }
 
@@ -31,7 +31,9 @@ pub(crate) async fn refresh_focus_places(
     lookback_days: i64,
     sinks: &MineSinks,
 ) -> Result<()> {
-    backend::schema::migrate(pool).await?;
+    if !sinks.dry {
+        backend::schema::migrate(pool).await?;
+    }
 
     let users: Vec<String> = match only_user {
         Some(u) => vec![u.to_string()],
@@ -127,7 +129,7 @@ pub(crate) async fn refresh_focus_places_one(
 
     // ── 2. sleep windows, for `sleepHoursFromFitbit` ────────────────────────
     let sleep_rows = sqlx::query(
-        "SELECT start_time, end_time FROM sleep WHERE user_id = ? AND is_main_sleep = 1",
+        "SELECT start_time_utc, end_time_utc FROM sleep WHERE user_id = ? AND is_main_sleep = 1",
     )
     .bind(user_id)
     .fetch_all(pool)
@@ -136,8 +138,8 @@ pub(crate) async fn refresh_focus_places_one(
     let sleep_windows: Vec<[i64; 2]> = sleep_rows
         .iter()
         .map(|r| {
-            let s: chrono::NaiveDateTime = r.try_get("start_time")?;
-            let e: chrono::NaiveDateTime = r.try_get("end_time")?;
+            let s: chrono::NaiveDateTime = r.try_get("start_time_utc")?;
+            let e: chrono::NaiveDateTime = r.try_get("end_time_utc")?;
             Ok([s.and_utc().timestamp(), e.and_utc().timestamp()])
         })
         .collect::<Result<Vec<_>>>()?;
@@ -248,7 +250,7 @@ pub(crate) async fn refresh_focus_places_one(
         // The residence gate: a cluster the user sleeps at gets no
         // `amenity_label` (the runtime uses the residential address), which
         // keeps where the user slept, and what kind of place, unwritten. Its
-        // stays train no prior either.
+        // stays teach no habit either.
         let cluster_sleep_h = if has_fitbit_sleep {
             c.get("sleepFitbitH").and_then(bitsf)
         } else {
@@ -313,8 +315,14 @@ pub(crate) async fn refresh_focus_places_one(
     }
 
     let now_ms = chrono::Utc::now().timestamp_millis();
+    // A dry run asks nothing of the mirror's fetch queue either.
+    let misses = if sinks.dry {
+        backend::mirror_source::Misses::Forget
+    } else {
+        backend::mirror_source::Misses::Queue
+    };
     let (voted, unanswered, habit_stays) =
-        backend::mirror_source::with_mirror_answerer(pool.clone(), now_ms, move |ans| {
+        backend::mirror_source::with_mirror(pool.clone(), now_ms, misses, move |ans| {
             let mut out: Vec<backend::lean::MinedCluster> = Vec::with_capacity(pending.len());
             // Every answered stay of every cluster: the habits learn from all
             // of them at once, not per cluster.
@@ -354,14 +362,12 @@ pub(crate) async fn refresh_focus_places_one(
         })
         .await?;
 
-    let mut attributed_all: Vec<backend::lean::AttributedStay> = Vec::new();
     let mut labels: Vec<(Option<String>, Option<String>)> = Vec::with_capacity(voted.len());
     let mut mine_ok = 0usize;
     for m in voted {
         if m.amenity_label.is_some() {
             mine_ok += 1;
         }
-        attributed_all.extend(m.attributed);
         labels.push((m.amenity_label, m.amenity_kind));
     }
     // One label per mined cluster, or the write below pairs a cluster with
@@ -374,25 +380,27 @@ pub(crate) async fn refresh_focus_places_one(
         );
     }
     eprintln!(
-        "[{user_id}] amenity mining: {mine_ok}/{} clusters labelled, {} attributed stay(s), \
+        "[{user_id}] amenity mining: {mine_ok}/{} clusters labelled, \
          {residential} skipped as residential, {} the mirror could not fully answer \
          (an empty vote there keeps the stored label)",
         mined.len(),
-        attributed_all.len(),
         unanswered.iter().filter(|&&u| u).count()
     );
 
-    // ── 6. the priors blob — a full recompute, never incremental ────────────
-    let mut priors = backend::lean::mine_priors(&attributed_all)?;
-    // His habits over every stay ride in the same blob, so the row and its
-    // snapshots carry them together; the server aggregates them as of a day.
-    let habits = backend::lean::learn_habits(&habit_stays)?;
+    // ── 6. his habits ───────────────────────────────────────────────────────
+    // Learned from this window's stays; what earlier runs learned of the days
+    // before it stays as it was, so a day long past keeps its name.
+    let mut habits = backend::lean::learn_habits(&habit_stays)?;
+    let learned = habits.len();
+    let window_start = (anchor - chrono::Duration::days(lookback_days)).timestamp();
+    let kept = backend::classification_inputs::habit_events(pool, user_id).await?;
+    habits.extend(kept.into_iter().filter(|e| e.start_unix < window_start));
     eprintln!(
-        "[{user_id}] habits: {} event(s) from {} stay(s)",
-        habits.len(),
-        habit_stays.len()
+        "[{user_id}] habits: {learned} event(s) from {} stay(s), {} kept from before",
+        habit_stays.len(),
+        habits.len() - learned
     );
-    priors["habits"] = serde_json::json!({ "events": habits });
+    let priors = serde_json::json!({ "habits": { "events": habits } });
     if let Some(path) = &sinks.priors_out {
         std::fs::write(path, serde_json::to_string(&priors)?)
             .with_context(|| format!("writing {path}"))?;
@@ -404,70 +412,24 @@ pub(crate) async fn refresh_focus_places_one(
         return Ok(());
     }
 
-    // A backfill (`--as-of` in the past) writes the snapshot and nothing else:
-    // the rest describes now, and would be replaced by the past.
-    let backfill = sinks
-        .as_of
-        .is_some_and(|d| d.date_naive() < chrono::Utc::now().date_naive());
-
-    // One transaction: the prior, its snapshot and its places land together,
-    // or a half-applied refresh reads as places the user stopped going to.
+    // One transaction: his habits and his places land together, or a half-applied
+    // refresh reads as places the user stopped going to.
     let mut tx = pool
         .begin()
         .await
         .context("opening the refresh transaction")?;
 
-    if !backfill {
-        sqlx::query(
-            "INSERT INTO venue_type_priors (user_id, priors_json, mined_stays) VALUES (?, ?, ?) \
-             ON DUPLICATE KEY UPDATE priors_json = VALUES(priors_json), \
-                                     mined_stays = VALUES(mined_stays)",
-        )
-        .bind(user_id)
-        .bind(serde_json::to_string(&priors)?)
-        .bind(attributed_all.len() as i64)
-        .execute(&mut *tx)
-        .await
-        .context("writing venue_type_priors")?;
-    }
-
-    // The same blob frozen at this run's window end, beside the row above,
-    // never instead of it: re-mining re-clusters from scratch, so only a stored
-    // anchor keeps a past label stable. Re-mining an anchor replaces it.
-    let anchor = sinks
-        .as_of
-        .unwrap_or_else(chrono::Utc::now)
-        .format("%Y-%m-%d")
-        .to_string();
     sqlx::query(
-        "INSERT INTO venue_type_prior_snapshots (user_id, as_of, priors_json, mined_stays) \
-         VALUES (?, ?, ?, ?) \
+        "INSERT INTO venue_type_priors (user_id, priors_json, mined_stays) VALUES (?, ?, ?) \
          ON DUPLICATE KEY UPDATE priors_json = VALUES(priors_json), \
                                  mined_stays = VALUES(mined_stays)",
     )
     .bind(user_id)
-    .bind(&anchor)
     .bind(serde_json::to_string(&priors)?)
-    .bind(attributed_all.len() as i64)
+    .bind(habit_stays.len() as i64)
     .execute(&mut *tx)
     .await
-    .context("writing venue_type_prior_snapshots")?;
-    eprintln!(
-        "[{user_id}] priors snapshot stored as of {anchor} ({} stay(s))",
-        attributed_all.len()
-    );
-
-    if backfill {
-        // Stops here because of the DELETE below: a backfill's clusters are
-        // the past's, and applying them would replace the places the user goes
-        // to now. The snapshot is all a backfill produces.
-        eprintln!(
-            "[{user_id}] backfill as of {anchor}: snapshot only — NOT touching \
-             venue_type_priors or focus_places, which describe now"
-        );
-        tx.commit().await.context("committing the snapshot")?;
-        return Ok(());
-    }
+    .context("writing venue_type_priors")?;
 
     // ── 7. the places ───────────────────────────────────────────────────────
     if !deleted.is_empty() {

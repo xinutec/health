@@ -37,8 +37,10 @@ structure NearbyWay where
   subtype : String
   /-- `none` when the shell could not measure it — skipped, never treated as 0. -/
   distanceM : Option Float
-  /-- The way's `maxspeed` and `maxspeed:advisory` tags, as written. -/
+  /-- The way's `maxspeed`, `maxspeed:conditional` and `maxspeed:advisory` tags, as
+  written. -/
   maxspeed : Option String := none
+  maxspeedConditional : Option String := none
   maxspeedAdvisory : Option String := none
   deriving Repr, Inhabited
 
@@ -52,11 +54,32 @@ def parseKmh (s : String) : Option Float :=
   | [n, "mph"] => n.toNat?.map (Verified.FloatConst.natToFloat · * KMH_PER_MPH)
   | _ => none
 
-/-- A road's limit in km/h: its `maxspeed`, or where that says there is none
-(a derestricted Autobahn) the advisory speed tagged beside it. `none` for an
+/-- A time of day on the hour, `"19:00"`. -/
+private def wholeHour (s : String) : Option Nat :=
+  match s.splitOn ":" with
+  | [h, "00"] => h.toNat?
+  | _ => none
+
+/-- The limit a `maxspeed:conditional` sets at an hour of the day: `"130 @
+(19:00-06:00)"`, several parted by `;`. Any other condition (`wet`, `Mo-Fr …`)
+says nothing. -/
+def conditionalKmh (tag : String) (hour : Nat) : Option Float :=
+  (tag.splitOn ";").findSome? fun rule =>
+    match rule.splitOn "@" with
+    | [speed, hours] =>
+      match (String.ofList (hours.toList.filter fun c => c != '(' && c != ')' && c != ' ')).splitOn "-" with
+      | [a, b] => do
+        let (a, b) := (← wholeHour a, ← wholeHour b)
+        if (if a ≤ b then a ≤ hour && hour < b else a ≤ hour || hour < b) then parseKmh speed else none
+      | _ => none
+    | _ => none
+
+/-- A road's limit in km/h at an hour of the day: the one set for that hour
+(Dutch motorways, 130 by night), else its `maxspeed`, or where that says there is
+none (a derestricted Autobahn) the advisory speed tagged beside it. `none` for an
 untagged road: its limit is the country's default, which the map does not hold. -/
-def limitKmh (w : NearbyWay) : Option Float :=
-  match w.maxspeed with
+def limitKmh (w : NearbyWay) (hour : Option Nat) : Option Float :=
+  (do conditionalKmh (← w.maxspeedConditional) (← hour)).or <| match w.maxspeed with
   | some "none" => w.maxspeedAdvisory.bind parseKmh
   | some m => parseKmh m
   | none => none
@@ -78,8 +101,8 @@ private def usable (d : Option Float) : Option Float :=
   | some x => if x.isFinite then some x else none
 
 /-- Distance from one fix to the nearest rail-only way and to the nearest
-drivable road, given that fix's `nearbyWays` list. -/
-def railRoadDistFromWays (ways : List NearbyWay) : Proximity := Id.run do
+drivable road, given that fix's `nearbyWays` list and its local hour. -/
+def railRoadDistFromWays (ways : List NearbyWay) (hour : Option Nat) : Proximity := Id.run do
   let mut minRail : Option Float := none
   let mut minRoad : Option Float := none
   let mut roadMax : Option Float := none
@@ -94,7 +117,7 @@ def railRoadDistFromWays (ways : List NearbyWay) : Proximity := Id.run do
       let nearer := match minRoad with | none => true | some m => d < m
       if nearer then
         minRoad := some d
-        roadMax := limitKmh w
+        roadMax := limitKmh w hour
   return { railDistM := minRail, roadDistM := minRoad, roadMaxKmh := roadMax }
 
 /-! ## Which minutes to ask about, and how few times to ask -/
@@ -165,21 +188,22 @@ structure WayAnswer where
 count of minutes no answer covered.
 
 A minute with nothing in range is omitted, the same as `(none, none)` to
-`buildObservationTensor`: not known near either, never "far from both". -/
-def proximityTable (ms : Array MinuteFix) (answers : Array WayAnswer)
+`buildObservationTensor`: not known near either, never "far from both". Each
+minute comes with its local hour, which a road's limit may turn on. -/
+def proximityTable (ms : Array (MinuteFix × Option Nat)) (answers : Array WayAnswer)
     : Array (Int × Proximity) × Nat := Id.run do
-  let mut byKey : Array (String × Proximity) := #[]
+  let mut byKey : Array (String × List NearbyWay) := #[]
   for a in answers do
     let k := coordKey a.lat a.lon
     if (byKey.findIdx? (fun q => q.1 == k)).isNone then
-      byKey := byKey.push (k, railRoadDistFromWays a.ways)
+      byKey := byKey.push (k, a.ways)
   let mut rows : Array (Int × Proximity) := #[]
   let mut unanswered : Nat := 0
-  for m in ms do
+  for (m, hour) in ms do
     match byKey.findFinIdx? (fun q => q.1 == coordKey m.lat m.lon) with
     | none => unanswered := unanswered + 1
     | some i =>
-      let p := byKey[i].2
+      let p := railRoadDistFromWays byKey[i].2 hour
       -- Omit a minute that carries no distance at all: see the note above.
       if p.railDistM.isSome || p.roadDistM.isSome then
         rows := rows.push (m.minuteTs, p)
@@ -189,65 +213,78 @@ def proximityTable (ms : Array MinuteFix) (answers : Array WayAnswer)
 
 private def W (t s : String) (d : Float) : NearbyWay :=
   { type := t, subtype := s, distanceM := some d }
+-- Where the hour makes no difference.
+private def near (ways : List NearbyWay) : Proximity := railRoadDistFromWays ways none
+private def table (ms : Array MinuteFix) (answers : Array WayAnswer) : Array (Int × Proximity) × Nat :=
+  proximityTable (ms.map (·, none)) answers
 
-#guard (railRoadDistFromWays []) == { railDistM := none, roadDistM := none }
+#guard (near []) == { railDistM := none, roadDistM := none }
 
 -- The limit is the nearest drivable road's, in km/h; a footway's is not read.
 #guard parseKmh "50" == some 50 && parseKmh "30 mph" == some 48.28032
 #guard parseKmh "none" == none && parseKmh "DE:urban" == none && parseKmh "" == none
-#guard limitKmh { W "highway" "motorway" 3 with maxspeed := some "none", maxspeedAdvisory := some "130" } == some 130
-#guard limitKmh { W "highway" "motorway" 3 with maxspeed := some "none" } == none
-#guard (railRoadDistFromWays [{ W "highway" "motorway" 40 with maxspeed := some "120" },
+#guard limitKmh { W "highway" "motorway" 3 with maxspeed := some "none", maxspeedAdvisory := some "130" } none == some 130
+#guard limitKmh { W "highway" "motorway" 3 with maxspeed := some "none" } none == none
+-- A limit by the hour, over midnight; a condition of weather or weekday is none.
+private def dutch : NearbyWay :=
+  { W "highway" "motorway" 3 with maxspeed := some "100", maxspeedConditional := some "130 @ (19:00-06:00)" }
+#guard [18, 19, 23, 0, 5, 6].map (limitKmh dutch ∘ some) == [some 100, some 130, some 130, some 130, some 130, some 100]
+#guard limitKmh dutch none == some 100
+#guard limitKmh { dutch with maxspeedConditional := some "80 @ wet; 120 @ (Mo-Fr 19:00-06:00)" } (some 20) == some 100
+#guard limitKmh { dutch with maxspeedConditional := some "80 @ wet; 20 mph @ (08:00-16:00)" } (some 8) == some 32.18688
+#guard ((proximityTable #[(⟨0, 51.5, 0⟩, some 18), (⟨60, 51.5, 0⟩, some 19)] #[⟨51.5, 0, [dutch]⟩]).1.map
+  (·.2.roadMaxKmh)) == #[some 100, some 130]
+#guard (near [{ W "highway" "motorway" 40 with maxspeed := some "120" },
                               { W "highway" "residential" 6 with maxspeed := some "30" },
                               { W "highway" "footway" 1 with maxspeed := some "5" }]).roadMaxKmh == some 30
-#guard (railRoadDistFromWays [W "highway" "primary" 6]).roadMaxKmh == none
+#guard (near [W "highway" "primary" 6]).roadMaxKmh == none
 
 -- The nearest of each kind wins, independently.
-#guard (railRoadDistFromWays [W "railway" "subway" 40, W "railway" "rail" 12,
+#guard (near [W "railway" "subway" 40, W "railway" "rail" 12,
                               W "highway" "primary" 80])
         == { railDistM := some 12, roadDistM := some 80 }
 
 -- A tram is neither. Mixed-traffic track is not rail-vs-road evidence, and it
 -- must not be counted as a road either.
-#guard (railRoadDistFromWays [W "railway" "tram" 5])
+#guard (near [W "railway" "tram" 5])
         == { railDistM := none, roadDistM := none }
 
 -- A railway that is not rail-only does not fall through to the road test.
 -- `else if` is what stops a siding counting as a road.
-#guard (railRoadDistFromWays [W "railway" "disused" 5])
+#guard (near [W "railway" "disused" 5])
         == { railDistM := none, roadDistM := none }
 
 -- Footpaths and cycleways are not drivable.
-#guard (railRoadDistFromWays [W "highway" "footway" 3, W "highway" "cycleway" 4])
+#guard (near [W "highway" "footway" 3, W "highway" "cycleway" 4])
         == { railDistM := none, roadDistM := none }
-#guard (railRoadDistFromWays [W "highway" "footway" 3, W "highway" "residential" 90])
+#guard (near [W "highway" "footway" 3, W "highway" "residential" 90])
         == { railDistM := none, roadDistM := some 90 }
 
 -- Every drivable subtype counts, and every rail-only one.
-#guard (DRIVABLE_HIGHWAY_SUBTYPES.map (fun s => railRoadDistFromWays [W "highway" s 10])).all
+#guard (DRIVABLE_HIGHWAY_SUBTYPES.map (fun s => near [W "highway" s 10])).all
         (fun p => p.roadDistM == some 10)
-#guard (RAIL_ONLY_SUBTYPES.map (fun s => railRoadDistFromWays [W "railway" s 10])).all
+#guard (RAIL_ONLY_SUBTYPES.map (fun s => near [W "railway" s 10])).all
         (fun p => p.railDistM == some 10)
 
 -- A missing distance is skipped, not zero. Treating it as 0 would put the fix
 -- on top of a way nobody measured.
-#guard (railRoadDistFromWays [{ type := "railway", subtype := "rail", distanceM := none },
+#guard (near [{ type := "railway", subtype := "rail", distanceM := none },
                               W "railway" "rail" 50])
         == { railDistM := some 50, roadDistM := none }
-#guard (railRoadDistFromWays [{ type := "railway", subtype := "rail", distanceM := none }])
+#guard (near [{ type := "railway", subtype := "rail", distanceM := none }])
         == { railDistM := none, roadDistM := none }
 
 -- NaN must be skipped, and way order decides whether a test sees it: `min NaN 25`
 -- is 25 but `min 25 NaN` is NaN. Both orders are guarded.
 private def NAN_WAY : NearbyWay :=
   { type := "railway", subtype := "rail", distanceM := some (0.0 / 0.0) }
-#guard (railRoadDistFromWays [NAN_WAY, W "railway" "rail" 25]).railDistM == some 25
-#guard (railRoadDistFromWays [W "railway" "rail" 25, NAN_WAY]).railDistM == some 25
+#guard (near [NAN_WAY, W "railway" "rail" 25]).railDistM == some 25
+#guard (near [W "railway" "rail" 25, NAN_WAY]).railDistM == some 25
 -- And alone it is nothing in range, not a measured zero.
-#guard (railRoadDistFromWays [NAN_WAY]).railDistM == none
+#guard (near [NAN_WAY]).railDistM == none
 
 -- Zero is a real distance: a fix on the way.
-#guard (railRoadDistFromWays [W "highway" "primary" 0]).roadDistM == some 0
+#guard (near [W "highway" "primary" 0]).roadDistM == some 0
 
 -- Minute bucketing. A fix before the day starts or at/after it ends is
 -- dropped, not clamped — clamping would put a 23:59 fix from yesterday into
@@ -293,7 +330,7 @@ private def A (lat lon : Float) (ws : List NearbyWay) : WayAnswer :=
 private def M (ts : Int) (lat lon : Float) : MinuteFix :=
   { minuteTs := ts, lat := lat, lon := lon }
 
-#guard (proximityTable #[M 60 51.512345 (-0.1), M 120 51.512349 (-0.1)]
+#guard (table #[M 60 51.512345 (-0.1), M 120 51.512349 (-0.1)]
           #[A 51.512345 (-0.1) [W "highway" "primary" 30]])
         == (#[(60, { railDistM := none, roadDistM := some 30 }),
               (120, { railDistM := none, roadDistM := some 30 })], 0)
@@ -301,27 +338,27 @@ private def M (ts : Int) (lat lon : Float) : MinuteFix :=
 -- A minute no answer covers is counted, not invented. It leaves no row, so
 -- the decoder reads it as "not known to be near either" — and the shell can
 -- still say how much of the day that was.
-#guard (proximityTable #[M 60 51.5 0, M 120 52.9 0]
+#guard (table #[M 60 51.5 0, M 120 52.9 0]
           #[A 51.5 0 [W "railway" "rail" 12]])
         == (#[(60, { railDistM := some 12, roadDistM := none })], 1)
-#guard (proximityTable #[M 60 51.5 0] #[]) == ((#[] : Array (Int × Proximity)), 1)
+#guard (table #[M 60 51.5 0] #[]) == ((#[] : Array (Int × Proximity)), 1)
 
 -- Answered-but-empty is a row-less minute that is not unanswered. Both read
 -- as no evidence downstream; only this count tells the shell which it was.
-#guard (proximityTable #[M 60 51.5 0] #[A 51.5 0 []])
+#guard (table #[M 60 51.5 0] #[A 51.5 0 []])
         == ((#[] : Array (Int × Proximity)), 0)
 -- Ways that are neither rail nor road are the same case.
-#guard (proximityTable #[M 60 51.5 0] #[A 51.5 0 [W "highway" "footway" 3]])
+#guard (table #[M 60 51.5 0] #[A 51.5 0 [W "highway" "footway" 3]])
         == ((#[] : Array (Int × Proximity)), 0)
 
 -- Rows come out in minute order, not answer order, so the table reads as a day.
-#guard ((proximityTable #[M 180 51.9 0, M 60 51.5 0]
+#guard ((table #[M 180 51.9 0, M 60 51.5 0]
           #[A 51.5 0 [W "railway" "rail" 1], A 51.9 0 [W "railway" "rail" 2]]).1.map (·.1))
         == #[180, 60]
 
 -- A duplicate answer for one key does not change the value: the first wins, and
 -- a cached hit is never overwritten.
-#guard (proximityTable #[M 60 51.5 0]
+#guard (table #[M 60 51.5 0]
           #[A 51.5 0 [W "railway" "rail" 10], A 51.5 0 [W "railway" "rail" 99]])
         == (#[(60, { railDistM := some 10, roadDistM := none })], 0)
 
@@ -330,6 +367,6 @@ private def M (ts : Int) (lat lon : Float) : MinuteFix :=
           [P T0 51.512345 (-0.1), P (T0+60) 51.512349 (-0.1), P (T0+120) 51.9 (-0.1)]
         let qs := distinctQueryPoints ms
         let answers := qs.map (fun q => A q.lat q.lon [W "highway" "primary" 40])
-        (proximityTable ms answers).1.size == 3 && qs.size == 2)
+        (table ms answers).1.size == 3 && qs.size == 2)
 
 end Verified.Hsmm.RailRoadProximity

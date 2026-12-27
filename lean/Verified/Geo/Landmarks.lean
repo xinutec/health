@@ -42,9 +42,27 @@ person goes. Dropped at the end, after shaping — an artwork inside a museum
 must not suppress the museum. -/
 def POI_MARKER_TOURISM : List String := ["artwork", "viewpoint", "picnic_site", "information"]
 
+/-- `amenity` subtypes that are things and not places: nobody is at a letter box
+or a cycle stand for minutes, and a car park is where the car is. Dropped too. -/
+def THING_AMENITIES : List String :=
+  ["atm", "bbq", "bench", "bicycle_parking", "bicycle_rental", "bicycle_repair_station",
+   "binoculars", "cabinet", "car_sharing", "charging_station", "clock", "compressed_air",
+   "device_charging_station", "dog_toilet", "donation_box", "drinking_water", "fountain",
+   "give_box", "grit_bin", "hydrant", "kick-scooter_rental", "loading_dock", "lounger",
+   "luggage_locker", "motorcycle_parking", "mounting_block", "parcel_locker", "parking",
+   "parking_entrance", "parking_exit", "parking_space", "payment_terminal", "photo_booth",
+   "piano", "post_box", "post_depot_box", "printer", "public_bookcase", "recycling",
+   "scooter_parking", "shelter", "surveillance", "table", "taxi", "telephone",
+   "ticket_validator", "trolley_bay", "vacuum_cleaner", "vending_machine", "village_pump",
+   "waste_basket", "waste_disposal", "water_point", "watering_place"]
+
 /-- Tag keys that can name a venue, in priority order. The order is the
 picker's tie-break; reordering it renames places. -/
 def LANDMARK_TAG_KEYS : List String := ["amenity", "tourism", "leisure", "shop", "place"]
+
+/-- Those whose features have premises, so that one without a name is still a
+place he can be at. -/
+def PREMISES_KEYS : List String := ["amenity", "tourism", "shop"]
 
 /-- Tags whose named features are places the venue tags above miss:
 `(key, values, the type they read as)`. The mirror fetches by this list
@@ -96,19 +114,24 @@ def isEnclosingInstitution (type_ subtype : String) (distanceM : Float)
   else if encloses then true
   else isPoint && distanceM ≤ LARGE_INSTITUTION_POINT_RADIUS_M
 
-/-- Drop the markers that name a thing rather than a place. -/
+/-- Drop what is a thing rather than a place, and the shop that is none. -/
 def filterLandmarks (ls : List Landmark) : List Landmark :=
-  ls.filter (fun l => !(l.type_ == "tourism" && POI_MARKER_TOURISM.contains l.subtype))
+  ls.filter fun l => !((l.type_ == "tourism" && POI_MARKER_TOURISM.contains l.subtype)
+    || (l.type_ == "amenity" && THING_AMENITIES.contains l.subtype)
+    || (l.type_ == "shop" && l.subtype == "vacant"))
 
-/-- Turn features into ranked candidates. Unnamed features are skipped, or the
-picker could choose "" over a real venue further away. -/
+/-- Turn features into ranked candidates. Premises without a name (toilets, a
+kiosk) ride along with an empty one: he can be there, and then no named venue
+beside them is where he was. -/
 def shapeLandmarks (points lines : List Feature) : List Landmark :=
   -- ⚠ points first, then lines — the order feeds a stable sort below, so it is
   -- the tie-break between a node and a way at the same distance.
   let tagged := points.map (fun f => (f, true)) ++ lines.map (fun f => (f, false))
   let out := tagged.flatMap fun (f, isPoint) =>
     match f.name with
-    | none => []
+    | none => PREMISES_KEYS.filterMap fun k => (tagOf f.tags k).map fun sub =>
+        { name := "", type_ := k, subtype := sub, distanceM := f.distanceM, enclosing := false
+        , openingHours := tagOf f.tags "opening_hours" }
     | some name =>
       let byTag := LANDMARK_TAG_KEYS.flatMap fun k =>
         match tagOf f.tags k with
@@ -176,9 +199,15 @@ private def feat (name : String) (tags : List (String × String)) (d : Float)
 -- Two tags, two landmarks — the picker resolves precedence, not this.
 #guard (shapeLandmarks [feat "X" [("amenity", "cafe"), ("tourism", "attraction")] 10] []).length == 2
 
--- An unnamed feature names nothing.
-#guard (shapeLandmarks [{ name := none, tags := [("amenity", "cafe")], distanceM := 5
-                        , encloses := false, isPoint := true }] []).length == 0
+-- Premises without a name are a candidate without one; an unnamed park is none.
+private def unnamed (tags : List (String × String)) : Feature :=
+  { name := none, tags, distanceM := 5, encloses := true, isPoint := false }
+#guard (shapeLandmarks [] [unnamed [("amenity", "toilets")]]).map (fun l => (l.name, l.subtype, l.enclosing))
+       == [("", "toilets", false)]
+#guard shapeLandmarks [] [unnamed [("leisure", "park")]] == []
+-- A thing is no candidate, whatever it is called.
+#guard shapeLandmarks [feat "HA9 1D" [("amenity", "post_box")] 5, feat "Unit 4" [("shop", "vacant")] 5]
+       [unnamed [("amenity", "bench")]] == []
 
 -- Sorted by distance, nearest first.
 #guard ((shapeLandmarks [feat "Far" [("shop", "bakery")] 90, feat "Near" [("shop", "bakery")] 5] []).head!).name

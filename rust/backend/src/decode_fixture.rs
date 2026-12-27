@@ -181,8 +181,9 @@ fn attach_spread(places: &mut Value) -> Result<()> {
 
 /// What a frozen observation lacks of the day's fixes, from the same day's
 /// capture fixture ([`capture_fixture`]): the reported accuracy on every point
-/// whose ts a fix has, and the fixes themselves as the head cleans them
-/// (`reported`, as `decode-day` sends them). Untouched without that fixture.
+/// whose ts a fix has, how the day before ended, and the fixes themselves as the
+/// head cleans them (`reported`, as `decode-day` sends them). Untouched without
+/// that fixture.
 fn attach_fixes(observation: &mut Value, fx: &Value) -> Result<()> {
     let Some(day) = capture_fixture(fx)? else {
         return Ok(());
@@ -201,6 +202,9 @@ fn attach_fixes(observation: &mut Value, fx: &Value) -> Result<()> {
         if let Some(a) = p["ts"].as_i64().and_then(|ts| accuracy.get(&ts)) {
             p["accuracyM"] = json!(a);
         }
+    }
+    if observation.get("dayBefore").is_none() {
+        observation["dayBefore"] = day["inputs"]["dayBefore"].clone();
     }
     if observation.get("reported").is_none() {
         let date = fx["meta"]["date"].as_str().context("meta.date")?;

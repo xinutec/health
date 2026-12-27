@@ -199,7 +199,6 @@ async fn main() -> Result<()> {
         },
         C::HrvHistory => hrv_history().await,
         C::ZonesCensus => zones_census().await,
-        C::VenuePriorSnapshots { user, out_dir } => venue_prior_snapshots(&user, &out_dir).await,
         C::Freshness => freshness().await,
         C::MirrorCheck { fixture } => mirror_check(&fixture).await,
         // The golden-day writer.
@@ -395,10 +394,9 @@ async fn check() -> Result<()> {
     let places = classification_inputs::known_places(&pool, &user).await?;
     let modes = classification_inputs::mode_biometrics(&pool, &user).await?;
     let rail = classification_inputs::rail_route_cache(&pool).await?;
-    // As of now, which is every event — and it exercises the `priorsAsOf` round
-    // trip rather than stepping around it, which is the point of this check.
-    let priors =
-        classification_inputs::venue_priors(&pool, &user, chrono::Utc::now().timestamp()).await?;
+    // Of this moment, so that no visit is the day's own: the read and the counting.
+    let now = chrono::Utc::now().timestamp();
+    let habits = classification_inputs::venue_habits(&pool, &user, now, now).await?;
     let len = |v: &serde_json::Value| v.as_array().map_or(0, Vec::len);
     // Values, not just counts. `focus_places.centroid_lat` is DECIMAL, which
     // the driver hands back as a string; rows of 0.0 print the same count as
@@ -409,11 +407,11 @@ async fn check() -> Result<()> {
             .count()
     });
     println!(
-        "inputs[{user}]: focus_places {} · mode_biometrics {} · rail_route_cache {} · venue_priors {}",
+        "inputs[{user}]: focus_places {} · mode_biometrics {} · rail_route_cache {} · venue_habits {}",
         len(&places),
         len(&modes),
         len(&rail),
-        if priors.is_null() {
+        if habits.is_null() {
             "absent"
         } else {
             "present"
@@ -511,11 +509,7 @@ async fn check() -> Result<()> {
     let buses = classification_inputs::bus_route_cache(&pool).await?;
     let rail_stops = classification_inputs::rail_stops_cache(&pool).await?;
     let decode = classification_inputs::hsmm_decode(&pool, &user, &check_date).await?;
-    // This resolves the zone as the loader does: `None` would print UTC-read
-    // windows and look healthy while production reads them an hour later.
-    let home_tz = crate::sync_state::get(&pool, &user, "home_tz").await?;
-    let sleeps =
-        classification_inputs::sleep_windows(&pool, &user, &check_date, home_tz.as_deref()).await?;
+    let sleeps = classification_inputs::sleep_windows(&pool, &user, &check_date).await?;
     println!(
         "inputs[{user}] @{check_date}: bus_route_cache {} · rail_stops_cache {} · \
          decoded_days {} segment(s) · sleep_windows {}",

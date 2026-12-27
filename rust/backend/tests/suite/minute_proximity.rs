@@ -93,6 +93,30 @@ fn the_row_carries_the_nearest_roads_limit() {
     );
 }
 
+/// Dutch motorways allow 130 from seven in the evening: seven there, an hour before
+/// it is at home.
+#[test]
+fn a_limit_that_turns_on_the_hour_reads_the_clock_there() {
+    setup();
+    // 16:59 and 17:01 UTC on a day in May, somewhere in the Netherlands.
+    let t0 = 1_778_173_140;
+    let there = (52.0, 5.5);
+    let pts = [(t0, there.0, there.1), (t0 + 120, there.0, there.1)];
+    let plan = lean::proximity_queries(t0, t0 + 3600, &pts).unwrap();
+    let mut a15 = way("highway", "motorway", 6.0);
+    a15["maxspeed"] = serde_json::json!("100");
+    a15["maxspeedConditional"] = serde_json::json!("130 @ (19:00-06:00)");
+    let answers = vec![ProximityAnswer::new(&plan.queries[0], vec![a15])];
+    let (table, _) = lean::proximity_table(&plan.minutes, &answers).unwrap();
+    let limits: Vec<_> = table
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r[3].clone())
+        .collect();
+    assert_eq!(limits, [bits(100.0), bits(130.0)]);
+}
+
 /// A declined query is counted, not sent as an empty way list, which would
 /// claim no railway within 300 m.
 #[test]

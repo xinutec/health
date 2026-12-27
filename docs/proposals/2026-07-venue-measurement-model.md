@@ -446,11 +446,11 @@ symbol survives a move and a line number does not (#919, #1205):
 
 | the document says | today |
 | --- | --- |
-| `rankVenues`, the venue scorer | `lean/Verified/Geo/VenuePrior.lean` — `rankVenues`, `shapeScore` |
-| the naming cascade / `velocity.ts` early return | `lean/Verified/Geo/StayEnrich.lean` (module header states the five steps) and `Verified/Geo/BestPlace.lean` — `bestPlace`, `resolve` |
-| `attributeStayVenue`, the training gate | the mining loop behind `backend refresh-focus-places` (`--dry --hard-out/--soft-out` to inspect) |
+| `rankVenues`, the venue scorer | `lean/Verified/Geo/VenuePrior.lean` — `rankVenues`, which only labels the mined places; a stay is named by `SoftVenue` |
+| the naming cascade / `velocity.ts` early return | `lean/Verified/Geo/StayEnrich.lean` (module header states the five steps) and `Verified/Geo/BestPlace.lean` — `bestPlaceScored`, `resolve` |
+| `attributeStayVenue`, the training gate | gone: every mined stay teaches (`SoftVenue.lesson`; `backend refresh-focus-places … --dry --priors-out` to inspect) |
 | `scripts/score-venues.sh` — the V0 referee | gone; see the correction above |
-| `venue_type_priors` | unchanged, plus `venue_type_prior_snapshots` for per-day as-of blobs |
+| `venue_type_priors` | holds his visits (`habits.events`); `venue_type_prior_snapshots` is no longer written or read |
 
 ⚠ **Ticket state, checked 2026-09-19:** #341, #343, #344 and #345 are all CLOSED.
 #345 closed with a finding this document does not carry — the near-field metric

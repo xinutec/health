@@ -309,7 +309,8 @@ def journeyEdgeS : Float := 30
 def journeyFixS : Float := 15
 
 /-- The least seconds a train needs for `dM`, once up to speed or braking. -/
-def leastSeconds (dM : Float) : Float := dM / TRAIN_TOP_MS + TRAIN_TOP_MS / (TRAIN_GAIN_MS2 + TRAIN_GAIN_MS2)
+def leastSeconds (dM : Float) : Float :=
+  dM / Assemble.TRAIN_TOP_MS + Assemble.TRAIN_TOP_MS / (TRAIN_GAIN_MS2 + TRAIN_GAIN_MS2)
 
 /-- `log P` that a ride makes the way between a station and the last fix of
     minute `m` in so many seconds: nothing, until a train would have to beat
@@ -317,7 +318,7 @@ def leastSeconds (dM : Float) : Float := dM / TRAIN_TOP_MS + TRAIN_TOP_MS / (TRA
 def rideWay (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (si m : Nat) (seconds : Int) : Float :=
   let dM := seen.last.get! (si * T + m)
   if dM ≤ journeyReachM then journeyZero else
-  let off := ((((c.obs[m]?).bind (·.gps)).bind (·.accuracyM)).getD journeyZero) / TRAIN_TOP_MS
+  let off := ((((c.obs[m]?).bind (·.gps)).bind (·.accuracyM)).getD journeyZero) / Assemble.TRAIN_TOP_MS
   Geometric.logPhi ((Float.ofInt seconds + journeyEdgeS - leastSeconds dM) / Float.sqrt (journeyFixS * journeyFixS + off * off))
 
 /-! ## Where a leg may start -/
@@ -515,7 +516,8 @@ def alightTables (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph) 
         match alights[t]! with
         | some (ri, _) =>
           if ri == σi then break
-          passedM := max passedM (paths.getD ri journeyZero)
+          -- A dark minute's station is only the next fix's.
+          if (c.obs[t]?).any (·.gps.isSome) then passedM := max passedM (paths.getD ri journeyZero)
         | none => pure ()
         if t == 0 || e - t ≥ journeyFixStaleMin then break
         t := t - 1

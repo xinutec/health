@@ -94,21 +94,6 @@
     },
     {
       "class": "OutOfScope",
-      "path": "lean/experiments/venue-census.py",
-      "why": ""
-    },
-    {
-      "class": "OutOfScope",
-      "path": "lean/experiments/venue-fit-outside.py",
-      "why": ""
-    },
-    {
-      "class": "OutOfScope",
-      "path": "lean/experiments/venue-fit.py",
-      "why": ""
-    },
-    {
-      "class": "OutOfScope",
       "path": "lean/experiments/walk-ends-census.py",
       "why": ""
     },
@@ -159,11 +144,6 @@
     },
     {
       "class": "OutOfScope",
-      "path": "scripts/place-census.py",
-      "why": ""
-    },
-    {
-      "class": "OutOfScope",
       "path": "scripts/probe-cosq-monotonicity.py",
       "why": ""
     },
@@ -195,11 +175,6 @@
     {
       "class": "OutOfScope",
       "path": "scripts/smoke-summary.py",
-      "why": ""
-    },
-    {
-      "class": "OutOfScope",
-      "path": "scripts/venue-prior-drift.sh",
       "why": ""
     },
     {

@@ -8,8 +8,8 @@ whatever café is mapped in the concourse. Four rules supply the context:
 
 * `stationAtTrainAlight`: a stay directly after a train, within range, is at
   the station alighted at (a café visit has a walk in between).
-* `stationsAfterAlighting`: the first stay after a train, across walks alone,
-  is at the station the train's label alighted at, when in range.
+* `stationsAfterAlighting`: the first stay after a train, across a short walk
+  alone, is at the station the train's label alighted at, when in range.
 * `stationsBeforeBoarding`: a stay running into a train, or parted from it by a
   short walk inside the station, and the stays before it there, are the wait.
 * `stationsFromEnclosed`: a stay the station building encloses is the wait,
@@ -41,29 +41,14 @@ def effMode (s : Seg) : Mode := s.refinedMode.getD s.mode
 after it: tight enough not to swallow a café actually walked to. -/
 def STATION_AT_ALIGHT_RADIUS_M : Float := 150
 
-/-- The nearest station, or `none` for an empty list.
-
-Improves only on strict `<`, so a tie keeps the earlier element. -/
-def nearestStation (stations : Array NearbyStation) : Option NearbyStation :=
-  stations.foldl (init := none) fun best s =>
-    match best with
-    | some b => if s.distanceM < b.distanceM then some s else best
-    | none => some s
-
-/-- The nearest station's name inside `radiusM`. The radius test is kept even
-though the adapter filters: nothing here guarantees it did. -/
-private def nameWithin (stations : Array NearbyStation) (radiusM : Float) : Option String :=
-  match nearestStation stations with
-  | none => none
-  | some n => if n.distanceM ≤ radiusM then some n.name else none
-
 /-- The stations within `radiusM` of a coordinate, by name, nearest first; an
-entrance's letter names none. The sort is stable, so a distance tie keeps the
-earlier station, as `nearestStation` does. -/
+entrance's letter names none, nor does a platform's number. The sort is stable, so a
+distance tie keeps the earlier station. -/
 def stationsWithin (lat lon : Float)
     (stationsLookup : Float → Float → Float → Array NearbyStation)
     (radiusM : Float := STATION_AT_ALIGHT_RADIUS_M) : Array String :=
-  let lettered := fun (s : NearbyStation) => s.subtype == "subway_entrance" && Verified.Geo.TubeHop.isEntranceCode s.name
+  let lettered := fun (s : NearbyStation) =>
+    (s.subtype == "subway_entrance" && Verified.Geo.TubeHop.isEntranceCode s.name) || Verified.Geo.TubeHop.isTrackName s.name
   ((stationsLookup lat lon radiusM).filter (fun s => s.distanceM ≤ radiusM && !lettered s)
     |>.insertionSort (·.distanceM < ·.distanceM)).map (·.name)
 
@@ -78,7 +63,7 @@ def stationAtTrainAlight
   | none => none
   | some p =>
     if effMode p ≠ "train" then none
-    else nameWithin (stationsLookup lat lon radiusM) radiusM
+    else (stationsWithin lat lon stationsLookup radiusM)[0]?
 
 /-- A platform-to-platform interchange walk inside a station complex (King's
 Cross Victoria→Met is ~10 minutes); longer is a walk somewhere. A weak signal:
@@ -126,6 +111,8 @@ private def stPancras : Float → Float → Float → Array NearbyStation := fun
   #[stWait "King's Cross St Pancras" "subway" 40, stWait "London St Pancras International" "rail" 90]
 -- At entrance A, 157 m from the station's own point, the wait keeps the name it has.
 #guard stationsForWait 0 0 (2 * 60) (fun _ _ _ => #[stWait "A" "subway_entrance" 11]) == #[]
+#guard stationsForWait 0 0 (2 * 60) (fun _ _ _ => #[stWait "Platform 10 4 car stop" "stop_position" 5, stWait "Clapham Junction" "rail" 90])
+  == #["Clapham Junction"]
 -- A short wait can be for the Métro; an hour and a half beside it cannot.
 #guard stationsForWait 0 0 (10 * 60) vavin == #["Rue Vavin", "Vavin", "Vavin"]
 #guard stationsForWait 0 0 (88 * 60) vavin == #[]
@@ -136,6 +123,18 @@ private def stPancras : Float → Float → Float → Array NearbyStation := fun
 minutes measured, against 9 for a walk along a road to King's Cross whose every
 fix is in station range, which range alone cannot tell apart. -/
 def PLATFORM_WALK_MAX_S : Int := 5 * 60
+
+/-- The station of the wait of a change of trains, stay `i`: the train he boards leaves
+from where he stands, and a ride that ended at the same station is behind him, with no
+longer a walk between than one to a platform. However long the train stands there. -/
+def changeWait (segments : Array Seg) (trainBoard trainAlight : Nat → Option String) (i : Nat) :
+    Option String := do
+  let board ← trainBoard (i + 1)
+  let before ← match i with | 0 => none | k + 1 => some k
+  let short := (segments[before]?).any fun w =>
+    effMode w == "walking" && w.endTs - w.startTs ≤ PLATFORM_WALK_MAX_S
+  let ride ← match short, before with | true, k + 1 => some k | true, 0 => none | false, k => some k
+  if (← trainAlight ride) == board then some board else none
 
 /-- Boarding continuity, the mirror of `stationAtTrainAlight`: a stay that runs
 into a train is its wait, and so is every stay before it at the same station
@@ -221,22 +220,31 @@ def stationsFromEnclosed (segments : Array Seg)
   return out
 
 /-- Alighting continuity, the mirror of `stationsBeforeBoarding`: the first stay
-after a train, across walks alone, is at the station its label alighted at
-(`trainAlight i`) when in range. The stay's position is the evidence, not the
-walk's: fixes surfacing from a platform sit far out at poor accuracy. No length
-bound; a stay out of range, or any other mode, closes the chain. -/
+after a train, across no longer a walk than one to a platform
+(`PLATFORM_WALK_MAX_S`), is at the station its label alighted at (`trainAlight i`)
+when in range. The stay's position is the evidence, not the walk's: fixes
+surfacing from a platform sit far out at poor accuracy. After a longer walk he has
+left the station, near it or not (a café eight minutes away, a dinner ten).
+Straight off the train he is there however long he stays; after any walk
+`waitsAt i`, the stations a stay of that length can be a wait at, must hold it. A
+stay out of range, or any other mode, closes the chain. -/
 def stationsAfterAlighting (segments : Array Seg)
-    (stationsAt : Nat → Array String)
+    (stationsAt waitsAt : Nat → Array String)
     (trainAlight : Nat → Option String) : Array (Option String) := Id.run do
   let mut out : Array (Option String) := Array.replicate segments.size none
   let mut chain : Option String := none
+  let mut onFootS : Int := 0
   for i in [0 : segments.size] do
     let some s := segments[i]? | continue
     match effMode s, chain with
-    | "train", _ => chain := trainAlight i
-    | "walking", _ => pure ()
+    | "train", _ =>
+      chain := trainAlight i
+      onFootS := 0
+    | "walking", _ =>
+      onFootS := onFootS + (s.endTs - s.startTs)
+      if onFootS > PLATFORM_WALK_MAX_S then chain := none
     | "stationary", some st =>
-      if (stationsAt i).contains st then out := out.set! i (some st)
+      if (if onFootS == 0 then stationsAt i else waitsAt i).contains st then out := out.set! i (some st)
       chain := none
     | _, _ => chain := none
   return out
@@ -396,6 +404,24 @@ private def toPlatform (within : Bool) (boardsAt : Option String := some "S")
 #guard board (withAt wait 1 (sg "walking" 120 840)) == #[S, none, S, none, S, none]
 #guard board (withAt wait 1 (sg "walking" 119 840)) == #[none, none, S, none, S, none]
 
+/-! ### `changeWait` -/
+
+/-- A ride to `alight`, a walk, sixteen minutes standing, a ride from S. -/
+private def standing (walkS : Int) (alight : String := "S") (i : Nat := 2) : Option String :=
+  changeWait #[sg "train" 0 600, sg "walking" 600 (600 + walkS),
+      sg "stationary" (600 + walkS) (1560 + walkS), sg "train" (1560 + walkS) 2400]
+    (fun k => if k == 3 then S else none) (fun k => if k == 0 then some alight else none) i
+#guard standing 120 == S
+-- A walk longer than to a platform, a ride that ended elsewhere, the walk itself: none.
+#guard standing (PLATFORM_WALK_MAX_S + 1) == none
+#guard standing 120 (alight := "T") == none
+#guard standing 120 (i := 1) == none
+-- Straight from one train to the next, and a stay no ride came before.
+#guard changeWait #[sg "train" 0 600, sg "stationary" 600 1560, sg "train" 1560 2400]
+  (fun k => if k == 2 then S else none) (fun k => if k == 0 then S else none) 1 == S
+#guard changeWait #[sg "stationary" 0 1560, sg "train" 1560 2400]
+  (fun k => if k == 1 then S else none) (fun _ => S) 0 == none
+
 /-! ### `stationsFromEnclosed` -/
 
 /-- A ride to S, a walk, a wait of `waitS` at `at_`, a walk, a ride from `board`. -/
@@ -475,21 +501,26 @@ private def inside (segs : Array Seg) (at_ : Nat) (others : List (Nat × Array S
 
 /-! ### `stationsAfterAlighting` -/
 
-/-- Every stay is in range of station "S" alone unless listed otherwise; the
-trains alight where `alights` says, nowhere otherwise. -/
+/-- Every stay is in range of station "S" alone unless listed otherwise, a metro's,
+where none waits longer than `METRO_WAIT_MAX_S`; the trains alight where `alights`
+says, nowhere otherwise. -/
 private def after (segs : Array Seg) (alights : List (Nat × String))
     (others : List (Nat × Array String) := []) : Array (Option String) :=
-  stationsAfterAlighting segs
-    (fun i => match others.find? (·.1 == i) with
-      | some (_, sts) => sts
-      | none => #["S"])
+  let near := fun (i : Nat) => match others.find? (·.1 == i) with
+    | some (_, sts) => sts
+    | none => #["S"]
+  stationsAfterAlighting segs near
+    (fun i => if segs[i]!.endTs - segs[i]!.startTs ≤ METRO_WAIT_MAX_S then near i else #[])
     (fun i => (alights.find? (·.1 == i)).map (·.2))
 
 -- A change of trains; the second train's own alight is not reached.
 #guard after direct [(0, "S"), (2, "T")] == #[none, S, none]
--- Across the walk up from the platform, and the stay's length is no bar.
-#guard after #[sg "train" 0 600, sg "walking" 600 720, sg "stationary" 720 9000] [(0, "S")]
-  == #[none, none, S]
+-- Straight off the train the stay's length is no bar; across the walk up from the
+-- platform a wait of ten minutes is, an hour is not, nor one after eight on foot.
+#guard after #[sg "train" 0 600, sg "stationary" 600 9000] [(0, "S")] == #[none, S]
+#guard after #[sg "train" 0 600, sg "walking" 600 720, sg "stationary" 720 1320] [(0, "S")] == #[none, none, S]
+#guard after #[sg "train" 0 600, sg "walking" 600 720, sg "stationary" 720 4320] [(0, "S")] == #[none, none, none]
+#guard after #[sg "train" 0 600, sg "walking" 600 1080, sg "stationary" 1080 1680] [(0, "S")] == #[none, none, none]
 -- The first stay only.
 #guard after #[sg "train" 0 600, sg "stationary" 600 900, sg "walking" 900 1000, sg "stationary" 1000 1800]
     [(0, "S")]

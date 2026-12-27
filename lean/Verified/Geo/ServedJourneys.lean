@@ -1,6 +1,7 @@
 import Verified.Geo.DayState
 import Verified.Geo.RailAbsorbers
 import Verified.Geo.EpisodeGeometry
+import Verified.Geo.LineStoppingPattern
 import Verified.Eval.Journeys
 
 /-!
@@ -47,6 +48,20 @@ def legOfState (s : DayState) : Leg :=
     board := triple.map (·.board)
     alight := triple.bind fun t =>
       if t.alight == Verified.Geo.RailAbsorbers.RAIL_UNDER_WAY then none else some t.alight }
+
+/-- The states without the line of a ride that another of `lines` makes call for call
+(`LineStoppingPattern.sharedRide`): King's Cross to Baker Street may be any of three,
+and the label names the stations. Last, since the track is looked up by the whole label. -/
+def withoutSharedLines (lines : List String)
+    (relations : Array Verified.Geo.LineStoppingPattern.RailStopRelation) (states : Array DayState) :
+    Array DayState :=
+  states.map fun s =>
+    match if s.mode == "train" then parseRailWayName s.wayName else none with
+    | some { board, alight, line := some line } =>
+      if Verified.Geo.LineStoppingPattern.sharedRide lines line board alight relations then
+        { s with wayName := some s!"{board}{Verified.Geo.RailAbsorbers.RAIL_STATION_SEP}{alight}" }
+      else s
+    | _ => s
 
 /-- The label of a ride still under way: its board station and its line. The
 alight the decoder names there is the last station passed. -/
@@ -129,6 +144,18 @@ private def TRAIN_LABEL : String := "Euston Square → King's Cross St Pancras �
 #guard (legOfState (st 0 60 "train" (some "Euston Square → … · Circle Line"))).alight == none
 #guard (legOfState (st 0 60 "train" (some "Euston Square → … · Circle Line"))).board == some "Euston Square"
 #guard (legOfState (st 0 60 "train" (some TRAIN_LABEL))).alight == some "King's Cross St Pancras"
+
+-- Two lines with the same calls: the ride names neither, and nor does its leg; a
+-- third line's ride, and a walk, keep their labels.
+private def twoLines : Array Verified.Geo.LineStoppingPattern.RailStopRelation :=
+  ["Circle", "Metropolitan"].toArray.map fun n =>
+    { lineRef := some n, stops := #[⟨some "Euston Square", 0, 0, 0⟩, ⟨some "King's Cross St Pancras", 0, 0, 1⟩] }
+private def unshared (label : String) (m : Mode := "train") : Option String :=
+  ((withoutSharedLines ["Circle Line", "Metropolitan Line", "Victoria Line"] twoLines
+    #[st 0 60 m (some label)])[0]?).bind (·.wayName)
+#guard unshared TRAIN_LABEL == some "Euston Square → King's Cross St Pancras"
+#guard unshared "Euston Square → King's Cross St Pancras · Victoria Line" == some "Euston Square → King's Cross St Pancras · Victoria Line"
+#guard unshared TRAIN_LABEL (m := "walking") == some TRAIN_LABEL
 
 -- Two consecutive travelling states collapse into one journey spanning both.
 #guard (servedJourneys #[st 0 60 "walking", st 60 120 "train"]).size == 1

@@ -109,9 +109,9 @@ const TS_FILES: usize = 31;
 const TS_ROWS: usize = 444;
 const TS_ENFORCEABLE: usize = 419;
 const TS_UNPARSEABLE: usize = 4;
-/// Narratives whose `Times:` is not London: 04-29 (Amsterdam), 05-10
+/// Narratives whose `Times:` is not London: 04-29 and 04-30 (Amsterdam), 05-10
 /// (Brussels), 06-24 (UTC), and 10-02 to 10-07 (Madrid).
-const TS_DECLARED_TZ: usize = 9;
+const TS_DECLARED_TZ: usize = 10;
 /// `groundTruthJourneys` over the same corpus and source. A stay the day boards
 /// a ride from is that trip's wait.
 const TS_JOURNEYS: usize = 91;

@@ -354,7 +354,11 @@ narrated rows 530 = 530; five frozen decodes lose a phantom train (07-14's and
   every wrong rename replaced a `nearField` name, every right one a `ranked`
   name or none; 15–46 m from a node of the station against 69–145 m). The
   dinner is named by rank and is still renamed: the alight side has no fitted
-  duration, which the decoder's own wait state would bring. The boarding
+  duration, which the decoder's own wait state would bring. (2026-12-27: it is
+  not. After a walk longer than one inside the station, five minutes, he has
+  left it, and after a shorter one the stay must be no longer than a wait there:
+  a café eight minutes away had read as the station too. A street yields now,
+  which does not explain the stop.) The boarding
   labeller runs first, so a change of trains keeps the name of the train it
   waits for (10-08's Hendaye). An alight-side wait STATE waits on a
   population: the narrated stays at the alight station are seven changes
@@ -543,7 +547,9 @@ aboard, both ends chosen at once. An end stays within a minute of the decoder's,
 since underground the phone repeats a position and that reads as standing. He left
 after the last fix on the platform, which the next can follow by minutes, and in time
 for a train to reach that one; between them the decoder's minute stands. He arrived by
-the fix that shows him there. The fold's split into a faster and a slower side ended a
+the fix that shows him there. A ride shorter than any train makes its way was read off a
+repeated position: he left as long before he arrived as the line usually takes. Of 535
+rides 37 were, at the median 70 s off the published timetable and so 17. The fold's split into a faster and a slower side ended a
 ride at a stop before its last hop, and 600 m of train were drawn as a walk. Of 506
 rides those with over 100 m covered by a vehicle outside them fall from 27 to 14, the
 rest misread by the decoder or jitter. A learned spread about the decoder's minute in
@@ -585,6 +591,19 @@ outside, and it keeps its streets. 38 of the golden days' 461 walks are such, 35
 of them had borne a street; no other state moves but the city of the waits beside
 them. The drawn line stays the matcher's: the reconstruction often collapses
 where the fixes jitter between two platforms.
+
+A stop between two trains at one station that only a street would name is at that
+station however long the second train stands there (`changeWait`): he boards from
+where he stands, a platform's walk from the first. A venue that explains the stop
+keeps it.
+
+### A line is named where it can be known
+
+Several lines run on one track and call at the same stations, the Metropolitan, the
+Circle and the Hammersmith & City from Baker Street to Liverpool Street: neither the
+fixes nor the time tells which train it was. A ride another line makes call for call
+(`LineStoppingPattern.sharedRide`) shows its stations and no line. The map keeps the
+line the decoder took: the track is the same.
 
 Open: a ride's boundary fixes count once (`boardAnchorAt`), where the minutes
 after it say as much; Leicester Square and Covent Garden, 260 m apart, tie. Where

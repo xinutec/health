@@ -1,24 +1,19 @@
 import Verified.FloatConst
 /-!
-# Venue-plausibility scoring
+# Venues near a stay: the ranking that labels a place, and what his habits count
 
-Rank the places a stay might have happened at by summed log-evidence in nats:
+* `rankVenues`: the venues near a stay by summed evidence in nats, which the
+  miner's label vote reads (`Verified.Geo.FocusMining`): distance, a Gaussian in
+  metres, gentle in the GPS noise; a fixed offset for a venue over an area; its
+  opening hours, open a weak support, closed strong but out-votable, a missing or
+  unparseable tag no evidence.
+* `priorsApart`: the visits his habits are learned from, counted per kind of place
+  (`Verified.Geo.SoftVenue` learns and judges by them, and names the stays).
 
-* distance: Gaussian in metres, gentle in the GPS-noise near field;
-* venue: a fixed offset for real venue types over areas;
-* shape: the mined visit-shape prior (`log P(subtype)`, dwell bucket and hour
-  given subtype, each against uniform, backing off subtype → category →
-  uniform). Empty priors score exactly 0 (pinned);
-* hours: open is weak support, closed is strong but out-votable, and a missing
-  or unparseable tag is no evidence.
-
-Also here: the attribution gate deciding which stays may train the prior, and
-the miner. The open fraction (`Verified.Geo.OpeningHours` over the stay) and
-the venue-local hour arrive resolved from the shell, being tz work.
-
-Exact except `shapeScore`'s `log`/`exp` (≤1 ULP). The last-resort tie-break is
-ASCII collation ({@link collateAscii}), reached only when two candidates agree
-bit for bit on everything else.
+The open fraction (`Verified.Geo.OpeningHours` over the stay) and the venue-local
+hour arrive resolved from the shell, being tz work. The last-resort tie-break is
+ASCII collation ({@link collateAscii}), reached only when two candidates agree bit
+for bit on everything else.
 
 UNPROVEN; pinned by the `#guard`s.
 -/
@@ -39,9 +34,6 @@ structure Landmark where
   openFraction : Option Float := none
   /-- A large institution whose mapped footprint encloses the query point. -/
   enclosing : Bool := false
-  /-- Synthesised from a reverse-geocode rather than measured, so its
-      `distanceM` of 0 must not earn near-field dominance. -/
-  reverseGeocoded : Bool := false
   deriving Inhabited, BEq
 
 /-- The stay being explained. `localHour` is shell-resolved from the tz. -/
@@ -61,23 +53,15 @@ structure VenueTypeStats where
   hours : List Float
   deriving Inhabited, BEq
 
-/-- The mined priors blob. Association lists keep insertion order, which
-    `shapeScore` reads back as the subtype-universe size. -/
+/-- His visits counted per kind of place, in the order the kinds came. -/
 structure VenuePriors where
   bySubtype : List (String × VenueTypeStats)
-  byCategory : List (String × VenueTypeStats)
   totalVisits : Float
-  -- `BEq` so the as-of path can be pinned against `minePriors` as a whole
-  -- blob. Comparing field by field would let the key order differ unnoticed,
-  -- and that order is what `shapeScore` reads as the universe size.
   deriving Inhabited, BEq
 
 structure VenueScoreParts where
   distance : Float
   venue : Float
-  /-- `none` when priors or stay context are absent, or the landmark is not a
-      typed venue. -/
-  shape : Option Float
   /-- `none` when the tag is absent/unparseable or there is no stay context. -/
   hours : Option Float
   deriving Inhabited, BEq
@@ -100,22 +84,9 @@ def HOURS_OPEN_NATS : Float := 0.7
 def HOURS_CLOSED_NATS : Float := -2.5
 def DWELL_PSEUDO_VISITS : Float := 4
 def HOUR_PSEUDO_VISITS : Float := 8
-def CATEGORY_VISIT_CAP : Float := 12
-/-- The Dirichlet pseudo-count behind the base-rate term: how fast "never seen"
-    becomes evidence. Fitted on the confirmed corpus stays under each day's own
-    prior (0.5 → 49 right, 1 → 53, 2 → 54, 4 → 54); at 0.5 a thin period's
-    prior spoke like a year's. At 2 an unseen subtype costs 0.6 nats at 20 stays
-    and reaches the −2 clamp at ~400. -/
-def BASE_RATE_PSEUDO : Float := 2
-def BASE_RATE_MIN_TYPES : Nat := 8
 def NEAR_FIELD_DECISIVE_M : Float := 12
-/-- Near-field dominance needs the candidate's own summed evidence to be at
-    least this — neutral. See the note at `nearField` in `rankVenues`. -/
-def NEAR_FIELD_MIN_NATS : Float := 0
-def ATTRIBUTION_MAX_DIST_M : Float := 30
-def ATTRIBUTION_MARGIN_M : Float := 20
 /-- Honest-label floor: below this no nearby candidate is a plausible
-    destination and the resolver falls through to the address chain. -/
+    destination, and the stay casts no vote. -/
 def VENUE_RANK_FLOOR_NATS : Float := -1.5
 
 /-- Boundaries (minutes) between dwell buckets: errand <10, short 10–40,
@@ -124,10 +95,6 @@ def DWELL_BUCKET_BOUNDS_MIN : List Float := [10, 40, 150]
 def DWELL_BUCKETS : Nat := 4
 
 def VENUE_TYPES : List String := ["amenity", "tourism", "shop"]
-/-- Types whose subtype participates in the mined prior. `place`/`highway`
-    subtypes name areas, not visitable venues. -/
-def PRIOR_TYPES : List String := ["amenity", "tourism", "shop", "leisure"]
-
 /-- Maximum distance (m) at which a landmark is the place the stay is at, for
     the amenity vote; beyond it the stay is only near it. A typical urban
     building footprint, and the same as `LODGING_MAX_DIST_M`. -/
@@ -143,59 +110,6 @@ its only check.
 def isLabelWorthyVenue (type : String) (distanceM : Float) : Bool :=
   VENUE_TYPES.contains type && decide (distanceM ≤ VENUE_VOTE_MAX_DIST_M)
 
-/-- Premises-less street furniture — objects nobody can be "at" for a
-    10-minute-plus stay. The ONLY binary rule here; anything with premises is
-    weighted via the mined prior instead. -/
-def NEVER_DESTINATION_SUBTYPES : List String :=
-  ["post_box", "vending_machine", "atm", "telephone", "waste_basket", "waste_disposal",
-   "recycling", "bench", "shelter", "drinking_water", "fountain", "bicycle_parking",
-   "bicycle_rental", "parcel_locker", "car_sharing", "motorcycle_parking", "grit_bin",
-   "post_depot_box", "hydrant", "surveillance"]
-
-/-- Explicit subtype → category map. Enumerated rather than pattern-matched on
-    purpose; unknown subtypes fall through to `"other"`. The mapping is
-    structural (which backoff pool), never quantitative. -/
-def VENUE_CATEGORY : List (String × String) :=
-  [("restaurant", "food"), ("cafe", "food"), ("fast_food", "food"), ("bar", "food"),
-   ("pub", "food"), ("biergarten", "food"), ("food_court", "food"), ("ice_cream", "food"),
-   ("nightclub", "food"), ("bakery", "food"),
-   ("hotel", "lodging"), ("guest_house", "lodging"), ("hostel", "lodging"),
-   ("apartment", "lodging"), ("motel", "lodging"),
-   ("cinema", "leisure"), ("theatre", "leisure"), ("arts_centre", "leisure"),
-   ("museum", "leisure"), ("gallery", "leisure"), ("library", "leisure"),
-   ("fitness_centre", "leisure"), ("sports_centre", "leisure"), ("swimming_pool", "leisure"),
-   ("park", "leisure"), ("playground", "leisure"), ("attraction", "leisure"),
-   ("zoo", "leisure"), ("casino", "leisure"),
-   ("pharmacy", "errand"), ("supermarket", "errand"), ("convenience", "errand"),
-   ("clothes", "errand"), ("shoes", "errand"), ("hairdresser", "errand"),
-   ("beauty", "errand"), ("bank", "errand"), ("post_office", "errand"),
-   ("dry_cleaning", "errand"), ("laundry", "errand"), ("optician", "errand"),
-   ("jewelry", "errand"), ("books", "errand"), ("gift", "errand"), ("florist", "errand"),
-   ("furniture", "errand"), ("mobile_phone", "errand"), ("electronics", "errand"),
-   ("bicycle", "errand"), ("car_repair", "errand"), ("butcher", "errand"),
-   ("greengrocer", "errand"), ("chemist", "errand"), ("department_store", "errand"),
-   ("mall", "errand"), ("kiosk", "errand"), ("travel_agency", "errand"),
-   ("estate_agent", "errand"), ("fuel", "errand"),
-   ("hospital", "institution"), ("clinic", "institution"), ("doctors", "institution"),
-   ("dentist", "institution"), ("veterinary", "institution"), ("school", "institution"),
-   ("college", "institution"), ("university", "institution"), ("kindergarten", "institution"),
-   ("townhall", "institution"), ("courthouse", "institution"), ("police", "institution"),
-   ("place_of_worship", "institution"), ("community_centre", "institution"),
-   ("social_facility", "institution"), ("coworking_space", "institution"),
-   ("station", "transport"), ("bus_station", "transport"), ("ferry_terminal", "transport"),
-   ("airport", "transport"), ("parking", "transport"), ("car_rental", "transport"),
-   ("charging_station", "transport"), ("taxi", "transport")]
-
-def categoryOfSubtype (subtype : String) : String :=
-  match VENUE_CATEGORY.find? (fun (k, _) => k == subtype) with
-  | some (_, v) => v
-  | none => "other"
-
-private def lookupStats (tbl : List (String × VenueTypeStats)) (k : String) : Option VenueTypeStats :=
-  (tbl.find? (fun (n, _) => n == k)).map (·.2)
-
-private def clamp (x lo hi : Float) : Float := min hi (max lo x)
-
 /-- Which dwell bucket a duration falls in. -/
 def dwellBucket (durationSec : Float) : Nat := Id.run do
   let minutes := durationSec / 60
@@ -204,42 +118,6 @@ def dwellBucket (durationSec : Float) : Nat := Id.run do
   return DWELL_BUCKET_BOUNDS_MIN.length
 
 /-! ## Scoring -/
-
-/-- Shrunk estimate of `P(bin | subtype)`: subtype mass, backed off through a
-    capped category pool, then a uniform pseudo-count. With no data at all
-    this is exactly uniform → a log-ratio of 0, i.e. no evidence. -/
-def blendedBinP (st cat : Option VenueTypeStats) (pick : VenueTypeStats → Float)
-    (dims : Nat) (pseudo : Float) : Float :=
-  let u := 1 / Float.ofNat dims
-  let stN := match st with | some s => s.visits | none => 0
-  let catN := min (match cat with | some c => c.visits | none => 0) CATEGORY_VISIT_CAP
-  let stMass := match st with
-                | some s => if decide (stN > 0) then pick s else 0
-                | none => 0
-  let catMass := match cat with
-                 | some c => if decide (c.visits > 0) then (pick c / c.visits) * catN else 0
-                 | none => 0
-  (stMass + catMass + pseudo * u) / (stN + catN + pseudo)
-
-/-- The three log-ratios against uniform that `shapeScore` clamps and sums:
-    base rate, dwell shape, hour shape — UNCLAMPED. -/
-def shapeParts (subtype : String) (stay : StayShape) (priors : VenuePriors) : Float × Float × Float :=
-  let st := lookupStats priors.bySubtype subtype
-  let cat := lookupStats priors.byCategory (categoryOfSubtype subtype)
-  let bucket := dwellBucket (Float.ofInt (stay.endUnix - stay.startUnix))
-  let dwellP := blendedBinP st cat (fun s => s.dwell.getD bucket 0) DWELL_BUCKETS DWELL_PSEUDO_VISITS
-  let hour := (stay.localHour.emod 24).toNat
-  let hourP := blendedBinP st cat (fun s => s.hours.getD hour 0) 24 HOUR_PSEUDO_VISITS
-  let kTypes := Float.ofNat (max priors.bySubtype.length BASE_RATE_MIN_TYPES)
-  let stVisits := match st with | some s => s.visits | none => 0
-  let baseP := (stVisits + BASE_RATE_PSEUDO) / (priors.totalVisits + BASE_RATE_PSEUDO * kTypes)
-  (Float.log (baseP * kTypes), Float.log (dwellP * Float.ofNat DWELL_BUCKETS), Float.log (hourP * 24))
-
-/-- The mined visit-shape prior for a subtype: base rate + dwell shape + hour
-    shape, each as a clamped log-ratio against uniform. -/
-def shapeScore (subtype : String) (stay : StayShape) (priors : VenuePriors) : Float :=
-  let (b, d, h) := shapeParts subtype stay priors
-  clamp b (-2) 1.5 + clamp d (-2) 1.2 + clamp h (-1.5) 1.2
 
 /-- Opening-hours evidence from an already-resolved open fraction: fully open
     is mild support, fully closed is strong but out-votable counter-evidence.
@@ -299,7 +177,6 @@ def collateAscii (a b : String) : Int :=
 /-! ### `rankVenues` -/
 
 private def isVenueType (l : Landmark) : Bool := VENUE_TYPES.contains l.type
-private def isFurniture (l : Landmark) : Bool := NEVER_DESTINATION_SUBTYPES.contains l.subtype
 
 /-- Stable insertion into a list already ordered by `before`: `x` lands before
     the first element it strictly precedes, so ties keep input order. -/
@@ -313,38 +190,26 @@ private def sortStable (before : VenueCandidateScore → VenueCandidateScore →
   xs.foldl (fun acc x => insertBy before x acc) []
 
 /--
-Rank landmark candidates for a stay, best first. Without `stay` and `priors` it
-degrades to distance plus venue-over-area. Enclosing institutions outrank
-everything; a real point venue inside `NEAR_FIELD_DECISIVE_M` outranks any
-farther one unless its hours say closed, when the scored ranking decides.
+Rank landmark candidates for a stay, best first. Without a `stay` its hours say
+nothing. Enclosing institutions outrank everything; a real point venue inside
+`NEAR_FIELD_DECISIVE_M` outranks any farther one unless its hours say closed, when
+the scored ranking decides.
 -/
-def rankVenues (landmarks : List Landmark) (stay : Option StayShape) (priors : Option VenuePriors) :
-    List VenueCandidateScore :=
-  let eligible := landmarks.filter (fun l => !isFurniture l)
-  -- Degenerate input (everything is street furniture): better to rank the
-  -- furniture than to return nothing — callers rely on non-empty in.
-  let pool := if eligible.isEmpty then landmarks else eligible
+def rankVenues (landmarks : List Landmark) (stay : Option StayShape) : List VenueCandidateScore :=
   let isNearField := fun (l : Landmark) =>
-    if l.reverseGeocoded || !isVenueType l || decide (l.distanceM > NEAR_FIELD_DECISIVE_M) then false
+    if !isVenueType l || decide (l.distanceM > NEAR_FIELD_DECISIVE_M) then false
     else match (if stay.isSome then hoursScore l.openFraction else none) with
          | none => true
          | some h => decide (h ≥ 0)
-  let scored := pool.map (fun l =>
+  let scored := landmarks.map (fun l =>
     let distance := -0.5 * (l.distanceM / DISTANCE_SIGMA_M) ^ 2
     let venue := if isVenueType l then VENUE_OVER_AREA_NATS else 0
-    let shape := match stay, priors with
-                 | some s, some p => if PRIOR_TYPES.contains l.type then some (shapeScore l.subtype s p) else none
-                 | _, _ => none
     let hours := if stay.isSome then hoursScore l.openFraction else none
-    let total := distance + venue + shape.getD 0 + hours.getD 0
+    let total := distance + venue + hours.getD 0
     ({ landmark := l,
        total := total,
-       parts := ⟨distance, venue, shape, hours⟩,
-       -- Near-field dominance vetoes the summed evidence, so only a candidate
-       -- whose own evidence is at least neutral gets it: a never-visited
-       -- bookmaker at 10.9 m beat a frequent restaurant at 13.4 m. Fitted: one
-       -- more stay right, none lost.
-       nearField := isNearField l && decide (total ≥ NEAR_FIELD_MIN_NATS) } : VenueCandidateScore))
+       parts := ⟨distance, venue, hours⟩,
+       nearField := isNearField l } : VenueCandidateScore))
   sortStable (fun a b =>
     let ea := a.landmark.enclosing
     let eb := b.landmark.enclosing
@@ -365,30 +230,7 @@ def rankVenues (landmarks : List Landmark) (stay : Option StayShape) (priors : O
         decide (a.landmark.distanceM < b.landmark.distanceM)
       else decide (collateAscii a.landmark.name b.landmark.name < 0)) scored
 
-/-! ## Attribution -/
-
-private def sortByDistance (xs : List Landmark) : List Landmark :=
-  let rec ins (x : Landmark) : List Landmark → List Landmark
-    | [] => [x]
-    | y :: ys => if decide (x.distanceM < y.distanceM) then x :: y :: ys else y :: ins x ys
-  xs.foldl (fun acc x => ins x acc) []
-
-/--
-The venue this stay is unambiguously at, or `none`: within 30 m and clear of
-the runner-up by 20 m. Only those stays train the prior; training on the
-ambiguous ones would launder the picker's mistakes into it.
--/
-def attributeStayVenue (landmarks : List Landmark) : Option Landmark :=
-  let venues := sortByDistance (landmarks.filter (fun l => isVenueType l && !isFurniture l))
-  match venues with
-  | [] => none
-  | top :: _ =>
-    if decide (top.distanceM > ATTRIBUTION_MAX_DIST_M) then none
-    else match venues.find? (fun l => l.name != top.name) with
-         | some next => if decide (next.distanceM < top.distanceM + ATTRIBUTION_MARGIN_M) then none else some top
-         | none => some top
-
-/-! ## Mining -/
+/-! ## What his habits are counted from -/
 
 private def emptyStats : VenueTypeStats :=
   ⟨0, List.replicate DWELL_BUCKETS 0, List.replicate 24 0⟩
@@ -406,40 +248,8 @@ private def bumpStats (tbl : List (String × VenueTypeStats)) (key : String)
   else
     tbl ++ [(key, ⟨r, bumpAt emptyStats.dwell bucket r, bumpAt emptyStats.hours hour r⟩)]
 
-/-- One attributed training stay. -/
-structure AttributedStay where
-  subtype : String
-  durationSec : Float
-  /-- Local hour of the stay midpoint; negatives wrap (`-3` ⇒ 21). -/
-  localHour : Int
-  /-- When the stay started, so a prior can be taken as of a past day. Without
-  it a historical day is scored against today's prior, and re-mining rewrites
-  past labels (over 42 days: three changed, one broke, none improved). -/
-  startUnix : Int
-  deriving Inhabited
-
-/-- Aggregate attributed stays into the priors blob. Pure counting — every
-    number in the result is mined, none authored. -/
-def minePriors (stays : List AttributedStay) : VenuePriors := Id.run do
-  let mut bySubtype : List (String × VenueTypeStats) := []
-  let mut byCategory : List (String × VenueTypeStats) := []
-  for stay in stays do
-    let bucket := dwellBucket stay.durationSec
-    let hour := (stay.localHour.emod 24).toNat
-    bySubtype := bumpStats bySubtype stay.subtype bucket hour 1
-    byCategory := bumpStats byCategory (categoryOfSubtype stay.subtype) bucket hour 1
-  return ⟨bySubtype, byCategory, Float.ofNat stays.length⟩
-
-/-! ## As-of-the-day priors
-
-A day in May must be named from evidence that existed in May; the stored blob
-has no history. So the mined events themselves ship, and `priorsAsOf`
-re-aggregates the prefix: exact to the second, with `VenuePriors` unchanged
-(`shapeScore` reads `bySubtype`'s length). Monthly buckets were rejected: larger
-than the ~50 events, and inexact, since the target's bucket holds later stays. -/
-
-/-- One unit of mined prior evidence: the subtype, when, its two shape axes,
-    and its weight (1 for an attributed stay). -/
+/-- A visit's share at one venue near it: the kind of place, when, how long and at
+    what hour, and how much of the visit it holds. -/
 structure PriorEvent where
   subtype : String
   startUnix : Int
@@ -448,35 +258,23 @@ structure PriorEvent where
   weight : Float
   deriving Inhabited, BEq
 
-/-- The events behind `minePriors`, in stay order. -/
-def eventsOfAttributed (stays : List AttributedStay) : List PriorEvent :=
-  stays.map fun s =>
-    { subtype := s.subtype, startUnix := s.startUnix,
-      dwell := dwellBucket s.durationSec, hour := (s.localHour.emod 24).toNat,
-      weight := 1 }
-
-/-- Aggregate the events whose stay started at or before `asOfUnix`.
-
-    ⚠ Inclusive, on the stay's start: keyed on the end, a long stay would vanish
-    from its own day. -/
-def priorsAsOf (events : List PriorEvent) (asOfUnix : Int) : VenuePriors := Id.run do
-  let mut bySubtype : List (String × VenueTypeStats) := []
-  let mut byCategory : List (String × VenueTypeStats) := []
-  let mut total : Float := 0
-  for e in events do
-    if decide (e.startUnix > asOfUnix) then continue
-    bySubtype := bumpStats bySubtype e.subtype e.dwell e.hour e.weight
-    byCategory := bumpStats byCategory (categoryOfSubtype e.subtype) e.dwell e.hour e.weight
-    total := total + e.weight
-  return ⟨bySubtype, byCategory, total⟩
-
-/-- A cut later than every stay. An Int rather than an `Option`, to keep a
-    `none` branch off the hot path. -/
-def NO_CUT : Int := 1 <<< 62
-
-/-- Every event, whenever it happened — the blob as mined today. -/
+/-- Every event counted. -/
 def priorsOfEvents (events : List PriorEvent) : VenuePriors :=
-  priorsAsOf events NO_CUT
+  let bySubtype := events.foldl (fun t e => bumpStats t e.subtype e.dwell e.hour e.weight) []
+  ⟨bySubtype, events.foldl (fun t e => t + e.weight) 0⟩
+
+/-- How far from a day his visits still tell his habits on it: half a year. Over the
+    four and a half years there are, ten of the confirmed stays' names were wrong
+    instead of six. -/
+def HABITS_REACH_S : Int := 180 * 86400
+
+/-- The visits of the days around a day, `[fromUnix, toUnix)`, counted: earlier and
+    later alike, and not its own stays, which, learned from the same fixes, would
+    vouch for themselves. -/
+def priorsApart (events : List PriorEvent) (fromUnix toUnix : Int) : VenuePriors :=
+  priorsOfEvents (events.filter fun e =>
+    (decide (fromUnix - HABITS_REACH_S ≤ e.startUnix) && decide (e.startUnix < fromUnix))
+      || (decide (toUnix ≤ e.startUnix) && decide (e.startUnix < toUnix + HABITS_REACH_S)))
 
 /-! ## Guards -/
 
@@ -496,14 +294,6 @@ private def approxO : Option Float → Option Float → Bool
 #guard dwellBucket 2401 == 2
 #guard dwellBucket 9000 == 3
 #guard dwellBucket 100000 == 3
-#guard categoryOfSubtype "restaurant" == "food"
-#guard categoryOfSubtype "hotel" == "lodging"
-#guard categoryOfSubtype "cinema" == "leisure"
-#guard categoryOfSubtype "pharmacy" == "errand"
-#guard categoryOfSubtype "hospital" == "institution"
-#guard categoryOfSubtype "station" == "transport"
-#guard categoryOfSubtype "wormhole" == "other"
-#guard categoryOfSubtype "park" == "leisure"
 
 /-! ### ASCII collation -/
 
@@ -532,44 +322,35 @@ private def approxO : Option Float → Option Float → Bool
 #guard collateAscii "Z" "a" == 1
 #guard collateAscii "z" "A" == 1
 
-/-! ### `rankVenues`: distance + venue only -/
+/-! ### `rankVenues`: distance and venue -/
 
-private def LM (name type subtype : String) (d : Float) : Landmark := ⟨name, type, subtype, d, none, false, false⟩
+private def LM (name type subtype : String) (d : Float) : Landmark := ⟨name, type, subtype, d, none, false⟩
 private def names (cs : List VenueCandidateScore) : List String := cs.map (·.landmark.name)
 
 -- A venue beats an area at comparable distance...
-#guard names (rankVenues [LM "Cafe" "amenity" "cafe" 30, LM "Park" "leisure" "park" 10] none none)
+#guard names (rankVenues [LM "Cafe" "amenity" "cafe" 30, LM "Park" "leisure" "park" 10] none)
        == ["Cafe", "Park"]
 -- ...but not across a big distance gap.
-#guard names (rankVenues [LM "Cafe" "amenity" "cafe" 95, LM "Park" "leisure" "park" 5] none none)
+#guard names (rankVenues [LM "Cafe" "amenity" "cafe" 95, LM "Park" "leisure" "park" 5] none)
        == ["Park", "Cafe"]
-#guard match rankVenues [LM "Cafe" "amenity" "cafe" 30, LM "Park" "leisure" "park" 10] none none with
+#guard match rankVenues [LM "Cafe" "amenity" "cafe" 30, LM "Park" "leisure" "park" 10] none with
        | c :: p :: [] => approx c.total 1.21875 && approx c.parts.distance (-0.28125)
                          && approx p.total (-0.03125) && c.parts.venue == 1.5 && p.parts.venue == 0
-                         && c.parts.shape == none && c.parts.hours == none
+                         && c.parts.hours == none
        | _ => false
 
 -- An enclosing institution outranks a near point venue despite a lower total.
-#guard names (rankVenues [⟨"Clinic", "amenity", "clinic", 40, none, true, false⟩,
-                          LM "Kiosk" "shop" "kiosk" 3] none none) == ["Clinic", "Kiosk"]
+#guard names (rankVenues [⟨"Clinic", "amenity", "clinic", 40, none, true⟩,
+                          LM "Kiosk" "shop" "kiosk" 3] none) == ["Clinic", "Kiosk"]
 -- Near-field dominance: 8 m beats 28 m.
-#guard names (rankVenues [LM "Cafe" "amenity" "cafe" 28, LM "Clinic" "amenity" "clinic" 8] none none)
+#guard names (rankVenues [LM "Cafe" "amenity" "cafe" 28, LM "Clinic" "amenity" "clinic" 8] none)
        == ["Clinic", "Cafe"]
 -- Two near-field venues: the nearer wins.
-#guard names (rankVenues [LM "Far" "amenity" "cafe" 11, LM "Near" "shop" "bakery" 4] none none)
+#guard names (rankVenues [LM "Far" "amenity" "cafe" 11, LM "Near" "shop" "bakery" 4] none)
        == ["Near", "Far"]
--- A reverse-geocoded candidate never qualifies for near-field, so the
--- genuinely-measured 9 m venue outranks it despite a lower total.
-#guard names (rankVenues [⟨"Geocoded", "amenity", "restaurant", 0, none, false, true⟩,
-                          LM "Real" "amenity" "cafe" 9] none none) == ["Real", "Geocoded"]
--- Street furniture is filtered out of the pool entirely...
-#guard names (rankVenues [LM "Post Box" "amenity" "post_box" 2, LM "Cafe" "amenity" "cafe" 45] none none)
-       == ["Cafe"]
--- ...unless it is all there is.
-#guard names (rankVenues [LM "Post Box" "amenity" "post_box" 2] none none) == ["Post Box"]
 -- A three-way tie on total and distance falls through to name collation.
 #guard names (rankVenues [LM "Zebra" "amenity" "cafe" 20, LM "apple" "amenity" "cafe" 20,
-                          LM "Beta" "amenity" "cafe" 20] none none) == ["apple", "Beta", "Zebra"]
+                          LM "Beta" "amenity" "cafe" 20] none) == ["apple", "Beta", "Zebra"]
 
 /-! ### `rankVenues`: opening hours
 
@@ -577,154 +358,56 @@ A Tuesday-evening meal-length stay; each candidate's open fraction resolved. -/
 
 private def stayEve : StayShape := ⟨1778688000, 1778692440, 19⟩
 private def LMH (name type subtype : String) (d : Float) (frac : Option Float) : Landmark :=
-  ⟨name, type, subtype, d, frac, false, false⟩
-
--- Near-field is a veto, so only for at least neutral evidence: a never-visited
--- bookmaker at 10.9 m against a frequent restaurant at 13.4 m. With no priors
--- the bookmaker is neutral-plus and near-field decides.
-private def restoStats : VenueTypeStats :=
-  ⟨40, [0, 10, 30, 0], (List.range 24).map (fun h => if h == 19 then 40 else 0)⟩
--- A year's prior (400 visits), where "never visited" pays the full −2 clamp; a
--- 50-visit prior would let this synthetic bookmaker cross the veto's floor.
-private def restoPriors : VenuePriors := ⟨[("restaurant", restoStats)], [("food", restoStats)], 400⟩
-private def bookieVsResto : List Landmark :=
-  [LM "Paddy Power" "shop" "bookmaker" 10.9, LM "L'artista" "amenity" "restaurant" 13.4]
-#guard names (rankVenues bookieVsResto (some stayEve) (some restoPriors)) == ["L'artista", "Paddy Power"]
-#guard (rankVenues bookieVsResto (some stayEve) (some restoPriors)).head!.nearField == false
-#guard names (rankVenues bookieVsResto (some stayEve) none) == ["Paddy Power", "L'artista"]
-#guard (rankVenues bookieVsResto (some stayEve) none).head!.nearField == true
+  ⟨name, type, subtype, d, frac, false⟩
 
 #guard names (rankVenues [LMH "OpenResto" "amenity" "restaurant" 32 (some 1),
-                          LMH "ClosedPharm" "amenity" "pharmacy" 18 (some 0)] (some stayEve) none)
+                          LMH "ClosedPharm" "amenity" "pharmacy" 18 (some 0)] (some stayEve))
        == ["OpenResto", "ClosedPharm"]
 #guard match rankVenues [LMH "OpenResto" "amenity" "restaurant" 32 (some 1),
-                         LMH "ClosedPharm" "amenity" "pharmacy" 18 (some 0)] (some stayEve) none with
+                         LMH "ClosedPharm" "amenity" "pharmacy" 18 (some 0)] (some stayEve) with
        | o :: c :: [] => approx o.total 1.8800000000000001 && approxO o.parts.hours (some 0.7)
                          && approx c.total (-1.1012500000000001) && approxO c.parts.hours (some (-2.5))
        | _ => false
 -- A venue OSM says is closed forfeits near-field dominance at 8 m.
 #guard names (rankVenues [LMH "ClosedPharm" "amenity" "pharmacy" 8 (some 0),
-                          LMH "OpenResto" "amenity" "restaurant" 32 (some 1)] (some stayEve) none)
+                          LMH "OpenResto" "amenity" "restaurant" 32 (some 1)] (some stayEve))
        == ["OpenResto", "ClosedPharm"]
 #guard match rankVenues [LMH "ClosedPharm" "amenity" "pharmacy" 8 (some 0),
-                         LMH "OpenResto" "amenity" "restaurant" 32 (some 1)] (some stayEve) none with
+                         LMH "OpenResto" "amenity" "restaurant" 32 (some 1)] (some stayEve) with
        | _ :: c :: [] => c.nearField == false && approx c.total (-1.02)
        | _ => false
 -- An unparseable tag is no evidence (the shell passes `none`), not "closed".
-#guard match rankVenues [LMH "Odd" "amenity" "cafe" 25 none] (some stayEve) none with
+#guard match rankVenues [LMH "Odd" "amenity" "cafe" 25 none] (some stayEve) with
        | [c] => c.parts.hours == none && approx c.total 1.3046875 && c.nearField == false
        | _ => false
 -- Partial overlap interpolates between the closed and open weights.
-#guard match rankVenues [LMH "Half" "amenity" "bar" 25 (some 0.5)] (some stayEve) none with
+#guard match rankVenues [LMH "Half" "amenity" "bar" 25 (some 0.5)] (some stayEve) with
        | [c] => approx c.total 0.40468750000000009 && approxO c.parts.hours (some (-0.9))
        | _ => false
 
-/-! ### Mining + the shape term -/
+/-! ### The visits counted -/
 
--- The `startUnix` column ascends by 1000 so a cut can name a prefix exactly;
--- nothing below reads the values themselves except the as-of guards.
-private def attributed : List AttributedStay :=
-  [⟨"cafe", 1800, 10, 1000⟩, ⟨"cafe", 3600, 11, 2000⟩, ⟨"restaurant", 4800, 19, 3000⟩,
-   ⟨"restaurant", 5400, 20, 4000⟩, ⟨"restaurant", 300, 13, 5000⟩, ⟨"pharmacy", 400, 14, 6000⟩,
-   ⟨"hospital", 12000, 9, 7000⟩]
-private def priors : VenuePriors := minePriors attributed
-
-#guard priors.totalVisits == 7
-#guard priors.bySubtype.map (·.1) == ["cafe", "restaurant", "pharmacy", "hospital"]
-#guard priors.byCategory.map (·.1) == ["food", "errand", "institution"]
-#guard match lookupStats priors.bySubtype "cafe" with
-       | some s => s.visits == 2 && s.dwell == [0, 1, 1, 0] && s.hours.getD 10 0 == 1 && s.hours.getD 11 0 == 1
-       | none => false
-#guard match lookupStats priors.bySubtype "restaurant" with
-       | some s => s.visits == 3 && s.dwell == [1, 0, 2, 0]
-       | none => false
-#guard match lookupStats priors.byCategory "food" with
-       | some s => s.visits == 5 && s.dwell == [1, 1, 3, 0]
-       | none => false
--- A negative local hour wraps into the 24-hour ring.
-#guard match lookupStats (minePriors [⟨"cafe", 60, -3, 0⟩]).bySubtype "cafe" with
-       | some s => s.hours.getD 21 0 == 1
-       | none => false
-
-/-! ### As-of-the-day priors
-
-Re-aggregating the events with no cut must reproduce `minePriors` exactly, keys
-and order included, since `shapeScore` reads the key count. -/
-
-#guard priorsOfEvents (eventsOfAttributed attributed) == priors
-
--- A cut before everything is no evidence, not a crash.
-#guard (priorsAsOf (eventsOfAttributed attributed) 0).totalVisits == 0
-#guard (priorsAsOf (eventsOfAttributed attributed) 0).bySubtype == []
-
--- The cut is inclusive and reads the stay's start: at 3000 the third stay
--- counts, so `restaurant` appears with one visit and the universe is 2 keys.
-#guard (priorsAsOf (eventsOfAttributed attributed) 3000).totalVisits == 3
-#guard (priorsAsOf (eventsOfAttributed attributed) 3000).bySubtype.map (·.1)
-       == ["cafe", "restaurant"]
-#guard (priorsAsOf (eventsOfAttributed attributed) 2999).bySubtype.map (·.1) == ["cafe"]
-
--- The subtype universe shrinks with the cut, on purpose: a past day is scored
--- against the types known then. `hospital`, mined last, is absent before.
-#guard (priorsAsOf (eventsOfAttributed attributed) 6999).bySubtype.length == 3
-#guard priors.bySubtype.length == 4
-
--- The whole point, in one line: an early day does not see a later subtype.
-#guard lookupStats (priorsAsOf (eventsOfAttributed attributed) 5000).bySubtype "hospital" == none
-
--- The prior is what separates a meal-length evening restaurant from a pharmacy.
-#guard names (rankVenues [LM "Resto" "amenity" "restaurant" 32, LM "Pharm" "amenity" "pharmacy" 30]
-              (some stayEve) (some priors)) == ["Resto", "Pharm"]
-#guard match rankVenues [LM "Resto" "amenity" "restaurant" 32, LM "Pharm" "amenity" "pharmacy" 30]
-                        (some stayEve) (some priors) with
-       | r :: p :: [] => approx r.total 3.626532418744731 && approxO r.parts.shape (some 2.4465324187447317)
-                         && approx p.total 0.6327009549964218
-                         && approxO p.parts.shape (some (-0.5860490450035782))
-       | _ => false
--- An unseen subtype backs off to its category pool; a categoryless one to uniform.
-#guard match rankVenues [LM "Bar" "amenity" "bar" 30, LM "Wormhole" "amenity" "wormhole" 30]
-                        (some stayEve) (some priors) with
-       | b :: w :: [] => approxO b.parts.shape (some 1.113245196552383)
-                         && approxO w.parts.shape (some (-0.3629054936893685))
-       | _ => false
--- The load-bearing property: empty priors contribute exactly 0, everywhere.
-#guard match rankVenues [LM "Resto" "amenity" "restaurant" 30] (some stayEve) (some ⟨[], [], 0⟩) with
-       | [c] => c.parts.shape == some 0 && approx c.total 1.21875
-       | _ => false
--- `leisure` participates in the prior; `place` names an area and does not.
-#guard match rankVenues [LM "Park" "leisure" "park" 30, LM "Square" "place" "square" 30]
-                        (some stayEve) (some priors) with
-       | s :: p :: [] => s.landmark.name == "Square" && s.parts.shape == none
-                         && p.landmark.name == "Park" && approxO p.parts.shape (some (-0.3629054936893685))
-       | _ => false
-
-/-! ### `attributeStayVenue` -/
-
-#guard (attributeStayVenue [LM "Cafe" "amenity" "cafe" 10, LM "Shop" "shop" "books" 60]).map (·.name)
-       == some "Cafe"
--- The runner-up is inside the 20 m margin ⇒ ambiguous ⇒ trains nothing.
-#guard (attributeStayVenue [LM "Cafe" "amenity" "cafe" 10, LM "Shop" "shop" "books" 25]).isNone
-#guard (attributeStayVenue [LM "Cafe" "amenity" "cafe" 35, LM "Shop" "shop" "books" 90]).isNone
--- Both gates are inclusive at the boundary.
-#guard (attributeStayVenue [LM "Cafe" "amenity" "cafe" 30, LM "Shop" "shop" "books" 50]).map (·.name)
-       == some "Cafe"
-#guard (attributeStayVenue [LM "Cafe" "amenity" "cafe" 10, LM "Shop" "shop" "books" 30]).map (·.name)
-       == some "Cafe"
--- The margin is measured against the nearest differently-named venue, so a
--- duplicate mapping of the same place does not defeat attribution.
-#guard (attributeStayVenue [LM "Cafe" "amenity" "cafe" 10, LM "Cafe" "shop" "bakery" 12,
-                            LM "Other" "shop" "books" 80]).map (·.name) == some "Cafe"
-#guard (attributeStayVenue [LM "Park" "leisure" "park" 5]).isNone
-#guard (attributeStayVenue [LM "Post Box" "amenity" "post_box" 5]).isNone
-#guard (attributeStayVenue []).isNone
+private def visited : List PriorEvent :=
+  [⟨"cafe", 1000, 1, 10, 1⟩, ⟨"cafe", 2000, 2, 11, 0.5⟩, ⟨"pub", 2000, 2, 11, 0.5⟩, ⟨"restaurant", 9000, 2, 19, 1⟩]
+#guard (priorsOfEvents visited).totalVisits == 3
+#guard (priorsOfEvents visited).bySubtype.map (·.1) == ["cafe", "pub", "restaurant"]
+#guard match (priorsOfEvents visited).bySubtype with
+       | (_, s) :: _ => s.visits == 1.5 && s.dwell == [0, 1, 0.5, 0] && s.hours.getD 10 0 == 1 && s.hours.getD 11 0 == 0.5
+       | [] => false
+#guard (priorsOfEvents []).totalVisits == 0
+-- A day apart: the stays before it and after count, its own do not.
+#guard (priorsApart visited 2000 9000).totalVisits == 2
+#guard (priorsApart visited 2000 9000).bySubtype.map (·.1) == ["cafe", "restaurant"]
+#guard priorsApart visited 0 0 == priorsOfEvents visited
+-- Nor does a visit of another year.
+#guard (priorsApart visited (9000 + HABITS_REACH_S) (9001 + HABITS_REACH_S)).totalVisits == 1
 
 /-! ### `isLabelWorthyVenue` -/
 
 #guard isLabelWorthyVenue "amenity" 10
 #guard isLabelWorthyVenue "tourism" 10
 #guard isLabelWorthyVenue "shop" 10
--- `leisure` is a prior type but not a vote type: a park names an area, and
--- the two lists differ by exactly this entry.
+-- A park names an area.
 #guard !isLabelWorthyVenue "leisure" 10
 #guard !isLabelWorthyVenue "place" 1
 #guard !isLabelWorthyVenue "highway" 1

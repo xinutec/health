@@ -347,11 +347,29 @@ def carriedShare (p : SegmentEmission.Params) (walk : Emissions.ModePrior) (v : 
 
 private def FOOT : State := ⟨.walking, none, none⟩
 
-/-- `P(he was carried from minute t to the next)`: with a fix in both, that the
-    way is not at his own pace; within a gap, that the gap's is not, as far as a
-    train at its mean speed leaves no minute of it to spare: steps in the dark
-    are a change of trains wherever there was time for one. -/
-def carriedBetween (c : ModelContext) (t : Nat) : Float :=
+/-- How far (m) a step carries him as the crow flies, the mean over the recorded walks. -/
+def STEP_NET_M : Float := 0.6
+/-- Steps a minute at or above which a minute is walked, not pottered through. -/
+def WALKED_SPM : Float := 60
+/-- The fastest the lines' trains run (m/s). -/
+def TRAIN_TOP_MS : Float := 25
+
+/-- The minutes he walked between two fixes, minute `own` left out, and the way (m)
+    their steps carried him. -/
+def walkedBetween (c : ModelContext) (a b : Observation.Fix) (own : Nat) : Float × Float :=
+  let at_ := fun (ts : Int) => (Int.fdiv (ts - ((c.obs[0]?).map (·.ts)).getD ts) Observation.SECONDS_PER_MINUTE).toNat
+  (List.range (at_ b.ts - at_ a.ts - 1)).foldl (fun (n, m) i =>
+    let t := at_ a.ts + 1 + i
+    let k := ((c.obs[t]?).bind (·.cadence)).getD SEG_ZERO
+    if t == own || k < WALKED_SPM then (n, m) else (n + MIN_ONE, m + k * STEP_NET_M)) (SEG_ZERO, SEG_ZERO)
+
+/-- `P(he was carried from minute t to the next)`, as minute `own`'s steps ask it: with
+    a fix in both, that the way is not at his own pace; within a gap, that the gap's is
+    not, as far as a train at its mean speed leaves no minute of it to spare: steps in the
+    dark are a change of trains wherever there was time for one. What he walked in the
+    gap's other minutes gave a train no time, so it is asked of the rest alone too, unless
+    that is faster than the lines' trains run: such a rest is a stray fix's. -/
+def carriedBetween (c : ModelContext) (t own : Nat) : Float :=
   let share := carriedShare c.segEm.p (Emissions.priorOf c.priors FOOT)
   match pairSpan c.obs t with
   | some (v, _) => share v
@@ -359,16 +377,23 @@ def carriedBetween (c : ModelContext) (t : Nat) : Float :=
     | some a, some b =>
       if b.ts ≤ a.ts then SEG_ZERO else
       let seconds := Float.ofInt (b.ts - a.ts)
-      let v := FloatScore.haversineMeters a.lat a.lon b.lat b.lon / seconds * KMH_PER_MS
-      let spare := seconds / SECONDS_PER_MINUTE_F * (MIN_ONE - v / (c.priors .train).speedMean)
-      share v * max SEG_ZERO (MIN_ONE - max SEG_ZERO spare)
+      let wayM := FloatScore.haversineMeters a.lat a.lon b.lat b.lon
+      let carried := fun (v seconds : Float) =>
+        let spare := seconds / SECONDS_PER_MINUTE_F * (MIN_ONE - v / (c.priors .train).speedMean)
+        share v * max SEG_ZERO (MIN_ONE - max SEG_ZERO spare)
+      let all := carried (wayM / seconds * KMH_PER_MS) seconds
+      let (walked, onFoot) := walkedBetween c a b own
+      let rest := seconds - walked * SECONDS_PER_MINUTE_F
+      if walked == SEG_ZERO || rest ≤ SEG_ZERO then all else
+      let v := max SEG_ZERO (wayM - onFoot) / rest * KMH_PER_MS
+      if v > TRAIN_TOP_MS * KMH_PER_MS then all else max all (carried v rest)
     | _, _ => SEG_ZERO
 
 /-- How surely he was carried into a minute, and out of it. -/
 abbrev Carried := Float × Float
 
 def carriedAt (c : ModelContext) (t : Nat) : Carried :=
-  (if t == 0 then SEG_ZERO else carriedBetween c (t - 1), carriedBetween c t)
+  (if t == 0 then SEG_ZERO else carriedBetween c (t - 1) t, carriedBetween c t t)
 
 /-- Whether the way from minute `t` to the next is faster than he walks. -/
 def carriedOn (c : ModelContext) (t : Nat) : Bool :=
@@ -903,14 +928,22 @@ private def riding : SegmentEmission.Aboard := { through := ⟨0.735, 13.7⟩, o
 #guard driveSteps ⟨0.94, 15⟩ (Emissions.modePriors .driving) (0, 1) 50
   == Emissions.logCadencePdf 50 (Emissions.modePriors .driving)
 -- Four kilometres in the dark: over four minutes he rode it all; over fifteen
--- there was time to change trains.
+-- there was time to change trains, unless he walked twelve of them.
 private def segWalk : SegmentEmission.Params := { segNone with speedEps := [(.walking, 0.05)] }
-private def darkFor (min : Int) : ModelContext :=
+private def darkFor (min : Int) (walked : Nat := 0) (to : Float := 51.536) : ModelContext :=
   let row := fun (ts : Int) (at? : Option Float) => { obsTrain with
-    ts, gps := at?.map fun lat => ⟨lat, 0, 0, none⟩, prevGpsFix := some ⟨0, 51.5, 0⟩, nextGpsFix := some ⟨min * 60, 51.536, 0⟩ }
-  buildContext #[row 0 (some 51.5), row 60 none, row 120 none] jm places {} {} none segWalk
-#guard carriedBetween (darkFor 4) 1 > 0.95
-#guard carriedBetween (darkFor 15) 1 == 0
+    ts, gps := at?.map fun lat => ⟨lat, 0, 0, none⟩, prevGpsFix := some ⟨0, 51.5, 0⟩, nextGpsFix := some ⟨min * 60, to, 0⟩ }
+  buildContext (#[row 0 (some 51.5), row 60 none, row 120 none]
+    ++ (Array.range walked).map fun i => { row (180 + 60 * Int.ofNat i) none with cadence := some 110 }) jm places {} {} none segWalk
+#guard carriedBetween (darkFor 4) 1 1 > 0.95
+#guard carriedBetween (darkFor 15) 1 1 == 0
+#guard carriedBetween (darkFor 15 12) 1 1 > 0.95
+-- A walk in the dark carried him nowhere faster than he walks, and none carries him
+-- faster than a train.
+#guard carriedBetween (darkFor 60 57) 1 1 < 0.05
+#guard carriedBetween (darkFor 15 12 51.58) 1 1 == 0
+-- An express is aboard whatever he walked in it.
+#guard carriedBetween (darkFor 15 2 51.95) 1 1 > 0.95
 
 -- A pair at 27 km/h out of a ride is an arriving train's, out of a walk an
 -- outlier; from a walk into a ride it is a train that left at once.

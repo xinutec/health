@@ -4,6 +4,7 @@ import { BaseChartDirective } from "ng2-charts";
 import type { ChartConfiguration } from "chart.js";
 import type { SleepLog } from "../../services/health.service";
 import { ChartTheme, GRID, TICK, formatDay } from "../../chart-theme";
+import { nights } from "../dashboard/day-selection";
 
 @Component({
   selector: "app-sleep-chart",
@@ -36,7 +37,7 @@ export class SleepChartComponent {
   constructor() {
     effect(() => {
       const c = this.colours();
-      const main = this.sleep().filter((s) => s.is_main_sleep);
+      const main = nights(this.sleep());
       const toHours = (mins: number | null) => (mins ?? 0) / 60;
 
       this.chartData.set({

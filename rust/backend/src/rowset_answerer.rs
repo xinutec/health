@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 
 use crate::fold_payload::{bits, default_radius_m};
 use crate::lean::{self, Ask};
-use crate::tz_lookup::PolygonLookup;
 
 /// Line rows grouped by the feature bucket they came from.
 ///
@@ -109,10 +108,6 @@ pub struct OsmAnswerer<S: RowSource> {
     source: S,
 }
 
-/// The zone lookup, built once per process: `tzf-rs` takes ~190 ms to
-/// decompress its polygons.
-static ZONES: std::sync::OnceLock<PolygonLookup> = std::sync::OnceLock::new();
-
 /// Answering from a golden fixture's row set, complete by construction: it
 /// declines only where the capture recorded a decline.
 pub type RowSetAnswerer<'a> = OsmAnswerer<RowSetSource<'a>>;
@@ -160,7 +155,7 @@ impl<'a> OsmAnswerer<RowSetSource<'a>> {
 impl<S: RowSource> OsmAnswerer<S> {
     /// The venues near a point from this answerer's source. `source` stays
     /// private: the mirror may only be touched from a blocking thread
-    /// (`with_mirror_answerer`), and one built on a runtime worker aborts.
+    /// (`with_mirror`), and one built on a runtime worker aborts.
     pub fn nearby_landmarks(&mut self, lat: f64, lon: f64) -> Result<Option<Value>> {
         nearby_landmarks(&mut self.source, lat, lon)
     }
@@ -708,7 +703,7 @@ impl<S: RowSource> OsmAnswerer<S> {
             // The venue-local zone at a coordinate, from `tzf-rs`. No zone
             // (mid-ocean) is declined: "UTC" would be a claim.
             "tzAt" => {
-                let finder = ZONES.get_or_init(PolygonLookup::new);
+                let finder = crate::tz_lookup::shared();
                 match finder.zone(flat, flon) {
                     Some(tz) => Ok(Some(json!([lat, lon, tz]))),
                     None => Ok(None),
@@ -834,6 +829,7 @@ fn push_ways(out: &mut Vec<Value>, bucket: &str, answer: &Value) {
             "distanceM": g("distanceM"),
             // A road's limit as tagged, for the decoder's driving speed.
             "maxspeed": tag("maxspeed"),
+            "maxspeedConditional": tag("maxspeed:conditional"),
             "maxspeedAdvisory": tag("maxspeed:advisory"),
         }));
     }

@@ -95,6 +95,18 @@ private def parsePedFix (j : Json) : Except String Verified.Geo.WalkAnnotate.Ped
     | none => pure none
   return ⟨← (← nth a 0).getInt?, ← jBits (← nth a 1), ← jBits (← nth a 2), acc⟩
 
+/-- Where he was as the day began (`Observation.atMidnight`), from the env's
+`dayBefore`: `{mode, since, fix}`, the fix a row as in `displayFixes`. -/
+private def parseMidnight (j : Json) : Except String (Array Verified.Geo.WalkAnnotate.PedFix) := do
+  let .ok d := j.getObjVal? "dayBefore" | return #[]
+  if d.isNull then return #[]
+  let f ← parsePedFix (← d.getObjVal? "fix")
+  let before : Verified.Hsmm.Observation.DayBefore :=
+    ⟨← (← d.getObjVal? "mode").getStr?, ← (← d.getObjVal? "since").getInt?, ⟨f.ts, f.lat, f.lon, f.accuracy⟩⟩
+  let start ← (← j.getObjVal? "dayStartTs").getInt?
+  return ((Verified.Hsmm.Observation.atMidnight start before).map fun p =>
+    { ts := p.ts, lat := p.lat, lon := p.lon, accuracy := p.accuracyM }).toArray
+
 private def parseStep (j : Json) : Except String StepPoint := do
   let a ← j.getArr?
   return ⟨← (← nth a 0).getInt?, ← jBits (← nth a 1)⟩
@@ -270,12 +282,9 @@ private def parseVenueStats (j : Json) : Except String Verified.Geo.VenuePrior.V
     hours := (← (← optArr j "hours").mapM jBits).toList
   }
 
-/-- The mined visit-shape priors, or `none` when nothing is mined. Association
-lists in the encoder's order: `shapeScore` reads the subtype count off
-`bySubtype`. -/
-private def parseVenuePriors (j : Json) (key : String := "venuePriors") :
-    Except String (Option Verified.Geo.VenuePrior.VenuePriors) := do
-  match j.getObjVal? key with
+/-- His habits over every visit (`venueHabits`), or `none` when nothing is mined. -/
+private def parseHabits (j : Json) : Except String (Option Verified.Geo.VenuePrior.VenuePriors) := do
+  match j.getObjVal? "venueHabits" with
   | .error _ => pure none
   | .ok v =>
     if v.isNull then pure none else do
@@ -284,7 +293,6 @@ private def parseVenuePriors (j : Json) (key : String := "venuePriors") :
         return (← (← nth a 0).getStr?, ← parseVenueStats (← nth a 1))
       return some {
         bySubtype := (← (← optArr v "bySubtype").mapM pair).toList
-        byCategory := (← (← optArr v "byCategory").mapM pair).toList
         totalVisits := ← jBits (← v.getObjVal? "totalVisits")
       }
 
@@ -394,9 +402,9 @@ private structure Namer where
   landmarksAt : Float → Float → Array Verified.Geo.BestPlace.Poi
   geocodeAt : Float → Float → Int → Option Verified.Geo.BestPlace.Result
   stayCtx : Float → Float → Int → Int → String → List (Nat × Nat) × Int
-  priors : Option Verified.Geo.VenuePrior.VenuePriors
-  /-- His habits over every visit, for the habit rule (`venueHabits`). -/
+  /-- His habits over every visit (`venueHabits`). -/
   habits : Option Verified.Geo.VenuePrior.VenuePriors := none
+  waysAt : Float → Float → Array Verified.Geo.RefineMode.NearbyWay
 
 private def namerOf (j : Json) : Except String Namer := do
   return {
@@ -410,8 +418,9 @@ private def namerOf (j : Json) : Except String Namer := do
       askRow "reverseGeocode" s!"{lat.toBits}|{lon.toBits}|{zoom}" entryGeo
     stayCtx := fun lat lon s e tz =>
       askRow "bestPlace" s!"{lat.toBits}|{lon.toBits}|{s}|{e}|{tz}" entryPlace
-    priors := ← parseVenuePriors j
-    habits := ← parseVenuePriors j "venueHabits"
+    habits := ← parseHabits j
+    waysAt := fun lat lon =>
+      askRow "nearbyWays" (k2 lat lon) (entry2 (fun v => do (← v.getArr?).mapM parseWay))
   }
 
 /-- One naming's input in the shape `verified_cli serve` mode `bestplace`
@@ -420,7 +429,7 @@ question the fold asked. Floats cross as plain numbers there. -/
 private def placeInputJson (pois : List Verified.Geo.BestPlace.Poi)
     (geo : Int → Option Verified.Geo.BestPlace.Result) (samples : List (Nat × Nat))
     (stay : Option Verified.Geo.VenuePrior.StayShape)
-    (priors : Option Verified.Geo.VenuePrior.VenuePriors) (slept : Bool) : String :=
+    (habits : Option Verified.Geo.VenuePrior.VenuePriors) (slept : Bool) (road : Unit → Option String) : String :=
   let optS := fun (o : Option String) => match o with | none => Json.null | some v => Json.str v
   let addr := fun (a : Verified.Geo.Enrich.Address) => Json.mkObj
     [("amenity", optS a.amenity), ("tourism", optS a.tourism), ("leisure", optS a.leisure),
@@ -449,11 +458,14 @@ private def placeInputJson (pois : List Verified.Geo.BestPlace.Poi)
       | none => Json.null
       | some st => Json.mkObj [("startUnix", Lean.toJson st.startUnix), ("endUnix", Lean.toJson st.endUnix),
                                ("localHour", Lean.toJson st.localHour)]),
-    ("priors", match priors with
+    ("habits", match habits with
       | none => Json.null
-      | some pr => Json.mkObj [("bySubtype", pairs pr.bySubtype), ("byCategory", pairs pr.byCategory),
-                               ("totalVisits", Lean.toJson pr.totalVisits)]),
-    ("slept", Json.bool slept)]).compress
+      | some h => Json.mkObj [("bySubtype", pairs h.bySubtype), ("totalVisits", Lean.toJson h.totalVisits)]),
+    ("slept", Json.bool slept), ("road", optS (road ()))]).compress
+
+/-- The nearest road with a name (`BestPlace.Reads.road`). -/
+private def Namer.road (n : Namer) (lat lon : Float) (_ : Unit) : Option String :=
+  (Verified.Geo.Enrich.nearestRoad (n.waysAt lat lon)).bind (·.name)
 
 /-- Name one coordinate. `stay` is `(startUnix, endUnix, tz)` when there is a
 window to weigh. The stay-context lookup sits inside `Option.map`, so a naming
@@ -469,10 +481,16 @@ private def Namer.name (n : Namer) (lat lon : Float) (stay : Option (Int × Int 
   -- The dump is inert without `LEAN_DUMP_DIR`; with it, the geocode table
   -- is read at both zooms, which may ask the host a zoom the chain would not.
   DayEntry.Host.dump "place"
-    (fun _ => placeInputJson pois (n.geocodeAt lat lon) samples shape n.priors slept)
+    (fun _ => placeInputJson pois (n.geocodeAt lat lon) samples shape n.habits slept (n.road lat lon))
     (Verified.Geo.BestPlace.resolve
-      { landmarks := pois, geocode := n.geocodeAt lat lon, samples := samples, habits := n.habits }
-      shape n.priors slept)
+      { landmarks := pois, geocode := n.geocodeAt lat lon, samples := samples, habits := n.habits
+        road := n.road lat lon }
+      shape slept)
+
+/-- The street at one coordinate, whatever stands on it. -/
+private def Namer.street (n : Namer) (lat lon : Float) : Option String :=
+  (Verified.Geo.BestPlace.resolve
+    { landmarks := [], geocode := n.geocodeAt lat lon, road := n.road lat lon } none false).map (·.label)
 
 private def parseChain (j : Json) (segs : Array Seg)
     (points : Array Shed.PointF) (display : Array Verified.Geo.WalkAnnotate.PedFix) :
@@ -493,9 +511,8 @@ private def parseChain (j : Json) (segs : Array Seg)
     -- Injected: the bracket is two `presence_log` reads and a `focus_places`
     -- centroid, from the database, which the fold cannot ask for.
     bracketPlace := (j.getObjValAs? String "bracketPlace").toOption
-    -- `bestPlace` for a place slept at, composed with `placeLabel`, computed
-    -- here. No stay window: the sleep attribution asks about a centroid, not
-    -- about a visit.
+    -- `BestPlace.resolve` for a place slept at. No stay window: the sleep
+    -- attribution asks about a centroid, not about a visit.
     sleepPlace := fun lat lon => (namer.name lat lon none true).map (·.label)
   }
 
@@ -580,8 +597,7 @@ private def parseEnv (j : Json) : Except String Env := do
   -- Bound rather than inlined: the Kalman track is both an `Env` field and the
   -- window the re-enrichment closure samples, and those must be the same series.
   let pts ← (← optArr j "points").mapM parsePointF
-  let waysAt := fun lat lon =>
-    askRow "nearbyWays" (k2 lat lon) (entry2 (fun v => do (← v.getArr?).mapM parseWay))
+  let waysAt := namer.waysAt
   -- `enrichMovingSegment` reads only the city fields, so the full response is
   -- narrowed here rather than at the table.
   let geocodeAt := fun (lat lon : Float) (zoom : Int) =>
@@ -735,10 +751,8 @@ def stateJson (s : Verified.Geo.DayState.DayState) : Json :=
     ("mode", Json.str s.mode), ("place", jOptS s.place), ("city", jOptS s.city),
     ("placeSource", jOptS s.placeSource),
     -- How often the rule that named `place` has been right.
-    ("placeConfidenceKey", jOptS (s.placeSource.bind fun src =>
-      Verified.Geo.NameConfidence.key src s.placeShare)),
-    ("placeConfidence", match s.placeSource.bind fun src =>
-        Verified.Geo.NameConfidence.key src s.placeShare with
+    ("placeConfidenceKey", jOptS (s.placeSource.bind Verified.Geo.NameConfidence.key)),
+    ("placeConfidence", match s.placeSource.bind Verified.Geo.NameConfidence.key with
       | some k => Lean.toJson (Verified.Geo.NameConfidence.shown k s.placeShare)
       | none => Json.null),
     ("placeShare", match s.placeShare with | some p => Lean.toJson p | none => Json.null),
@@ -782,6 +796,9 @@ private def episodeJson (e : Verified.Geo.EpisodeGeometry.Episode) : Json :=
 def MS_TO_KMH : Float := 3.6
 
 def ZERO_F : Float := 0
+
+/-- A step row counts the minute it opens. -/
+def STEP_ROW_S : Int := 60
 
 /-- `Seg`'s defaults, built once: its Float defaults are literals. -/
 def HEAD_SEG : Seg := { startTs := 0, endTs := 0, mode := "" }
@@ -852,6 +869,81 @@ private def aboard : Array Verified.Geo.PlaceOverride.HmmSeg :=
 -- No fixes to read a speed from: kept.
 #guard (joinRidesAcrossAboardWalks aboard #[]).size == 3
 
+/-- A walk's fixes without the strays: one he can have walked neither to nor from, both
+accuracies granted (`WalkAnnotate.walkable`), names no road of his. After a long silence it
+would name the walk, being held the longest. -/
+def walkedFixes (pts : Array Verified.Geo.SegmentMerge.AccFix) :
+    Array Verified.Geo.SegmentMerge.AccFix :=
+  let onFoot := fun (a b : Verified.Geo.SegmentMerge.AccFix) =>
+    let ped := fun (p : Verified.Geo.SegmentMerge.AccFix) =>
+      ({ ts := p.ts, lat := p.lat, lon := p.lon, accuracy := if p.acc > ZERO_F then some p.acc else none } :
+        Verified.Geo.WalkAnnotate.PedFix)
+    Verified.Geo.WalkAnnotate.walkable (ped a) (ped b)
+  (pts.zipIdx.filter fun (p, i) => match (if i == 0 then none else pts[i - 1]?), pts[i + 1]? with
+    | some a, some b => onFoot a p || onFoot p b
+    | _, _ => true).map (·.1)
+
+/-- How much of the way (m) between the last fix before `[a, b)` and the first after it
+neither their accuracies nor his steps between them explain; `none` without both. `pts` are
+in time order. -/
+def unexplainedM (pts : Array Verified.Geo.SegmentMerge.AccFix) (steps : Array StepPoint)
+    (a b : Int) : Option Float := do
+  let before ← (pts.filter (·.ts < a)).back?
+  let after ← pts.find? (·.ts ≥ b)
+  let walked := steps.foldl (fun n s =>
+    if s.ts + STEP_ROW_S > before.ts && s.ts < after.ts then n + s.steps else n) ZERO_F
+  return Verified.Hsmm.FloatScore.haversineMeters before.lat before.lon after.lat after.lon
+    - before.acc - after.acc - Verified.Hsmm.Assemble.STEP_NET_M * walked
+
+/-- A ride on the road that took him nowhere is where he stood: indoors the phone strays
+and comes back, and at a counter there are no steps to say so. Of the 55 on record nothing
+of the way is left for six, 480 m and more for the others. Beside a stay it is part of the
+stay, else a stop of its own; second, when those stops begin. -/
+def standWhereNoRide (hmm : Array Verified.Geo.PlaceOverride.HmmSeg)
+    (pts : Array Verified.Geo.SegmentMerge.AccFix) (steps : Array StepPoint) :
+    Array Verified.Geo.PlaceOverride.HmmSeg × Array Int := Id.run do
+  let mut out : Array Verified.Geo.PlaceOverride.HmmSeg := #[]
+  let mut stood : Array Int := #[]
+  -- Where the segment after a dropped ride begins, when it takes the ride's time.
+  let mut from_ : Option Int := none
+  for (h, i) in hmm.zipIdx do
+    let h := match from_ with | some t => { h with startTs := t } | none => h
+    from_ := none
+    let nowhere := h.mode == "driving"
+      && (unexplainedM pts steps (h.leftTs.getD h.startTs) (h.arrivedTs.getD h.endTs)).any (· ≤ ZERO_F)
+    if !nowhere then out := out.push h; continue
+    let stay := fun (s : Verified.Geo.PlaceOverride.HmmSeg) => s.mode == "stationary"
+    match out.back?.filter fun p => stay p && p.endTs == h.startTs with
+    | some prev => out := out.pop.push { prev with endTs := h.endTs }
+    | none =>
+      if hmm[i + 1]?.any fun n => stay n && n.startTs == h.endTs then from_ := some h.startTs
+      else
+        out := out.push { startTs := h.startTs, endTs := h.endTs, mode := "stationary" }
+        stood := stood.push h.startTs
+  return (out, stood)
+
+private def acc (ts : Int) (lat : Float) (acc : Float := 10) : Verified.Geo.SegmentMerge.AccFix := ⟨ts, lat, -0.1, acc⟩
+-- One fix seven kilometres off in twenty minutes is not on his way.
+#guard (walkedFixes #[acc 0 51.6, acc 60 51.601, acc 1400 51.54 157, acc 2800 51.6]).map (·.ts) == #[0, 60, 2800]
+private def errand (mode : String) : Array Verified.Geo.PlaceOverride.HmmSeg :=
+  #[{ startTs := 0, endTs := 600, mode := "walking" }, { startTs := 600, endTs := 780, mode := "driving" },
+    { startTs := 780, endTs := 1200, mode }]
+-- 190 m in his 370 steps: he stood there three minutes.
+#guard (standWhereNoRide (errand "walking") #[acc 480 51.5, acc 800 51.5017] #[⟨480, 185⟩, ⟨540, 185⟩]).map
+  (·.map (·.mode)) id == (#["walking", "stationary", "walking"], #[600])
+-- The same way without a step between sharp fixes, and a kilometre: a ride.
+#guard (standWhereNoRide (errand "walking") #[acc 590 51.5, acc 790 51.5017] #[]).1.map (·.mode)
+  == #["walking", "driving", "walking"]
+#guard (standWhereNoRide (errand "walking") #[acc 480 51.5, acc 800 51.509] #[⟨480, 185⟩, ⟨540, 185⟩]).1.map (·.mode)
+  == #["walking", "driving", "walking"]
+-- Between fixes good to 150 m it is the phone's.
+#guard (standWhereNoRide (errand "walking") #[acc 590 51.5 150, acc 790 51.5017 126] #[]).1.map (·.mode)
+  == #["walking", "stationary", "walking"]
+-- Beside a stay it is the stay's; without a fix on one side nothing is said.
+#guard (standWhereNoRide (errand "stationary") #[acc 590 51.5, acc 790 51.5] #[]).map
+  (·.map fun h => (h.startTs, h.endTs, h.mode)) id == (#[(0, 600, "walking"), (600, 1200, "stationary")], #[])
+#guard (standWhereNoRide (errand "stationary") #[acc 590 51.5] #[]).1.size == 3
+
 /-- The decoder's segments with each ride from when it left to when it arrived,
 to the second, and its neighbours up to there. The head's segments and every pass
 that reads the decode take these, so no two readers disagree about where a ride
@@ -898,6 +990,9 @@ def decoderSegs (hmm : Array Verified.Geo.PlaceOverride.HmmSeg)
       else (some (w.foldl (· + ·.lat) ZERO_F / n), some (w.foldl (· + ·.lon) ZERO_F / n))
     { HEAD_SEG with
       startTs, endTs, mode, wayName, place
+      -- The only place the decoder names is a station: the train's, which the
+      -- nearest one on the map need not be (King's Cross has two).
+      placeSource := place.map fun n => ⟨n, "station", centre.1.bind fun la => centre.2.map (la, ·)⟩
       avgSpeed := if dur > ZERO_F then path / dur * MS_TO_KMH else ZERO_F
       pointCount := w.size
       centroidLat := centre.1
@@ -954,7 +1049,13 @@ def dayResult (j : Json) : Json :=
     let rideUnderWay := ((← optArr envJson "hmmDecode").back?).any fun h =>
       (h.getObjValAs? Bool "underWay").toOption == some true
         && (h.getObjValAs? String "mode").toOption == some "train"
-    let hmmDecode := atRideTimes (joinRidesAcrossAboardWalks env.hmmDecode env.points)
+    let accOf : Std.HashMap Int Float := env.rawFixes.foldl (fun m f =>
+      match f.accuracy with | some a => m.insert f.ts a | none => m) {}
+    let accFixes : Array Verified.Geo.SegmentMerge.AccFix := env.points.map fun p =>
+      { ts := p.ts, lat := p.lat, lon := p.lon, acc := accOf.getD p.ts 0 }
+    let (hmmDecode, stood) := standWhereNoRide
+      (joinRidesAcrossAboardWalks env.hmmDecode env.points) accFixes env.steps
+    let hmmDecode := atRideTimes hmmDecode
     let env := { env with hmmDecode }
     let segs := decoderSegs env.hmmDecode env.points env.hsmmPlaces
     let namer ← namerOf envJson
@@ -968,14 +1069,18 @@ def dayResult (j : Json) : Json :=
         tzAt := env.tzAt }
     let enrichPlaces := (← (← optArr envJson "enrichPlaces").mapM parseNamedPlace).toList
     let sleeps := (← (← optArr envJson "rawSleep").mapM parseRawSleep).toList.map fun w => (w.startTs, w.endTs)
-    -- The carved-stop namer, over the day's reads and mined places.
-    let env := { env with
-      nameStay := fun seg =>
-        Verified.Geo.EnrichFold.nameStay enrichReads
-          { hr := env.hr.map fun h => ⟨h.ts, h.bpm⟩
-            steps := (env.steps.map fun s => ⟨s.ts, s.steps⟩).toList
-            sleeps }
-          enrichPlaces env.displayFixes none seg }
+    let midnight ← parseMidnight envJson
+    -- The stay namer, over the day's reads and the mined places it may use. A stay
+    -- without a fix or a place of its own is where the day before left him.
+    let nameStay := fun (places : List Verified.Geo.StayEnrich.NamedPlace) (seg : Seg) =>
+      let known := seg.centroidLat.isSome
+        || env.displayFixes.any fun p => p.ts ≥ seg.startTs && p.ts ≤ seg.endTs
+      Verified.Geo.EnrichFold.nameStay enrichReads
+        { hr := env.hr.map fun h => ⟨h.ts, h.bpm⟩
+          steps := (env.steps.map fun s => ⟨s.ts, s.steps⟩).toList
+          sleeps }
+        places (if known then env.displayFixes else midnight) none seg
+    let env := { env with nameStay := nameStay enrichPlaces }
     -- Under the head, the train legs the decoder's chain named nothing on (a
     -- mainline or foreign ride) take the cascade's rail-run label, one leg at a
     -- time; the named legs and the changes between them stay as decoded.
@@ -988,15 +1093,25 @@ def dayResult (j : Json) : Json :=
         segs env.points env.railStops)
     -- The stays take only the enrichment stage's naming (`nameStay`); the
     -- decoder's places then override, and a stay that arrived named keeps it.
+    -- A stop the decoder took for a ride has the phone's word against it for where
+    -- it was: it shows its street, and no shop.
+    let streetOf := fun (s : Seg) =>
+      let label := do
+        let (lat, lon) ← Verified.Geo.EnrichFold.centreOf
+          (env.displayFixes.filter fun p => p.ts ≥ s.startTs && p.ts ≤ s.endTs)
+        namer.street lat lon
+      { s with place := label }
     let nameStays : Verified.Geo.PassFold.Pass := ("nameStays", fun segs =>
-      segs.map fun s => if s.mode == "stationary" && s.place.isNone then env.nameStay s else s)
+      segs.map fun s => if s.mode != "stationary" || s.place.isSome then s
+        else if stood.contains s.startTs then streetOf s else env.nameStay s)
     -- A walk or a drive takes its roads and city from the enrichment stage's
     -- moving branch, run over its own fixes, and nothing else of it: that
     -- branch also refines the mode, and under the head the decoder's stands.
     let nameMoves : Verified.Geo.PassFold.Pass := ("nameMoves", fun segs =>
       segs.map fun s =>
         if s.mode != "walking" && s.mode != "driving" then s else
-        let pts := (env.points.filter fun p => p.ts ≥ s.startTs && p.ts ≤ s.endTs).map fun p =>
+        let own := accFixes.filter fun p => p.ts ≥ s.startTs && p.ts ≤ s.endTs
+        let pts := (if s.mode == "walking" then walkedFixes own else own).map fun p =>
           ({ ts := p.ts, lat := p.lat, lon := p.lon } : Verified.Geo.Enrich.Pt)
         let named := match Verified.Geo.Enrich.enrichMovingSegment enrichReads.ways enrichReads.geocode s pts with
           | some e => { s with wayName := e.wayName, city := e.city }
@@ -1016,16 +1131,22 @@ def dayResult (j : Json) : Json :=
     -- A moving stretch between two stays at one place that never left it is
     -- that stay (`absorbMoveInsidePlace`). After the decoder's places land, since
     -- a dark stay is named by `hsmmOverride`.
-    let accOf : Std.HashMap Int Float := env.rawFixes.foldl (fun m f =>
-      match f.accuracy with | some a => m.insert f.ts a | none => m) {}
-    let accFixes : Array Verified.Geo.SegmentMerge.AccFix := env.points.map fun p =>
-      { ts := p.ts, lat := p.lat, lon := p.lon, acc := accOf.getD p.ts 0 }
     let darkMove : Verified.Geo.PassFold.Pass := ("moveInsidePlace", fun segs =>
       Verified.Geo.SegmentMerge.absorbMoveInsidePlace segs accFixes)
+    -- A stop carved out of a walk at Home or Work is that stay's beginning or end,
+    -- absorbed above. Where he walks on from it the decoder, which knows those two,
+    -- read no stay there: it is named without them.
+    let notHome : Verified.Geo.PassFold.Pass := ("stopNotHome", fun segs => segs.mapIdx fun i s =>
+      let same := fun (n : Option Seg) => n.any fun n =>
+        Verified.Geo.SegmentMerge.effectiveMode n == "stationary" && Verified.Geo.SegmentMerge.samePlace n s
+      if !s.refinedKinds.contains "walk-dwell" || !(s.place == some "Home" || s.place == some "Work")
+          || (i > 0 && same segs[i - 1]?) || same segs[i + 1]? then s
+      else nameStay (enrichPlaces.filter fun p => p.displayName != some "Home" && p.displayName != some "Work")
+        { s with place := none, placeSource := none, focusPlaceId := none })
     let tail := Verified.Geo.PassFold.passes env
     let tail := match tail.findIdx? (·.1 == "hsmmOverride") with
-      | some k => tail.insertIdx! (k + 1) darkMove
-      | none => tail.push darkMove
+      | some k => (tail.insertIdx! (k + 1) darkMove).insertIdx! (k + 2) notHome
+      | none => (tail.push darkMove).push notHome
     -- A pause of a minute or two between two walks is part of one walk
     -- (`mergePausesInWalks`), before the walks are named, so the joined walk is
     -- named once from all its fixes.
@@ -1037,6 +1158,8 @@ def dayResult (j : Json) : Json :=
     -- could compare different segment lists without saying so.
     let chain ← parseChain envJson out env.points env.displayFixes
     let (states, episodes) := DayEntry.Host.timed "dayChain" fun _ => Verified.Geo.DayChain.dayChain chain
+    let states := Verified.Geo.ServedJourneys.withoutSharedLines Verified.Hsmm.Assemble.KNOWN_LINES
+      env.railStops states
     let states := if rideUnderWay then Verified.Geo.ServedJourneys.markUnderWay states else states
     let base := [
       -- The decoder's segments as the fold received them, before the tail.

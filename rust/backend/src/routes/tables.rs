@@ -481,8 +481,17 @@ pub async fn sleep_stages(
     }
 }
 
-/// The stage query as a zero-arg macro, so `rows_check` shares the literal and
-/// `DL-SQLX-SCHEMA-TRUTH` still checks it (a `const` is opaque to the lint).
+/// A date's night. This and the stage query are zero-arg macros, so `rows_check`
+/// shares the literals and `DL-SQLX-SCHEMA-TRUTH` still checks them (a `const` is
+/// opaque to the lint).
+macro_rules! sql_night {
+    () => {
+        "SELECT log_id FROM sleep WHERE user_id = ? AND date = ? AND is_main_sleep = 1 \
+         ORDER BY minutes_asleep DESC LIMIT 1"
+    };
+}
+pub(crate) use sql_night;
+
 macro_rules! sql_sleep_stages {
     () => {
         "SELECT COALESCE(ts_utc, CONVERT_TZ(ts, tz, 'UTC')) AS ts_utc, stage, \
@@ -500,15 +509,12 @@ async fn sleep_stages_run(st: &AppState, session: &UserSession, p: DateParams) -
         return Ok(empty());
     }
 
-    // No ORDER BY: a day with two rows flagged main sleep is bad data that no
-    // sort would make right.
-    let log = sqlx::query(
-        "SELECT log_id FROM sleep WHERE user_id = ? AND date = ? AND is_main_sleep = 1 LIMIT 1",
-    )
-    .bind(&session.user_id)
-    .bind(&date)
-    .fetch_optional(&st.pool)
-    .await?;
+    // The longest: Google marks a nap main too.
+    let log = sqlx::query(sql_night!())
+        .bind(&session.user_id)
+        .bind(&date)
+        .fetch_optional(&st.pool)
+        .await?;
     let Some(log) = log else {
         return Ok(empty());
     };

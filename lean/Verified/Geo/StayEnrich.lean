@@ -18,16 +18,18 @@ moving one). The cascade, in order:
    {@link HOME_WORK_REACH_SIGMA}σ of it; "Stay" is a clustering bucket and falls
    through.
 4. Any other winner is named by the resolver ({@link Verified.Geo.BestPlace.resolve})
-   where he was, or at the stored centroid for a night at a residence.
+   where he was, or at the stored centroid for a stay at a residence.
 5. No winner: the resolver where he was.
 
-The resolver is told whether he `slept` there: a night, or a stay at a residence.
+The resolver is told whether he `slept` there: a night, a stay at a residence, or
+one where he slept that very night.
 
 The learned place does not pull the position: a place holds every earlier visit
 nearby, so a blend with it put a stay further from the confirmed venue, and
-moved its name whenever the places were mined again. A night at a residence keeps
-the stored centroid, since a night's indoor fixes scatter; a daytime visit there
-is named like any other.
+moved its name whenever the places were mined again. A stay at a residence keeps
+the stored centroid: a night's indoor fixes scatter, and a flat between two streets
+is in one of them, its evening as its night. A visit further off is named like any
+other.
 
 No new shell: the tz lookup is the fold's `tzAt`, and `localSolarHour` is
 longitude arithmetic on the epoch. The solar arithmetic is UNPROVEN, pinned by
@@ -36,7 +38,7 @@ the `#guard`s.
 
 namespace Verified.Geo.StayEnrich
 
-open Verified.Geo.SegmentMerge (Seg ResolvedPlace)
+open Verified.Geo.SegmentMerge (Seg ResolvedPlace HERE_M)
 open Verified.Geo.TubeHop (NearbyStation)
 
 /-! ## Local solar time -/
@@ -98,11 +100,6 @@ about 100 m) but two at 197 and 199: a halt in the station next to Work
 (`fits/instruments/venue/intentfar.py`). A night is there however few its fixes. -/
 def HOME_WORK_REACH_SIGMA : Float := 1.2
 
-/-- How near a residence a stay is there: the confirmed stays at a place he
-sleeps at lie within 39 m of it, the ones elsewhere from 82 m
-(`fits/instruments/venue/nearbed.py`). -/
-def HERE_M : Float := 50
-
 /-- A mined `focus_places` row as this branch reads it: the scorer's fields plus
 the two the cascade branches on, one record since both are read together. -/
 structure NamedPlace where
@@ -116,7 +113,7 @@ bound: choosing the coordinate is this module's decision, answering is not. -/
 structure Reads where
   /-- `osm.nearbyStations(lat, lon, radiusM)`. -/
   stations : Float → Float → Float → Array NearbyStation
-  /-- The resolver composed with `placeLabel` and `extractCity`. `withStay` is
+  /-- The resolver (`BestPlace.resolve`). `withStay` is
   false for the alight and Home/Work arms, which ask a different question and so
   must not share a key with the others. -/
   place : (lat : Float) → (lon : Float) → (slept : Bool) → (withStay : Bool) →
@@ -128,6 +125,8 @@ structure Biom where
   steps : List Verified.Geo.BiometricCoherence.StepPoint := []
   /-- His recorded sleeps, `(start, end)`. -/
   sleeps : List (Int × Int) := []
+  /-- Where he was in the nights among them that this day holds. -/
+  beds : List (Float × Float) := []
   deriving Inhabited
 
 /-! ## The branch -/
@@ -164,6 +163,9 @@ def enrichStay (reads : Reads) (biom : Biom) (places : List NamedPlace)
     let intent := fun (p : NamedPlace) => p.displayName == some "Home" || p.displayName == some "Work"
     let winner := winner.filter fun p => !intent p || isSleepWindow
       || awayBy p < HOME_WORK_REACH_SIGMA * Verified.Geo.PlacePrior.effectiveSigmaM p.cand
+    -- Where he slept this very night he is at his bed by day too: the places are
+    -- mined of the last half year, and a flat he left before that is none of them.
+    let bed := biom.beds.find? fun (la, lo) => Verified.Hsmm.FloatScore.haversineMeters cLat cLon la lo ≤ HERE_M
     match winner with
     | some wp =>
       let placeLat := wp.cand.centroidLat
@@ -175,13 +177,11 @@ def enrichStay (reads : Reads) (biom : Biom) (places : List NamedPlace)
                      placeSource := wp.displayName.map fun n => ⟨n, n.toLower, some (placeLat, placeLon)⟩ }
           (reads.place placeLat placeLon true false)
       else
-        let isResidential := wp.sleepHours ≥ RESIDENCE_SLEEP_THRESHOLD_H
         -- 4. Named by the resolver. The election reaches past the place, so he is at
         -- the residence only within `HERE_M`.
-        let slept := isSleepWindow || (isResidential && awayBy wp ≤ HERE_M)
-        let (askLat, askLon) :=
-          if isResidential && isSleepWindow then (placeLat, placeLon) else (cLat, cLon)
-        match reads.place askLat askLon slept true with
+        let atBed := wp.sleepHours ≥ RESIDENCE_SLEEP_THRESHOLD_H && (isSleepWindow || awayBy wp ≤ HERE_M)
+        let (askLat, askLon) := if atBed then (placeLat, placeLon) else bed.getD (cLat, cLon)
+        match reads.place askLat askLon (isSleepWindow || atBed || bed.isSome) true with
         | none => seg
         | some p =>
           withCity
@@ -191,9 +191,10 @@ def enrichStay (reads : Reads) (biom : Biom) (places : List NamedPlace)
             (some p)
     | none =>
       -- 5b. Somewhere new.
-      match reads.place cLat cLon isSleepWindow true with
+      let (askLat, askLon) := bed.getD (cLat, cLon)
+      match reads.place askLat askLon (isSleepWindow || bed.isSome) true with
       | none => seg
-      | some p => withCity { seg with place := some p.label, placeSource := some ⟨p.label, p.source, some (cLat, cLon)⟩
+      | some p => withCity { seg with place := some p.label, placeSource := some ⟨p.label, p.source, some (askLat, askLon)⟩
                                       placeKind := some (p.category, p.type_), placeShare := p.share } (some p)
 
 /-! ## Guards
@@ -327,11 +328,11 @@ private def farHome : NamedPlace := { home with cand := cand 1 (LAT + 200 / 1111
 -- 4 asks where he was: a cafe 0.002° north of the stay does not pull it…
 private def cafeNorth : NamedPlace := { cafe with cand := cand 7 (LAT + 0.002) LON 40 }
 #guard (run spy [cafeNorth]).place == some "51.520|-0.130|false|true"
--- …and a residence by day is asked about at the fixes like any other winner,
--- as a place slept at only where he was at it, not at the café 222 m off…
+-- …and a residence by day is asked about at the place, as one slept at, only where
+-- he was at it, not at the café 222 m off…
 private def residNorth : NamedPlace := { resid with cand := cand 8 (LAT + 0.002) LON 40 }
 #guard (run spy [residNorth]).place == some "51.520|-0.130|false|true"
-#guard (run spy [{ resid with cand := cand 8 (LAT + 0.0004) LON 40 }]).place == some "51.520|-0.130|true|true"
+#guard (run spy [{ resid with cand := cand 8 LAT (LON + 0.0006) 40 }]).place == some "51.520|-0.129|true|true"
 -- …while a night at it is asked about at the place, however tight the fixes.
 #guard (enrichStay spy {} [residNorth] none { stay with startTs := 0, endTs := 6 * 3600 } LAT LON).place
   == some "51.522|-0.130|true|true"
@@ -351,6 +352,11 @@ private def residNorth : NamedPlace := { resid with cand := cand 8 (LAT + 0.002)
 -- …and so was one overnight.
 #guard (enrichStay spy {} [] none { stay with startTs := 0, endTs := 3600 } LAT LON).place
   == some "51.520|-0.130|true|true"
+
+-- An afternoon 41 m from where he slept that night is at that bed; one 222 m off is not.
+#guard (enrichStay spy { beds := [(LAT, LON + 0.0006)] } [] none stay LAT LON).place == some "51.520|-0.129|true|true"
+#guard (enrichStay spy { beds := [(LAT + 0.002, LON)] } [] none stay LAT LON).place == some "51.520|-0.130|false|true"
+#guard (enrichStay spy { beds := [(LAT, LON + 0.0006)] } [cafe] none stay LAT LON).place == some "51.520|-0.129|true|true"
 
 -- A resolver with no answer leaves the segment unnamed rather than naming it
 -- something empty.

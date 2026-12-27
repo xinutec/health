@@ -498,11 +498,11 @@ async fn load_recovery(
     .bind(since)
     .fetch_all(&st.pool)
     .await?;
-    // Main sleep only. A nap counted as the night would drag the baseline
-    // down and read as a bad night's sleep.
+    // The longest main sleep of a date: Google marks a nap main too, and one
+    // counted as the night would read as a bad night's sleep.
     let sleep_rows = sqlx::query(
-        "SELECT date, minutes_asleep AS v FROM sleep \
-         WHERE user_id = ? AND date >= ? AND is_main_sleep = 1",
+        "SELECT date, MAX(minutes_asleep) AS v FROM sleep \
+         WHERE user_id = ? AND date >= ? AND is_main_sleep = 1 GROUP BY date",
     )
     .bind(user)
     .bind(since)

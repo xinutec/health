@@ -213,7 +213,7 @@ pub enum Misses {
 pub struct MirrorSource {
     pool: MySqlPool,
     /// The runtime this blocks on, captured by the caller (see
-    /// [`with_mirror_answerer`]).
+    /// [`with_mirror`]).
     handle: tokio::runtime::Handle,
     /// The clock, owned by the host. Lean's staleness rule takes it as an
     /// argument so that the decision does not depend on when it was asked.
@@ -256,7 +256,7 @@ impl Drop for MirrorSource {
 }
 
 impl MirrorSource {
-    /// ⚠ Call from a blocking thread only ([`with_mirror_answerer`]): a query
+    /// ⚠ Call from a blocking thread only ([`with_mirror`]): a query
     /// reached from a runtime worker aborts the process.
     pub fn new(pool: MySqlPool, handle: tokio::runtime::Handle, now_ms: i64) -> Self {
         Self {
@@ -1030,19 +1030,7 @@ pub fn parse_linestring_wkt(wkt: &str) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Run something with a mirror-backed answerer on a blocking thread: the fold
-/// answers synchronously while `sqlx` is async, and `Handle::block_on` from a
-/// runtime worker aborts. [`MirrorSource`] cannot detect that, so the hop lives
-/// in this, the only constructor pairing a pool with a handle.
-pub async fn with_mirror_answerer<F, T>(pool: MySqlPool, now_ms: i64, f: F) -> Result<T>
-where
-    F: FnOnce(&mut crate::rowset_answerer::OsmAnswerer<MirrorSource>) -> Result<T> + Send + 'static,
-    T: Send + 'static,
-{
-    with_mirror(pool, now_ms, Misses::Queue, f).await
-}
-
-/// [`with_mirror_answerer`] that only reads ([`Misses::Forget`]).
+/// [`with_mirror`] that only reads ([`Misses::Forget`]).
 pub async fn with_mirror_reader<F, T>(pool: MySqlPool, now_ms: i64, f: F) -> Result<T>
 where
     F: FnOnce(&mut crate::rowset_answerer::OsmAnswerer<MirrorSource>) -> Result<T> + Send + 'static,
@@ -1051,6 +1039,10 @@ where
     with_mirror(pool, now_ms, Misses::Forget, f).await
 }
 
+/// Run something with a mirror-backed answerer on a blocking thread: the fold
+/// answers synchronously while `sqlx` is async, and `Handle::block_on` from a
+/// runtime worker aborts. [`MirrorSource`] cannot detect that, so the hop lives
+/// in this, the only constructor pairing a pool with a handle.
 pub async fn with_mirror<F, T>(pool: MySqlPool, now_ms: i64, misses: Misses, f: F) -> Result<T>
 where
     F: FnOnce(&mut crate::rowset_answerer::OsmAnswerer<MirrorSource>) -> Result<T> + Send + 'static,
@@ -1214,7 +1206,7 @@ pub async fn rerecord_unanswered(
     .context("the mirror thread panicked")?
 }
 
-/// Fold a day against the live mirror. See [`with_mirror_answerer`] for why
+/// Fold a day against the live mirror. See [`with_mirror`] for why
 /// this hop exists. A served day queues its misses; a measurement forgets them.
 pub async fn fold_from_mirror(
     pool: MySqlPool,

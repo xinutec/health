@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ActivityDay, SleepLog } from "../../services/health.service";
-import { selectDayActivity, selectDayMainSleep } from "./day-selection";
+import { nights, selectDayActivity, selectDayMainSleep } from "./day-selection";
 
 function activity(date: string, steps = 5000): ActivityDay {
 	return {
@@ -72,5 +72,20 @@ describe("selectDayMainSleep", () => {
 	it("ignores naps (is_main_sleep=false)", () => {
 		const nap = { ...mainSleep(TODAY, 30), log_id: "2", is_main_sleep: false } as SleepLog;
 		expect(selectDayMainSleep([nap], TODAY)).toBeNull();
+	});
+
+	it("takes the night over a nap marked main, whichever comes first", () => {
+		const nap = { ...mainSleep(TODAY, 21), log_id: "2" };
+		const night = mainSleep(TODAY, 527);
+		expect(selectDayMainSleep([nap, night], TODAY)).toBe(night);
+		expect(selectDayMainSleep([night, nap], TODAY)).toBe(night);
+	});
+});
+
+describe("nights", () => {
+	it("keeps one sleep a date, the longest marked main, in the order of the dates", () => {
+		const nap = { ...mainSleep(TODAY, 21), log_id: "2" };
+		const [before, night] = [mainSleep(YESTERDAY), mainSleep(TODAY, 527)];
+		expect(nights([before, nap, night])).toEqual([before, night]);
 	});
 });

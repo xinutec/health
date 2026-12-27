@@ -59,7 +59,10 @@ pub(crate) async fn decode_day(
     let pool = db::connect(&cfg.db.url())
         .await
         .context("connecting to the database")?;
-    backend::schema::migrate(&pool).await?;
+    // A dry run only reads: a pending change of the schema is not its to make.
+    if !dry_run {
+        backend::schema::migrate(&pool).await?;
+    }
     let st = backend::state::AppState::new(pool.clone(), cfg, backend::http::client()?);
 
     let users: Vec<String> = match user {
@@ -292,6 +295,7 @@ pub(crate) async fn decode_one(
             // line a ride is on is read off the rails under the fix itself. A
             // minute the smoother left without a point is read from them too.
             "reported": obs.get("displayFixes").cloned().unwrap_or(serde_json::json!([])),
+            "dayBefore": inputs.get("dayBefore").cloned().unwrap_or(serde_json::Value::Null),
             "hr": obs.get("hr").cloned().unwrap_or(serde_json::json!([])),
             "steps": obs.get("steps").cloned().unwrap_or(serde_json::json!([])),
             "sleep": obs.get("sleep").cloned().unwrap_or(serde_json::json!([])),

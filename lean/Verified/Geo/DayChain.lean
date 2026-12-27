@@ -237,7 +237,7 @@ private def sleepAt (startTs endTs : Int) : RawSleepWindow := { startTs, endTs, 
 -- The night after dinner is not slept at the restaurant, one at the hotel is; a nap in the cinema is.
 #guard (enrichSleepWindows [sleepAt 82800 108000] [evening "Bistro" "habit"] fun _ _ => none).map (·.place) == [none]
 #guard (enrichSleepWindows [sleepAt 82800 108000] [evening "Sea View" "lodging"] fun _ _ => none).map (·.place) == [some "Sea View"]
-#guard (enrichSleepWindows [sleepAt 73000 76000] [evening "Odeon" "geocodeVenue"] fun _ _ => none).map (·.place) == [some "Odeon"]
+#guard (enrichSleepWindows [sleepAt 73000 76000] [evening "Odeon" "habit"] fun _ _ => none).map (·.place) == [some "Odeon"]
 
 /-- The one state a fully-unobserved day gets, or nothing. Bracketed by the
 same place on both sides, the day is constrained, not unknown: a multi-day stay
@@ -365,6 +365,9 @@ def dayChain (e : Env) :
   let continued := markUnseenArrivals (bridgeSamePlaceHoles
     (Verified.Geo.DwellContinuation.applyDwellContinuation
       states e.segments e.dwellPlaces e.dayEndTs) e.points e.dayEndTs) e.points
+  -- Of a day without a fix the decoder knows where he was by the days around it.
+  let continued := if !e.points.isEmpty then continued else continued.map fun s =>
+    if s.mode == "stationary" && s.place.isSome then { s with inferred := some true } else s
   -- City is stamped last, over the final states, so an inferred stay the dwell
   -- continuation creates also gets its header row.
   let segs := (e.segments.map stateSeg).toList
@@ -393,6 +396,10 @@ private def emptyEnv : Env :=
 -- an asserted day as an observed one, which is the failure this arm must not
 -- have: the day is a claim from cross-day constraint, and it has to say so.
 #guard ((dayChain { emptyEnv with bracketPlace := some "St Elsewhere" }).1[0]!).inferred == some true
+
+-- A stay the decoder put on a day without a fix is known no other way.
+#guard (dayChain { emptyEnv with segments :=
+  #[{ startTs := 0, endTs := 86400, mode := "stationary", place := some "St Elsewhere" }] }).1.map (·.inferred) == #[some true]
 
 -- Not bracketed: the day stays genuinely unknown rather than being invented.
 #guard (dayChain { emptyEnv with bracketPlace := none }).1 == #[]

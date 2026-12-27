@@ -10,8 +10,7 @@
 //!
 //! The replay, walk matcher included, is paid once rather than per grader. The
 //! trace is loaded before each replay, as in production, so every grader sees
-//! the matched geometry. With `VENUE_PRIORS_FILE` set there are two arms:
-//! `day` and `truth` grade the injected priors, `journeys` and `walks` never do.
+//! the matched geometry.
 //!
 //! Shards split days by index modulo; each grader filters its floor or ceiling
 //! to the days reported, so every key is checked once. ⚠ A bless is
@@ -97,11 +96,6 @@ fn run(shard: usize, of: usize) {
         corpus::shard_of(&all, shard, of)
     };
 
-    // The injected-priors arm. Unset in the gate, so the two arms coincide and
-    // one replay serves every grader; see the header on why they must not be
-    // merged when it is set.
-    let injected: Option<corpus::Injection> = corpus::Injection::from_env();
-
     // An ablation arm (`WALK_TRACE`) stands the other graders down: their
     // regression would be the control working. Arms dump, not assert.
     let arm = corpus::walk::Arm::from_env();
@@ -116,8 +110,8 @@ fn run(shard: usize, of: usize) {
     if walk.is_none() {
         eprintln!("walks: SKIPPED — no blessed floor; see corpus/walk.rs.");
     }
-    let mut day = corpus::day::Day::new(GOLDEN, injected.is_some());
-    let mut truth = corpus::truth::Truth::new(injected.is_some());
+    let mut day = corpus::day::Day::new(GOLDEN);
+    let mut truth = corpus::truth::Truth::new();
     let mut journey = corpus::journey::Journey::new();
     if journey.is_none() || truth.is_none() {
         eprintln!("truth/journeys: SKIPPED — no ground-truth narratives.");
@@ -135,18 +129,6 @@ fn run(shard: usize, of: usize) {
                 continue;
             }
         };
-        // His habits over every visit, for the habit rule, as of the day
-        // (`VENUE_HABITS_DIR`, laid out as `VENUE_PRIORS_DIR`).
-        let fx = match std::env::var("VENUE_HABITS_DIR") {
-            Ok(dir) => {
-                let mut fx = fx;
-                fx["inputs"]["venueHabits"] =
-                    corpus::Injection::Dir(std::path::PathBuf::from(dir)).for_fixture(name);
-                fx
-            }
-            Err(_) => fx,
-        };
-        // Once for both arms: the trace is read-only and both replays borrow it.
         let traced = match corpus::load_trace(
             GOLDEN,
             name,
@@ -165,7 +147,7 @@ fn run(shard: usize, of: usize) {
             w.no_capture(name);
         }
 
-        let clean = match corpus::replay(name, corpus::with_priors(&fx, None), traced.as_ref()) {
+        let rep = match corpus::replay(name, fx, traced.as_ref()) {
             Ok(r) => r,
             Err(e) => {
                 failures.push(e);
@@ -174,37 +156,20 @@ fn run(shard: usize, of: usize) {
         };
         replayed += 1;
 
-        // `day` and `truth` grade the injected arm; when nothing is injected
-        // that is this same replay and no second fold is paid.
-        let injected_rep = match injected.as_ref() {
-            None => None,
-            Some(inj) => {
-                let p = inj.for_fixture(name);
-                match corpus::replay(name, corpus::with_priors(&fx, Some(&p)), traced.as_ref()) {
-                    Ok(r) => Some(r),
-                    Err(e) => {
-                        failures.push(e);
-                        continue;
-                    }
-                }
-            }
-        };
-        let priors_arm = injected_rep.as_ref().unwrap_or(&clean);
-
         if let Some(w) = walk.as_mut().filter(|_| traced.is_some()) {
-            w.grade(name, &clean);
+            w.grade(name, &rep);
         }
         if !gating_arm {
             continue;
         }
-        day.grade(name, priors_arm);
+        day.grade(name, &rep);
         if let Some(t) = truth.as_mut() {
-            t.grade(name, priors_arm);
+            t.grade(name, &rep);
         }
         if let Some(j) = journey.as_mut() {
-            j.grade(name, &clean);
+            j.grade(name, &rep);
         }
-        feasibility.grade(name, &clean);
+        feasibility.grade(name, &rep);
     }
 
     eprintln!(

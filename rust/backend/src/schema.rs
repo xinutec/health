@@ -51,7 +51,7 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
     // A fn-local literal array, not a const: `DL-SQLX-SCHEMA-TRUTH` replays it
     // as the schema and type-checks the crate's queries against it. Oldest
     // first; the index is the version. Append only.
-    let migrations: [&str; 107] = [
+    let migrations: [&str; 109] = [
         r#"CREATE TABLE IF NOT EXISTS tokens (
     user_id VARCHAR(64) PRIMARY KEY,
     access_token TEXT NOT NULL,
@@ -713,6 +713,13 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
         r#"ALTER TABLE motion_log ADD COLUMN IF NOT EXISTS batt TINYINT UNSIGNED NULL"#,
         // The relay's leases: the map is answered from extracts now.
         r#"DROP TABLE IF EXISTS osm_fetch_relay"#,
+        // A night belongs to the day he woke up on, as every reader takes it and
+        // `parse_sleep_point` writes it; Fitbit dated a few by the evening before.
+        r#"UPDATE sleep SET date = DATE(end_time) WHERE date <> DATE(end_time)"#,
+        // A night first written while it lasted kept the end it had then: more
+        // minutes asleep than it is long.
+        r#"UPDATE sleep SET end_time_utc = start_time_utc + INTERVAL TIMESTAMPDIFF(SECOND, start_time, end_time) SECOND
+     WHERE TIMESTAMPDIFF(MINUTE, start_time_utc, end_time_utc) < minutes_asleep"#,
     ];
 
     sqlx::query(

@@ -596,7 +596,7 @@ fn table2<F: Fn(&Value) -> Value>(section: Option<&Value>, map: F) -> Value {
     Value::Array(out)
 }
 
-/// One mined visit-shape prior.
+/// His visits to one kind of place.
 fn venue_stats(v: &Value) -> Value {
     let Some(o) = v.as_object() else {
         return Value::Null;
@@ -612,29 +612,18 @@ fn venue_stats(v: &Value) -> Value {
     json!({ "visits": num_bits(o, "visits"), "dwell": list("dwell"), "hours": list("hours") })
 }
 
-/// The mined visit-shape priors, or `null`.
-///
-/// `null` is "no evidence about any venue", and `rankVenues` drops the shape
-/// term; an empty object would turn a dropped term into a uniform one.
-pub fn encode_venue_priors(v: Option<&Value>) -> Value {
+/// His habits, or `null` where nothing was mined.
+fn encode_habits(v: Option<&Value>) -> Value {
     let Some(o) = v.and_then(Value::as_object) else {
         return Value::Null;
     };
-    let entries = |k: &str| {
-        Value::Array(
-            o.get(k)
-                .and_then(Value::as_object)
-                .map(|m| {
-                    m.iter()
-                        .map(|(kk, vv)| json!([kk, venue_stats(vv)]))
-                        .collect()
-                })
-                .unwrap_or_default(),
-        )
-    };
+    let kinds = o.get("bySubtype").and_then(Value::as_object);
+    let kinds = kinds
+        .into_iter()
+        .flatten()
+        .map(|(k, v)| json!([k, venue_stats(v)]));
     json!({
-        "bySubtype": entries("bySubtype"),
-        "byCategory": entries("byCategory"),
+        "bySubtype": kinds.collect::<Vec<_>>(),
         "totalVisits": num_bits(o, "totalVisits"),
     })
 }
@@ -957,17 +946,18 @@ pub fn build_day_request(cap: &Value, inputs: &Value) -> Result<Value> {
     for (k, v) in encode_obs_and_tail(obs, c.get("tail")) {
         env.insert(k, v);
     }
+    // Absent from the days captured before it was loaded.
+    if let Some(d) = i.get("dayBefore").filter(|d| d.is_object()) {
+        let fix = &fixes4(Some(&json!([d["fix"]])))[0];
+        env.insert(
+            "dayBefore".into(),
+            json!({ "mode": d["mode"], "since": d["since"], "fix": fix }),
+        );
+    }
     for (k, v) in encode_places(i.get("knownPlaces")) {
         env.insert(k, v);
     }
-    env.insert(
-        "venuePriors".into(),
-        encode_venue_priors(i.get("venuePriors")),
-    );
-    env.insert(
-        "venueHabits".into(),
-        encode_venue_priors(i.get("venueHabits")),
-    );
+    env.insert("venueHabits".into(), encode_habits(i.get("venueHabits")));
     // The filter sits here, not in `encode_caches`: `fold_env` pins that
     // encoder whole against the frozen fixtures, so an optimisation belongs one
     // level up, visible at the call site and with its own test.

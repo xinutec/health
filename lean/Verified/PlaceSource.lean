@@ -18,4 +18,9 @@ structure PlaceSource where
   askedAt : Option (Float × Float) := none
   deriving Inhabited, BEq, Repr
 
+/-- The rules that name a stay by its street or area: no place of its own, and long. -/
+def STREET_RULES : List String := ["residential", "address"]
+
+def PlaceSource.byStreet (s : PlaceSource) : Bool := STREET_RULES.contains s.rule
+
 end Verified

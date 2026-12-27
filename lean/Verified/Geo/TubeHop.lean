@@ -38,6 +38,20 @@ def isEntranceCode (name : String) : Bool :=
   | [c, d] => c.isUpper && d.isDigit
   | _ => false
 
+/-- What a platform's track is called where the map gives it a name of its own. -/
+private def TRACK_WORDS : List String :=
+  ["platform", "track", "spoor", "perron", "gleis", "voie", "quai", "vía", "via", "andén", "binario"]
+
+/-- A platform's track or a sign on it, "Spoor 11", "Platform 10 4 car stop": every
+large station has one of the name. -/
+def isTrackName (name : String) : Bool :=
+  match (name.splitOn " ").filter (· != "") with
+  | word :: number :: _ => TRACK_WORDS.contains word.toLower && (number.toList.head?).any Char.isDigit
+  | _ => false
+
+#guard isTrackName "Spoor 11" && isTrackName "Platform 9b" && isTrackName "Platform 10 4 car stop"
+#guard !isTrackName "Métro 4" && !isTrackName "Line 11" && !isTrackName "Quai de la Gare"
+
 def isEntranceLike (s : NearbyStation) : Bool :=
   s.subtype == "subway_entrance" || isEntranceCode s.name
 

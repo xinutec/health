@@ -114,10 +114,10 @@ where
 
 /-- The walk `cur` gives its standing tail to the stay `next`: the shortened
     walk and the grown stay, or `none` when the tail is not a held position. A
-    platform wait, which comes with the decoder's name and no rule's, begins where
-    his steps put it: the fixes hold still while he walks down to the platform. -/
+    platform wait, the only stay here named for a station, begins where his steps
+    put it: the fixes hold still while he walks down to the platform. -/
 private def footArrival (cur next : Seg) (points : Array PointF) : Option (Seg × Seg) := Id.run do
-      if !(segMode cur == "walking" && segMode next == "stationary") || (next.place.isSome && next.placeSource.isNone) then return none
+      if !(segMode cur == "walking" && segMode next == "stationary") || next.placeSource.any (·.rule == "station") then return none
       let fixes := sortedIn points cur.startTs cur.endTs
       if fixes.size < 4 then return none
       let k := arrivalIdx fixes
@@ -237,7 +237,7 @@ private def runOn (dwellS : Int) (spread : Float := 4) : Array Seg :=
 -- Before a platform wait the walk keeps its minutes.
 #guard
   let (segs, pts) := dayFor 140
-  let toWait := #[segs[0]!, { segs[1]! with place := some "Alpha" }]
+  let toWait := #[segs[0]!, { segs[1]! with place := some "Alpha", placeSource := some ⟨"Alpha", "station", none⟩ }]
   (FootArrival.claimStayArrivalFromWalk toWait pts)[0]!.endTs == segs[0]!.endTs
 
 -- Only a walk followed by a stay is eligible.

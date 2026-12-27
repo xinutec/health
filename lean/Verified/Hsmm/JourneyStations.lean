@@ -22,22 +22,18 @@ open Verified.FloatConst (floats)
 
 /-- How near a fix must be to a station for a leg to board or alight there. -/
 def journeyReachM : Float := 400
-/-- How far (m) a step carries him as the crow flies: the mean and the spread
-    over the recorded walks, and what 95 of 100 stay under. -/
-def STEP_NET_M : Float := 0.6
+/-- The spread of `Assemble.STEP_NET_M` over the recorded walks, and what 95 of 100
+    stay under. -/
 def STEP_NET_SD_M : Float := 0.13
 def STEP_REACH_M : Float := 0.82
-/-- Steps a minute at or above which a minute is walked, not pottered through. -/
-def WALKED_SPM : Float := 60
 /-- How far (m) his station lies from the last fix before a ride or a wait, and the
     share of those fixes that lie anywhere within reach of it. By likelihood on 825 ends
     of rides, where the fix's own accuracy adds nothing: a coarse one underground is as
     near. -/
 def STATION_SD_M : Float := 35
 def STATION_STRAY : Float := 0.07
-/-- What the lines' trains can do: their top speed (m/s) and how fast they gain
-    or lose it (m/s²). -/
-def TRAIN_TOP_MS : Float := 25
+/-- How fast the lines' trains gain their top speed (`Assemble.TRAIN_TOP_MS`) or lose
+    it (m/s²). -/
 def TRAIN_GAIN_MS2 : Float := 1.1
 /-- How many minutes the phone may go on showing the station he left. -/
 def journeyFixStaleMin : Nat := 6
@@ -72,7 +68,7 @@ def stepsBefore (c : Assemble.ModelContext) (T : Nat) : FloatArray := Id.run do
   let mut sum : Float := 0
   for t in [0:T] do
     let n := ((c.obs[t]?).bind (·.cadence)).getD 0
-    if n ≥ WALKED_SPM then sum := sum + n
+    if n ≥ Assemble.WALKED_SPM then sum := sum + n
     out := out.set! (t + 1) sum
   return out
 
@@ -113,7 +109,7 @@ structure Station where
 
 /-- How far (m) a station `dM` from a fix lies from where so many steps between
     them carry him. -/
-@[inline] def offBy (dM steps : Float) : Float := Float.abs (dM - STEP_NET_M * steps)
+@[inline] def offBy (dM steps : Float) : Float := Float.abs (dM - Assemble.STEP_NET_M * steps)
 
 /-- How a station `dM` from a fix suits so many steps between them (nats, next to
     nothing at best): a station's own size and the steps' in the spread, against a

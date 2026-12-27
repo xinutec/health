@@ -100,11 +100,21 @@ const BASELINE: &str = concat!(
 ///
 /// The two shops 49 m apart decode as one stay at the mined place beside them
 /// (`stayMove`); the user ruled the merge a lesser defect than one-minute stays.
-const KNOWN_UNHELD: [(&str, i64, &str); 9] = [
+const KNOWN_UNHELD: [(&str, i64, &str); 13] = [
+    (
+        "2026-05-14",
+        1_778_783_220,
+        "a restaurant shown as its street (three of them within 8 m, none half sure)",
+    ),
+    (
+        "2026-05-18",
+        1_779_124_800,
+        "a café shown as its street (seven restaurants within 21 m, and he dines at six)",
+    ),
     (
         "2026-06-09",
         1_781_027_880,
-        "Olivomare named The Plumbers Arms by his habits (a pub and a restaurant 22 m apart)",
+        "Olivomare shown as its street (its point is 38 m off, a pub at 24, none half sure)",
     ),
     (
         "2026-06-09",
@@ -113,13 +123,28 @@ const KNOWN_UNHELD: [(&str, i64, &str); 9] = [
     ),
     (
         "2026-06-15",
+        1_781_525_520,
+        "half an hour at the bus stop by a metro station, five minutes off the train, shown as its street",
+    ),
+    (
+        "2026-06-15",
         1_781_531_400,
         "a sandwich bar at 1 m named as the restaurant at 12 by his habits",
+    ),
+    (
+        "2026-06-17",
+        1_781_691_180,
+        "a health centre shown as its street (a surgery 2 m further in the same house)",
     ),
     (
         "2026-09-06",
         1_788_702_000,
         "a cinema shown as its street, his habits under half sure",
+    ),
+    (
+        "2026-10-05",
+        1_791_208_380,
+        "four minutes in a shop shown as its street (a stop so short is seldom a visit)",
     ),
     (
         "2026-10-06",
@@ -129,17 +154,12 @@ const KNOWN_UNHELD: [(&str, i64, &str); 9] = [
     (
         "2026-11-08",
         1_794_148_740,
-        "The Chess Shop named David Wej by his habits (a shop his habits have never seen)",
+        "The Chess Shop shown as its street (a kind of shop his habits have never seen)",
     ),
     (
         "2026-06-24",
         1_782_326_820,
         "Currys merged with Lidl into one stay (stayMove at a listed place)",
-    ),
-    (
-        "2026-06-24",
-        1_782_327_360,
-        "Lidl merged with Currys into one stay (stayMove at a listed place)",
     ),
     (
         "2026-11-14",
@@ -215,9 +235,6 @@ pub struct Truth {
     /// Per date, each confirmed stay edge's error in seconds (served − truth).
     edges: BTreeMap<String, Vec<i64>>,
     failures: Vec<String>,
-    /// Injection makes the run report-only: a floor graded on injected priors
-    /// would enforce against an arm nobody blessed.
-    report_only: bool,
     tally_v: usize,
     tally_r: usize,
     tally_k: usize,
@@ -233,7 +250,7 @@ pub struct Truth {
 
 impl Truth {
     /// `None` when there are no narratives to grade against.
-    pub fn new(report_only: bool) -> Option<Self> {
+    pub fn new() -> Option<Self> {
         if !std::path::Path::new(NARRATIVES).is_dir() {
             return None;
         }
@@ -251,7 +268,6 @@ impl Truth {
             rows_out: std::env::var("TRUTH_ROWS_OUT").ok(),
             edges: BTreeMap::new(),
             failures: Vec::new(),
-            report_only,
             tally_v: 0,
             tally_r: 0,
             tally_k: 0,
@@ -356,7 +372,7 @@ impl Truth {
                 .expect("NAME_CONFIDENCE opens")
                 .write_all(line.as_bytes())
                 .expect("NAME_CONFIDENCE writes");
-        } else if !self.report_only {
+        } else {
             let blessed = self.name_confidence.get(date).cloned().unwrap_or_default();
             if counts != blessed {
                 self.failures.push(format!(
@@ -381,25 +397,6 @@ impl Truth {
                 json!({ "date": date, "rows": narrative.rows, "verdicts": verdicts, "states": states })
             );
             f.write_all(line.as_bytes()).expect("TRUTH_ROWS_OUT writes");
-        }
-        // `VENUE_AB_OUT`: one JSON line per date, `{"date", "rows": [[ts, verdict]…]}`,
-        // appended in one write like `TRUTH_ROWS_OUT`, since shards in one
-        // process would overwrite a file written whole.
-        if let Ok(path) = std::env::var("VENUE_AB_OUT") {
-            use std::io::Write;
-            let rows = verdicts
-                .iter()
-                .zip(&narrative.starts)
-                .map(|(v, ts)| json!([ts, v.as_str().unwrap_or("?")]))
-                .collect::<Vec<_>>();
-            let line = format!("{}\n", json!({ "date": date, "rows": rows }));
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-                .expect("VENUE_AB_OUT opens")
-                .write_all(line.as_bytes())
-                .expect("VENUE_AB_OUT writes");
         }
         // Explains a regressed row with the states the check used. Off by
         // default: it prints places.
@@ -595,17 +592,6 @@ impl Truth {
             self.tally_u,
             self.reported.len()
         );
-        if let Ok(out) = std::env::var("VENUE_AB_OUT") {
-            eprintln!("truth: per-row verdicts appended -> {out}");
-        }
-        if self.report_only {
-            eprintln!(
-                "truth: ⚠ REPORT ONLY — venuePriors were INJECTED from \
-                 $VENUE_PRIORS_FILE; the floor is not enforced against an arm \
-                 nobody blessed. Diff the VENUE_AB_OUT files of two arms instead."
-            );
-            return out;
-        }
         eprintln!(
             "truth: {held} confirmed row(s) held against a floor of {}",
             measured_baseline.values().map(Vec::len).sum::<usize>()

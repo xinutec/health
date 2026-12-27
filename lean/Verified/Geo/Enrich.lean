@@ -185,6 +185,23 @@ def enrichMovingSegment
     roadCorridorFraction := roadCorridorFraction.orElse fun _ => seg.roadCorridorFraction }
 
 
+/-- A way without a distance ranks behind every way with one. -/
+private def FAR_M : Float := 1e9
+
+/-- A road for cars goes by its number (M4, A 5); a station's stairs and corridors
+carry one that is on no sign (F59, TR08). -/
+private def byNumber (subtype : String) : Bool :=
+  ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified"].any
+    fun (road : String) => subtype.startsWith road
+
+/-- The nearest named highway among `ways`. -/
+def nearestRoad (ways : Array NearbyWay) : Option NearbyWay :=
+  ways.foldl (init := none) fun (best : Option NearbyWay) (way : NearbyWay) =>
+    if way.type != "highway" || way.name.isNone || (way.numbered && !byNumber way.subtype) then best else
+    match best with
+    | none => some way
+    | some b => if way.distanceM.getD FAR_M < b.distanceM.getD FAR_M then some way else best
+
 /-- A leg's roads by time, `composeWayName`'s input: at every k-th fix the
 nearest named highway, weighted by the seconds to the next sampled fix (the last
 to `endTs`), summed per name. Picking by sample count would name the same walk
@@ -205,22 +222,6 @@ def roadsByTime (waysLookup : Float → Float → Array NearbyWay) (pts : Array 
       match out.findIdx? (·.1 == name) with
       | some ix => out.modify ix fun c => (c.1, c.2 + w)
       | none => out.push (name, w)
-where
-  /-- A way without a distance ranks behind every way with one. -/
-  FAR_M : Float := 1e9
-  /-- A road for cars goes by its number (M4, A 5); a station's stairs and corridors
-  carry one that is on no sign (F59, TR08). -/
-  byNumber (subtype : String) : Bool :=
-    ["motorway", "trunk", "primary", "secondary", "tertiary", "unclassified"].any
-      fun (road : String) => subtype.startsWith road
-  /-- The nearest named highway among `ways`. -/
-  nearestRoad (ways : Array NearbyWay) : Option NearbyWay :=
-    ways.foldl (init := none) fun (best : Option NearbyWay) (way : NearbyWay) =>
-      if way.type != "highway" || way.name.isNone || (way.numbered && !byNumber way.subtype) then best else
-      match best with
-      | none => some way
-      | some b => if way.distanceM.getD FAR_M < b.distanceM.getD FAR_M then some way else best
-
 /-! ## Guards -/
 
 section EnrichGuards

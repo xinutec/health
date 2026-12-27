@@ -14,6 +14,12 @@ impl Default for PolygonLookup {
     }
 }
 
+/// The process's own [`PolygonLookup`].
+pub fn shared() -> &'static PolygonLookup {
+    static ZONES: std::sync::OnceLock<PolygonLookup> = std::sync::OnceLock::new();
+    ZONES.get_or_init(PolygonLookup::new)
+}
+
 impl PolygonLookup {
     /// Expensive — it decompresses the polygon set. Build one per process,
     /// never per user and never per row.

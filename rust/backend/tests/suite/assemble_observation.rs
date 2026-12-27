@@ -441,3 +441,31 @@ fn the_chain_still_resolves_without_the_relation_cache() {
     assert_eq!(train["boardStation"], "Alpha");
     assert_eq!(train["alightStation"], "Echo");
 }
+
+/// A day without a fix is where the day before left him, by the same fix the backend
+/// sends (`classification_inputs`' `dayBefore`); on his way at midnight he is nowhere yet.
+#[test]
+fn a_day_begins_where_the_day_before_ended_at_rest() {
+    setup();
+    let begun = |mode: &str, lat: f64| {
+        let mut o = observation(serde_json::json!([]));
+        o["points"] = serde_json::json!([]);
+        o["reported"] = serde_json::json!([]);
+        o["dayBefore"] = serde_json::json!({
+            "mode": mode, "since": T0 - 7200,
+            "fix": { "ts": T0 - 600, "lat": lat, "lon": -0.1, "accuracy": 10.0 },
+        });
+        let mut r = request_default_max_d(o);
+        r["places"] = serde_json::json!([
+            { "id": 7, "name": "Flat", "lat": 51.5, "lon": -0.1, "hourProfile": null, "dwell": 3600.0 },
+            { "id": 8, "name": "Desk", "lat": 51.6, "lon": -0.1, "hourProfile": null, "dwell": 3600.0 },
+        ]);
+        let segs = lean::assemble_segments(&r)
+            .expect("assemblesegments")
+            .expect("a viable path");
+        segs[0]["placeId"].clone()
+    };
+    assert_eq!(begun("stationary", 51.5), 7);
+    assert_eq!(begun("stationary", 51.6), 8);
+    assert_eq!(begun("train", 51.5), begun("train", 51.6));
+}

@@ -185,11 +185,20 @@ def composeWayName (contribs : Array (String × Float)) : Option String :=
 
 /-! ## `samePlace` -/
 
-/-- Two stays are at the same place when they carry the same non-empty name.
+/-- How near two stays are at one place: the confirmed stays at a place he sleeps at
+lie within 39 m of it, the ones elsewhere from 82 m
+(`fits/instruments/venue/nearbed.py`). -/
+def HERE_M : Float := 50
+
+/-- Two stays are at the same place when they carry the same non-empty name; a street,
+which runs on for miles beside a canal, only where they are near one another.
 Not the same mined place: a cluster is wider than a venue (two shops 57 m apart
 share one), and merging them lost a confirmed row. -/
 def samePlace (a b : Seg) : Bool :=
-  a.place.any (· != "") && a.place == b.place
+  a.place.any (· != "") && a.place == b.place && (!a.placeSource.any (·.byStreet) ||
+    match a.placeSource.bind (·.askedAt), b.placeSource.bind (·.askedAt) with
+    | some (la, lo), some (ma, mo) => decide (haversineMeters la lo ma mo ≤ HERE_M)
+    | _, _ => false)
 
 /-! ## `absorbMoveInsidePlace` -/
 
@@ -411,6 +420,11 @@ private def named (n : String) (id : Option Int := none) : Seg :=
 -- The same mined place under two names is not — see the doc: Currys and Lidl
 -- share a cluster.
 #guard samePlace (named "Subway" (some 9)) (named "O2 Centre" (some 9)) == false
+-- One street is one place only near the same spot.
+private def onTowpath (lat : Float) (rule : String := "residential") : Seg :=
+  { named "Towpath" with placeSource := some ⟨"Towpath", rule, some (lat, -0.1)⟩ }
+#guard samePlace (onTowpath 51.5) (onTowpath 51.5004) && !samePlace (onTowpath 51.5) (onTowpath 51.501)
+#guard samePlace (onTowpath 51.5 "habit") (onTowpath 51.501 "habit")
 -- Two unnamed stays are not the same place either: an absent name never
 -- matches an absent name.
 #guard samePlace { blank with mode := "stationary" } { blank with mode := "stationary" } == false

@@ -15,7 +15,8 @@ long shows a run through where there was no time to call (`mayCall`), else nothi
 namespace Verified.Hsmm.StationStops
 
 open Verified.Hsmm
-open Verified.Hsmm.JourneyStations (TRAIN_TOP_MS TRAIN_GAIN_MS2)
+open Verified.Hsmm.Assemble (TRAIN_TOP_MS)
+open Verified.Hsmm.JourneyStations (TRAIN_GAIN_MS2)
 
 structure Pass where
   station : String

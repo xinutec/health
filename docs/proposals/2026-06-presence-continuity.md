@@ -1,7 +1,7 @@
 ---
 created: 2026-06-03
-updated: 2026-06-03
-status: partly shipped (Phases 1, 3; Phase 4 pending)
+updated: 2026-12-27
+status: partly shipped (Phases 1, 3; Phase 4 pending); since 2026-12-27 a day also begins at the last fix of the evening before, where that day ended at rest (`Verified.Hsmm.Observation.atMidnight`)
 references:
   - 2026-06-magnetic-focus-places.md
   - ../design/overview.md

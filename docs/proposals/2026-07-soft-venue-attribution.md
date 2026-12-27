@@ -1,7 +1,7 @@
 ---
 created: 2026-07-12
-updated: 2026-11-21
-status: SHIPPED 2026-11-21 in another form — the habits decide the venue themselves (`Verified.Geo.SoftVenue`, `BestPlace.habitPick`), not as a prior under the ranking, which the near-field rule overrode; see "2026-11: the habits as the decision" at the end
+updated: 2026-12-27
+status: SHIPPED 2026-11-21 in another form — the habits decide the venue themselves (`Verified.Geo.SoftVenue`, `BestPlace.habitPick`), not as a prior under the ranking, which the near-field rule overrode; since 2026-12-27 no ranking names a stay at all; see "2026-11: the habits as the decision" at the end
 references:
   - 2026-07-venue-measurement-model.md
   - ../design/probabilistic-principles.md
@@ -533,11 +533,10 @@ makes the habits the decision for a daytime stay among typed venues: every
 candidate within 60 m weighed by distance (σ 10 m), his habits for its kind of
 place (share, dwell, hour, each smoothed) and its tagged hours, the habits
 learned by EM over every mined stay outside Home and Work
-(`Verified.Geo.SoftVenue`; the weekly miner stores them as `habits.events` in
-the priors blob, served as of the day as `venueHabits`). A footprint around
-the stay (an enclosing institution, an open space) and overnight stays keep
-their rules; the ranking keeps its own mined priors. The percentage shown for
-such a name is its own posterior.
+(`Verified.Geo.SoftVenue`; the weekly miner stores them as `habits.events` of
+`venue_type_priors`, served as `venueHabits`). A building around the stay and
+overnight stays keep their rules. The percentage shown for such a name is its own
+posterior.
 
 Measured: on the census of confirmed stays with the true venue a candidate,
 held out by day, 87 of 104 against the ranking's 84; through the corpus gate
@@ -547,12 +546,10 @@ The Chess Shop — `KNOWN_UNHELD`). On the 38 graded stays it names: shown
 0.98 right 0.92, 0.79 right 0.82, 0.59 right 0.70, below one half 0 of 4. It
 had no "none of these" (below).
 
-**The habits come from the last mining run, up to the day** (2026-12-25), not from
-the day's weekly snapshot: the first snapshot that holds them is of 2026-11-22, so
-half a year of live days was named by the ranking alone while the golden days, given
-habits from one dry mine, showed the better names. The gate now grades what is
-served. Two more were measured and left: his whole history on every day (through
-the gate 2 names better, 2 worse) and the venue itself as a habit, his returns to
+**The habits come from the last mining run** (2026-12-25), not from the day's weekly
+snapshot: the first snapshot that held them was of 2026-11-22, so half a year of live
+days was named without them while the golden days, given habits from one dry mine,
+showed the better names. Measured and left: the venue itself as a habit, his returns to
 one café (46 to 47 right of 63 against 48).
 
 **A stay is asked its name where his fixes put him** (2026-12-25;
@@ -570,3 +567,36 @@ that wins, the street names the stay, because a shop 46 m off at 99 % is a wrong
 answer and a street is not. On the confirmed stays 47 names right for 50 and 16
 wrong for 19. The habits are learned without it: learned with it, every kind he
 seldom visits loses its visits to it.
+
+**The habits name a stay, or its street does** (2026-12-27;
+`BestPlace.bestPlaceScored`). In order: the building he is inside, for a night a
+lodging, the venue his habits make likelier than not, the open space he is inside,
+the street. The ranking, the venue the address names and their flat 67 % are out:
+on the confirmed stays the address names the right venue 15 times of 48, and where
+his habits name none it is wrong as often as right. The ranking's mined priors and
+their weekly snapshots went with it; it only labels the mined places now.
+
+**A day is judged by the days around it** (2026-12-27; `VenuePrior.priorsApart`):
+his visits of the half year before it and after, without its own. Judged by the
+visits up to it, the first months had no habits and were guessed at, and every week
+the 180-day window took some from the oldest days. On the confirmed stays near
+venues 43 names right, 6 wrong and 17 streets, for 45, 13 and 7 before. Over his
+four and a half years together 10 are wrong, because habits change. The weekly job
+keeps what it learned of the days before its window, so a name settles.
+
+**What competes, and what teaches** (2026-12-27). Premises without a name on the map
+compete (toilets, a kiosk), and where one wins the stay shows its street: until then
+the nearest named venue took the stop. Things do not (`Landmarks.THING_AMENITIES`: a
+letter box, a cycle stand, a car park). A stay inside a building teaches its kind,
+one inside a park teaches none.
+
+**A stop under ten minutes is seldom a visit** (2026-12-27; `SoftVenue.SHORT_STOP`):
+of the confirmed ones 15 are at no place and 7 at one, of the longer 7 and 91. The
+miner sees none so short, and a length no visit ever had made the kinds he goes to
+most the least likely.
+
+Measured and left: how often he is at a kind of venue per venue of it in reach (log
+likelihood −79 for −99, but 34 names right for 43, since the pub beside his café is
+always in reach); learning from the stays the app shows instead of the miner's own (37
+right and 7 wrong for 39 and 6); how long he stays at each kind from all his years (the
+same names on the confirmed stays).

@@ -105,7 +105,7 @@ def chainGraphAt (edges : Array RouteEdge) (stops : List RouteGraph.RawStop) : C
     (cut.map fun e => ⟨e.id, e.geometry, e.lineMemberships, e.startNode, e.endNode⟩)
     (nodes.map fun n => ⟨n.id, n.lat, n.lon, n.stationName, n.edgeIds⟩)
     ((stops.toArray.filter RouteGraph.isRailStation).zipIdx.map fun (s, i) =>
-      ⟨s!"stop:{i}", s.lat, s.lon, s.name.map RouteGraph.stationOfPlatform, []⟩)
+      ⟨s!"stop:{i}", s.lat, s.lon, s.name.bind RouteGraph.stationOfPlatform, []⟩)
 
 /-- Lines with an edge within `STATION_LINE_RADIUS_M` of the node. Membership is
     all the caller tests, so the result order is not read. -/

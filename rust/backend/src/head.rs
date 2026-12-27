@@ -274,6 +274,16 @@ pub struct Head {
     pub battery: Battery,
 }
 
+/// The last of some raw rows the head would use: coherent, and no coarser than it admits.
+pub fn last_usable(rows: &[Value]) -> Result<Option<Fix>> {
+    let fixes: Vec<Fix> = rows.iter().filter_map(parse_input_fix).collect();
+    Ok(quality_filter(&fixes)?.iter().rfind(admitted).copied())
+}
+
+fn admitted(p: &&Fix) -> bool {
+    p.accuracy.is_none_or(|a| a <= KALMAN_ADMIT_ACCURACY_M)
+}
+
 /// Run the head over one day's inputs, as `classification_inputs::load` writes
 /// them or as a golden fixture carries them (the same bytes).
 pub fn run(inputs: &Value, date: &str) -> Result<Head> {
@@ -312,15 +322,14 @@ pub fn run(inputs: &Value, date: &str) -> Result<Head> {
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or(&[]);
-    let usable = |p: &&Fix| p.accuracy.is_none_or(|a| a <= KALMAN_ADMIT_ACCURACY_M);
     // The cap reads the phone's reported accuracy, so it runs before the snap:
     // a snapped fix carries the place's radius instead, which let a few
     // network fixes 200–400 m out pass and serve a stay away from the café.
-    let admitted: Vec<Fix> = cleaned.iter().filter(usable).copied().collect();
-    let gps_points = snap_all(&admitted, places)?;
+    let usable: Vec<Fix> = cleaned.iter().filter(admitted).copied().collect();
+    let gps_points = snap_all(&usable, places)?;
     // The admitted fixes, not the snapped ones: snapping is right for stay
     // detection but yanks a passing leg off the road.
-    let display_fixes = admitted;
+    let display_fixes = usable;
 
     let points = kalman(&gps_points)?;
     Ok(Head {

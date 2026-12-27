@@ -229,111 +229,52 @@ pub async fn mode_biometrics(pool: &MySqlPool, user_id: &str) -> Result<Value> {
     Ok(Value::Array(out))
 }
 
-/// The mined venue-type priors as of the day served, or `null`. A blob that
-/// does not parse is `null` with a warning: priors are evidence, and losing
-/// them must not fail the day.
-pub async fn venue_priors(pool: &MySqlPool, user_id: &str, as_of_unix: i64) -> Result<Value> {
-    Ok(match venue_blob(pool, user_id, as_of_unix).await? {
-        Some(blob) => as_of(blob, user_id, as_of_unix),
-        None => Value::Null,
-    })
-}
-
-/// His habits over every visit (`habits.events` in the blob) as of the day
-/// served, or `null` where nothing was mined. From the last mining run, not the
-/// day's snapshot: each visit is dated, so none after the day counts, and a
-/// snapshot knows the map only as it was then (the oldest hold no habits, and
-/// half a year of days was named without them).
-pub async fn venue_habits(pool: &MySqlPool, user_id: &str, as_of_unix: i64) -> Result<Value> {
-    let Some(events) = current_venue_blob(pool, user_id)
-        .await?
-        .and_then(|b| b.get("habits")?.get("events").cloned())
-    else {
+/// His habits over his visits of the half year either side of the day served,
+/// `[start_unix, end_unix)`, without the day's own (`VenuePrior.priorsApart`), or
+/// `null` where nothing was mined.
+pub async fn venue_habits(
+    pool: &MySqlPool,
+    user_id: &str,
+    start_unix: i64,
+    end_unix: i64,
+) -> Result<Value> {
+    let events = habit_events(pool, user_id).await?;
+    if events.is_empty() {
         return Ok(Value::Null);
-    };
-    let events: Vec<crate::lean::WirePriorEvent> = match serde_json::from_value(events) {
-        Ok(e) => e,
-        Err(e) => {
-            tracing::warn!("venue habits for {user_id} did not parse ({e}) — treating as none");
-            return Ok(Value::Null);
-        }
-    };
-    crate::lean::priors_as_of(&events, as_of_unix)
-}
-
-/// The stored blob a day is served from: the newest snapshot at or before it,
-/// else the current row; `None` for none or one that does not parse.
-async fn venue_blob(pool: &MySqlPool, user_id: &str, as_of_unix: i64) -> Result<Option<Value>> {
-    // The newest snapshot at or before the day, else the current row. Never a
-    // later snapshot: that would score a day with evidence mined after it.
-    let snap = sqlx::query(
-        "SELECT priors_json, as_of FROM venue_type_prior_snapshots \
-         WHERE user_id = ? AND as_of <= FROM_UNIXTIME(?) \
-         ORDER BY as_of DESC LIMIT 1",
-    )
-    .bind(user_id)
-    .bind(as_of_unix)
-    .fetch_optional(pool)
-    .await
-    .with_context(|| format!("reading venue_type_prior_snapshots for {user_id}"))?;
-    match snap {
-        Some(row) => parsed_blob(&row, user_id),
-        None => current_venue_blob(pool, user_id).await,
     }
+    crate::lean::priors_apart(&events, start_unix, end_unix)
 }
 
-/// The blob of the last mining run.
-async fn current_venue_blob(pool: &MySqlPool, user_id: &str) -> Result<Option<Value>> {
-    let row = sqlx::query("SELECT priors_json FROM venue_type_priors WHERE user_id = ?")
-        .bind(user_id)
-        .fetch_optional(pool)
-        .await
-        .with_context(|| format!("reading venue_type_priors for {user_id}"))?;
-    row.map_or(Ok(None), |row| parsed_blob(&row, user_id))
-}
-
-/// A row's `priors_json`; `None`, with a warning, for one that does not parse: a
-/// scorer missing its priors should be visible.
-fn parsed_blob(row: &sqlx::mysql::MySqlRow, user_id: &str) -> Result<Option<Value>> {
-    let raw: String = row
-        .try_get("priors_json")
-        .context("decoding venue_type_priors.priors_json")?;
-    match serde_json::from_str::<Value>(&raw) {
-        Ok(v) => Ok(Some(v)),
-        Err(e) => {
-            tracing::warn!(
-                "venue_type_priors blob for {user_id} did not parse ({e}) — treating as no evidence"
-            );
-            Ok(None)
-        }
+/// The visits his habits are counted from, as the weekly miner stored them
+/// (`habits.events` of `venue_type_priors`). None, with a warning, from a blob that
+/// does not parse: losing the habits must not fail the day.
+pub async fn habit_events(
+    pool: &MySqlPool,
+    user_id: &str,
+) -> Result<Vec<crate::lean::WirePriorEvent>> {
+    #[derive(serde::Deserialize)]
+    struct Blob {
+        habits: Habits,
     }
-}
-
-/// Re-aggregate the blob's evidence as of the end of the day served. A blob
-/// that carries no `events` has only the aggregate and is served as-is, with a
-/// log line.
-fn as_of(blob: Value, user_id: &str, as_of_unix: i64) -> Value {
-    let Some(events) = blob.get("events") else {
-        tracing::info!(
-            "venue_type_priors for {user_id} predates the event log — serving the \
-             aggregate, so this day is scored against the prior as mined, not as of itself"
-        );
-        return blob;
-    };
-    let events: Vec<crate::lean::WirePriorEvent> = match serde_json::from_value(events.clone()) {
-        Ok(e) => e,
-        Err(e) => {
-            tracing::warn!("venue_type_priors events for {user_id} did not parse ({e})");
-            return blob;
-        }
-    };
-    match crate::lean::priors_as_of(&events, as_of_unix) {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!("priorsAsOf failed for {user_id} ({e}) — serving the aggregate");
-            blob
-        }
+    #[derive(serde::Deserialize)]
+    struct Habits {
+        events: Vec<crate::lean::WirePriorEvent>,
     }
+    let raw: Option<String> =
+        sqlx::query_scalar("SELECT priors_json FROM venue_type_priors WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await
+            .with_context(|| format!("reading venue_type_priors for {user_id}"))?;
+    Ok(raw.map_or_else(Vec::new, |raw| {
+        serde_json::from_str::<Blob>(&raw).map_or_else(
+            |e| {
+                tracing::warn!("his habits for {user_id} did not parse ({e}): treating as none");
+                Vec::new()
+            },
+            |b| b.habits.events,
+        )
+    }))
 }
 
 /// The whole `rail_route_cache`. Global, not user-scoped, and small enough to
@@ -475,25 +416,34 @@ pub async fn hsmm_decode(pool: &MySqlPool, user_id: &str, date: &str) -> Result<
     serde_json::from_str(&raw).context("decoded_days.segments_json is not JSON")
 }
 
+/// How the day before ended, `{mode, since, fix}`: the last segment of its decode and
+/// the last usable fix before midnight, of which Lean makes where this day begins
+/// (`Observation.atMidnight`). `null` without a decode or a fix.
+async fn day_before(pool: &MySqlPool, user_id: &str, date: &str, fixes: &Value) -> Result<Value> {
+    let decode = hsmm_decode(pool, user_id, &shift_day(date, -1)?).await?;
+    let last = decode.as_array().and_then(|d| d.last());
+    let fix = crate::head::last_usable(fixes.as_array().map_or(&[], Vec::as_slice))?;
+    let (Some(last), Some(fix)) = (last, fix) else {
+        return Ok(Value::Null);
+    };
+    let fix = &crate::head::accuracy_rows(&[fix])[0];
+    Ok(json!({ "mode": last["mode"], "since": last["startTs"], "fix": fix }))
+}
+
 /// The classifier version, declared once. Bumped when a typical day's output
 /// would change: a stored decode of another version is stale and re-decoded.
-pub const CLASSIFIER_VERSION: i32 = 24;
+pub const CLASSIFIER_VERSION: i32 = 26;
 
 /// The main-sleep windows bracketing this day: this morning's (filed under
 /// today) and tonight's (filed under tomorrow). Every main sleep of each date
 /// is read, since naps can be marked main; `DayChain.distinctSleepWindows`
-/// picks. `start_time`/`end_time` are wall clock in the row's `tz`, else
-/// `home_tz` (never UTC, which put summer nights an hour late).
-pub async fn sleep_windows(
-    pool: &MySqlPool,
-    user_id: &str,
-    date: &str,
-    home_tz: Option<&str>,
-) -> Result<Value> {
+/// picks. By the recorded instants: a Google row's wall clock names no zone, and
+/// a night abroad read in the home one is hours off.
+pub async fn sleep_windows(pool: &MySqlPool, user_id: &str, date: &str) -> Result<Value> {
     let mut out: Vec<Value> = Vec::new();
     for d in [date.to_string(), next_date_string(date)?] {
         let rows = sqlx::query(
-            "SELECT start_time, end_time, tz, minutes_asleep FROM sleep \
+            "SELECT start_time_utc, end_time_utc, tz, minutes_asleep FROM sleep \
              WHERE user_id = ? AND date = ? AND is_main_sleep = 1 ORDER BY start_time",
         )
         .bind(user_id)
@@ -502,14 +452,10 @@ pub async fn sleep_windows(
         .await
         .with_context(|| format!("reading sleep for {d}"))?;
         for row in rows {
-            let row_tz: Option<String> = row.try_get("tz").context("sleep.tz")?;
-            // The zone used for conversion. `tz` below stays the row's own value so
-            // the served window still says where the reading came from.
-            let tz = row_tz.clone().or_else(|| home_tz.map(str::to_string));
             out.push(json!({
-                "startTs": wall_clock_ts(&row, "start_time", tz.as_deref())?,
-                "endTs": wall_clock_ts(&row, "end_time", tz.as_deref())?,
-                "tz": row_tz,
+                "startTs": instant_ts(&row, "start_time_utc")?,
+                "endTs": instant_ts(&row, "end_time_utc")?,
+                "tz": row.try_get::<Option<String>, _>("tz").context("sleep.tz")?,
                 // NULL is 0: an unknown duration is no reason to drop a window
                 // whose bounds are known. `as i64` renders `553`, not `553.0`.
                 "minutesAsleep": num_opt(&row, "minutes_asleep")?.unwrap_or(0.0) as i64,
@@ -519,19 +465,12 @@ pub async fn sleep_windows(
     Ok(Value::Array(out))
 }
 
-/// One wall-clock DATETIME column as a Unix timestamp, through
-/// `timezone::wall_clock_to_unix`, where the DST rules live.
-fn wall_clock_ts(row: &sqlx::mysql::MySqlRow, col: &str, tz: Option<&str>) -> Result<i64> {
-    let naive: chrono::NaiveDateTime = row
+/// A DATETIME column that holds an instant in UTC, as a Unix timestamp.
+fn instant_ts(row: &sqlx::mysql::MySqlRow, col: &str) -> Result<i64> {
+    let at: chrono::NaiveDateTime = row
         .try_get(col)
-        .with_context(|| format!("{col} is not a DATETIME"))?;
-    let text = naive.format("%Y-%m-%d %H:%M:%S").to_string();
-    match tz {
-        // No zone: the components are read as UTC.
-        None => Ok(naive.and_utc().timestamp()),
-        Some(tz) => crate::timezone::wall_clock_to_unix(&text, tz)
-            .with_context(|| format!("{col} {text:?} is not a wall clock in {tz:?}")),
-    }
+        .with_context(|| format!("sleep.{col} is no instant"))?;
+    Ok(at.and_utc().timestamp())
 }
 
 /// `date` plus one day, as `YYYY-MM-DD`.
@@ -890,38 +829,49 @@ pub fn decode_window(now: chrono::DateTime<chrono::Utc>, days: i64) -> Vec<Strin
         .collect()
 }
 
+/// The spans of a day's three fix windows, `[from, to)`, which meet at the local
+/// day's own ends.
+pub struct FixWindows {
+    pub prior_evening: (i64, i64),
+    pub today: (i64, i64),
+    pub morning: (i64, i64),
+}
+
+pub fn fix_windows(day: crate::timezone::DayBounds) -> FixWindows {
+    const DAY_S: i64 = 86_400;
+    FixWindows {
+        prior_evening: (day.start_utc - DAY_S, day.start_utc),
+        today: (day.start_utc, day.end_utc),
+        morning: (day.end_utc, day.end_utc + DAY_S / 2),
+    }
+}
+
 /// The PhoneTrack half of the inputs: three fix windows and the battery tail.
-/// `today` is the date's UTC span, `morning` runs to noon UTC next day, and
-/// `priorEvening` spans the previous day, since a night is attributed to where
-/// the phone last reported. `batteryTail` is the first reading within 18 h
+/// `today` is the local day, `morning` the half day after it and `priorEvening`
+/// the whole day before it, since a night is attributed to where the phone last
+/// reported. The date's UTC span is an hour off in summer: a ride home after
+/// midnight was in neither day. `batteryTail` is the first reading within 18 h
 /// after the day, for the chart. PhoneTrack caps a request at 10 000 points.
 async fn phonetrack_windows(
     pool: &MySqlPool,
     http: &reqwest::Client,
     base_url: &str,
     user_id: &str,
-    date: &str,
-    day_end_utc: i64,
+    bounds: crate::timezone::DayBounds,
 ) -> Result<(Value, Value)> {
     let pt = crate::nextcloud::phonetrack::PhoneTrack::open(http.clone(), pool, base_url, user_id)
         .await
         .with_context(|| format!("opening PhoneTrack for {user_id}"))?;
 
-    let next_day = shift_day(date, 1)?;
-    let prev_day = shift_day(date, -1)?;
-    let midnight = |d: &str| -> Result<i64> {
-        crate::lean::midnight_utc(d).with_context(|| format!("resolving UTC midnight for {d}"))
-    };
-    // Noon UTC, as midnight plus half a day. `priorEvening` is named for its old
-    // window; it now spans the whole previous day.
-    let noon = 12 * 3600;
-    let today = (midnight(date)?, midnight(&next_day)?);
-    let morning = (midnight(&next_day)?, midnight(&next_day)? + noon);
-    // The whole previous day: a phone that goes quiet before midnight last
-    // reported hours earlier, and that is where the night was spent. Golden
-    // fixtures capture this window, so only served days exercise it.
-    let prior_evening = (midnight(&prev_day)?, midnight(date)?);
-    let tail = (day_end_utc, day_end_utc + BATTERY_TAIL_LOOKAHEAD_H * 3600);
+    let FixWindows {
+        prior_evening,
+        today,
+        morning,
+    } = fix_windows(bounds);
+    let tail = (
+        bounds.end_utc,
+        bounds.end_utc + BATTERY_TAIL_LOOKAHEAD_H * 3600,
+    );
 
     // The four windows are fetched together; each is read back below.
     let pt = &pt;
@@ -1055,12 +1005,16 @@ pub async fn load_timed(
         t = std::time::Instant::now();
     };
     let (phonetrack, battery_tail) =
-        phonetrack_windows(pool, http, base_url, user_id, date, end_utc).await?;
+        phonetrack_windows(pool, http, base_url, user_id, bounds).await?;
     lap("phonetrack", &mut split);
     let mut m = Map::new();
     m.insert(
         "identity".into(),
         json!({"userId": user_id, "date": date, "displayTz": display_tz}),
+    );
+    m.insert(
+        "dayBefore".into(),
+        day_before(pool, user_id, date, &phonetrack["priorEvening"]).await?,
     );
     m.insert("phonetrack".into(), phonetrack);
     m.insert("batteryTail".into(), battery_tail);
@@ -1103,7 +1057,7 @@ pub async fn load_timed(
     );
     m.insert(
         "sleepWindows".into(),
-        sleep_windows(pool, user_id, date, home_tz).await?,
+        sleep_windows(pool, user_id, date).await?,
     );
     lap("sleepWindows", &mut split);
     m.insert(
@@ -1112,13 +1066,8 @@ pub async fn load_timed(
     );
     lap("emptyDayBracket", &mut split);
     m.insert(
-        "venuePriors".into(),
-        venue_priors(pool, user_id, end_utc).await?,
-    );
-    lap("venuePriors", &mut split);
-    m.insert(
         "venueHabits".into(),
-        venue_habits(pool, user_id, end_utc).await?,
+        venue_habits(pool, user_id, start_utc, end_utc).await?,
     );
     lap("venueHabits", &mut split);
     Ok((Value::Object(m), split))

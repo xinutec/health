@@ -555,6 +555,11 @@ private def parseReportedFix (j : Json) : Except String Verified.Hsmm.Observatio
          , lon := ← jFloatField j "lon"
          , accuracyM := ((j.getObjVal? "accuracy") >>= (·.getNum?)).toOption.map (·.toFloat) }
 
+/-- `{mode, since, fix}`: `Observation.DayBefore`. -/
+def parseDayBefore (j : Json) : Except String Verified.Hsmm.Observation.DayBefore := do
+  return ⟨← (← j.getObjVal? "mode").getStr?, ← (← j.getObjVal? "since").getInt?,
+    ← parseReportedFix (← j.getObjVal? "fix")⟩
+
 private def parseHrPoint (j : Json) : Except String Verified.Hsmm.Observation.HrPoint := do
   return { ts := ← (← j.getObjVal? "ts").getInt?, bpm := ← jFloatField j "bpm" }
 
@@ -592,6 +597,12 @@ private def parseObservationInput (v : Json)
   let reported ← match v.getObjVal? "reported" with
     | .ok rs => (← rs.getArr?).mapM parseReportedFix
     | .error _ => pure (points.map fun p => ⟨p.ts, p.lat, p.lon, p.accuracyM⟩)
+  let midnight ← match v.getObjVal? "dayBefore" with
+    | .ok d => if d.isNull then pure none
+               else pure (Verified.Hsmm.Observation.atMidnight startUtc (← parseDayBefore d))
+    | .error _ => pure none
+  let points := (midnight.map fun f => ⟨f.ts, f.lat, f.lon, 0, f.accuracyM⟩).toArray ++ points
+  let reported := midnight.toArray ++ reported
   let hr ← (← (← v.getObjVal? "hr").getArr?).mapM parseHrPoint
   let steps ← (← (← v.getObjVal? "steps").getArr?).mapM parseStepPoint
   let sleep ← (← (← v.getObjVal? "sleep").getArr?).mapM parseSleepRec
@@ -1636,7 +1647,7 @@ private def emissionDebugJson (c : Verified.Hsmm.Assemble.ModelContext) (path : 
                       ("geom", Lean.toJson (Verified.Hsmm.Geometric.geometricFeasibility st (Verified.FloatConst.natToFloat o.ts.toNat)
                         (o.prevGpsFix.map geo) (o.nextGpsFix.map geo) placeCoord c.priors)),
                       ("gap", Lean.toJson (Verified.Hsmm.Geometric.gapTerm st o.gps.isSome
-                        (o.prevGpsFix.map geo) (o.nextGpsFix.map geo) c.priors)),
+                        (o.prevGpsFix.map geo) (o.nextGpsFix.map geo) c.priors o.gapAcc2)),
                       ("cad", Lean.toJson (Verified.Hsmm.Assemble.stepsTerm c.segEm c st o
                         (Verified.Hsmm.Assemble.carriedAt c t))),
                       ("hr", Lean.toJson (Verified.Hsmm.Emissions.hrTerm st thin prior))]),
@@ -2049,8 +2060,17 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
           (legAt[t]?.bind id).bind fun l => tb.legStation[l]?.bind id
       let segs := folded.map fun s =>
         if s.lineName == some Verified.Hsmm.Assemble.WAIT_MARK then { s with lineName := none } else s
-      let rideTimes := Verified.Hsmm.RideEdges.times c segs fun ts =>
-        (path[((ts - obsT0) / 60).toNat]?).bind (c.states[·]?)
+      -- A ride's way on the map, from its leg at its last minute.
+      let wayOf := fun (s : Verified.HsmmSegments.Segment) => do
+        let tb ← journey
+        let line ← s.lineName
+        let e := ((s.endTs - obsT0) / 60).toNat - 1
+        let cell := (← legAt[e]?.bind id) * tb.T + e
+        if cell ≥ tb.pairPathM.size || cell ≥ tb.pairCalls.size then none
+        let w : Verified.Hsmm.RideEdges.Way := ⟨line, tb.pairPathM.get! cell, tb.pairCalls.get! cell⟩
+        if w.pathM < 0 || w.calls < 0 then none else some w
+      let rideTimes := Verified.Hsmm.RideEdges.times c segs (fun ts =>
+        (path[((ts - obsT0) / 60).toNat]?).bind (c.states[·]?)) wayOf
       -- The station chain runs here, where the tensor already is.
       let chained : Except String (Array Json) := do
         -- Absent and `[]` differ: absent means the mirror was never consulted
@@ -2568,13 +2588,12 @@ private def softVenueResult (j : Json) : Json :=
       ("events", Json.arr (evs.toArray.map fun e => Json.mkObj [
         ("subtype", Json.str e.subtype), ("startUnix", Lean.toJson e.startUnix),
         ("dwell", Lean.toJson e.dwell), ("hour", Lean.toJson e.hour), ("weight", Lean.toJson e.weight)])),
-      -- The blob as the fold reads it (`inputs.venuePriors`): every event.
-      ("priors", let pr := Verified.Geo.VenuePrior.priorsOfEvents evs
+      -- The habits as the fold reads them (`inputs.venueHabits`): every event.
+      ("habits", let pr := Verified.Geo.VenuePrior.priorsOfEvents evs
         let tbl := fun (t : List (String × Verified.Geo.VenuePrior.VenueTypeStats)) =>
           Json.mkObj (t.map fun (k, st) => (k, Json.mkObj [("visits", Lean.toJson st.visits),
             ("dwell", Json.arr (st.dwell.toArray.map Lean.toJson)), ("hours", Json.arr (st.hours.toArray.map Lean.toJson))]))
-        Json.mkObj [("bySubtype", tbl pr.bySubtype), ("byCategory", tbl pr.byCategory),
-                    ("totalVisits", Lean.toJson pr.totalVisits)]),
+        Json.mkObj [("bySubtype", tbl pr.bySubtype), ("totalVisits", Lean.toJson pr.totalVisits)]),
       ("posteriors", Json.arr (query.map fun v =>
         Json.arr ((Verified.Geo.SoftVenue.posterior h v).toArray.map fun (c, p) =>
           Json.mkObj [("name", Json.str c.name), ("p", Lean.toJson p)])))]
@@ -2582,48 +2601,17 @@ private def softVenueResult (j : Json) : Json :=
   | .error e => Json.mkObj [("error", Json.str e)]
   | .ok out => out
 
-/-! ## `rankvenues` — the venue ranking, candidate by candidate
-
-`Verified.Geo.VenuePrior.rankVenues`, with every candidate's score broken out,
-so the term that decided a stay is readable. A probe for people and tests, so
-floats cross as plain numbers.
-
-  { "landmarks": [{name, type, subtype, distanceM,
-                   openFraction?, enclosing?, reverseGeocoded?}],
-    "stay":   {startUnix, endUnix, localHour} | null,
-    "priors": {bySubtype: [[name, {visits, dwell:[…], hours:[…]}]],
-               byCategory: [[…]], totalVisits} | null }
-
-  → { "ranked": [{name, subtype, distanceM, total,
-                  distance, venue, shape|null, hours|null,
-                  nearField, enclosing}] }
--/
+/-! ## `bestplace`'s parts -/
 
 private def num (j : Json) : Except String Float := do
   match j.getNum? with
   | .ok n => return n.toFloat
   | .error e => throw e
 
-private def optNum (j : Json) (k : String) : Except String (Option Float) :=
-  match j.getObjVal? k with
-  | .error _ => .ok none
-  | .ok v => if v.isNull then .ok none else do return some (← num v)
-
 private def optBool (j : Json) (k : String) : Bool :=
   match j.getObjVal? k with
   | .ok (.bool b) => b
   | _ => false
-
-private def parseLandmark (j : Json) : Except String Verified.Geo.VenuePrior.Landmark := do
-  return {
-    name := ← (← j.getObjVal? "name").getStr?
-    type := ← (← j.getObjVal? "type").getStr?
-    subtype := ← (← j.getObjVal? "subtype").getStr?
-    distanceM := ← num (← j.getObjVal? "distanceM")
-    openFraction := ← optNum j "openFraction"
-    enclosing := optBool j "enclosing"
-    reverseGeocoded := optBool j "reverseGeocoded"
-  }
 
 private def parseVenueStatsPlain (j : Json)
     : Except String Verified.Geo.VenuePrior.VenueTypeStats := do
@@ -2633,9 +2621,8 @@ private def parseVenueStatsPlain (j : Json)
     hours := (← (← optArr j "hours").mapM num).toList
   }
 
-private def parsePriorsPlain (j : Json)
-    : Except String (Option Verified.Geo.VenuePrior.VenuePriors) := do
-  match j.getObjVal? "priors" with
+private def parseHabitsPlain (j : Json) : Except String (Option Verified.Geo.VenuePrior.VenuePriors) := do
+  match j.getObjVal? "habits" with
   | .error _ => return none
   | .ok v =>
     if v.isNull then return none else do
@@ -2645,29 +2632,29 @@ private def parsePriorsPlain (j : Json)
           return (← (← nth a 0).getStr?, ← parseVenueStatsPlain (← nth a 1))
       return some {
         bySubtype := (← (← optArr v "bySubtype").mapM pair).toList
-        byCategory := (← (← optArr v "byCategory").mapM pair).toList
         totalVisits := ← num (← v.getObjVal? "totalVisits")
       }
 
 /-! ## `bestplace` — the whole naming chain
 
-What `BestPlace.resolve` answers after the enclosing check, the Nominatim venue
-branch, the bed for a night and the residential branch: the way to tell "the
-ranker chose X" from "the fold serves X".
+What `BestPlace.resolve` answers, replayed from a dumped question
+(`LEAN_DUMP_DIR`): a probe for people and tests, so floats cross as plain numbers.
 
-  { "landmarks": [{name, type, subtype, distanceM, openingHours?, enclosing?}],
+  { "landmarks": [{name, type, subtype, distanceM, openingHours?, enclosing?, inside?}],
     "geocode": {"18": <result>|null, "16": <result>|null},
     "samples": [[weekday, minuteOfDay], …],
     "stay": {startUnix, endUnix, localHour} | null,
-    "priors": <as rankvenues> | null,
-    "slept": bool }
+    "habits": {bySubtype: [[kind, {visits, dwell:[…], hours:[…]}]], totalVisits} | null,
+    "slept": bool,
+    "road": str|null }
 
   <result> = {displayName, type, category, address:{amenity?, tourism?, shop?,
               leisure?, building?, houseNumber?, road?, pedestrian?,
               neighbourhood?, suburb?, stateDistrict?, city?, town?, village?,
               municipality?}}
 
-Output: `{ "label": str, "city": str|null }`, or `{"label": null}`.
+Output: `{ "label": str|null, "city": str|null, "source": str, "share": num|null,
+"weighed": [{name, subtype, distanceM, hoursNats, logWeight}] }`.
 -/
 
 private def optStr (j : Json) (k : String) : Option String :=
@@ -2707,12 +2694,10 @@ private def parsePoi (j : Json) : Except String Verified.Geo.BestPlace.Poi := do
   }
 
 private def bestPlaceResult (j : Json) : Json :=
-  let parsed : Except String
-      (Option Verified.Geo.SegmentMerge.ResolvedPlace
-        × List (Verified.Geo.VenuePrior.VenueCandidateScore × Option (Float × Float × Float))) := do
+  let parsed : Except String (Option Verified.Geo.SegmentMerge.ResolvedPlace × Json) := do
     let pois ← (← (← j.getObjVal? "landmarks").getArr?).mapM parsePoi
     -- The geocode is a table keyed by zoom, so the chain's two asks (18 then,
-    -- only on one branch, 16) are answered from data rather than recomputed.
+    -- only without a street, 16) are answered from data rather than recomputed.
     let geo := fun (zoom : Int) =>
       match j.getObjVal? "geocode" with
       | .error _ => none
@@ -2734,76 +2719,30 @@ private def bestPlaceResult (j : Json) : Json :=
             localHour := ← (← v.getObjVal? "localHour").getInt?
           }
           pure (some st)
-    let priors ← parsePriorsPlain j
-    let resolved := Verified.Geo.BestPlace.resolve
-      { landmarks := pois.toList, geocode := geo, samples := samples.toList }
-      stay priors ((optBool j "slept"))
-    -- The ranker's view of the same candidates beside the chain's answer, so a
-    -- census over dumped namings (`LEAN_DUMP_DIR`) can say what lost and why.
-    let ranked := Verified.Geo.VenuePrior.rankVenues
-      (pois.toList.map (Verified.Geo.BestPlace.toLandmark samples.toList stay.isSome)) stay priors
-    -- The shape's three log-ratios unclamped, per candidate, for a fit over
-    -- dumped namings.
-    let shapeParts : List (Option (Float × Float × Float)) := ranked.map fun c =>
-      match stay, priors, c.parts.shape with
-      | some st, some pr, some _ => some (Verified.Geo.VenuePrior.shapeParts c.landmark.subtype st pr)
-      | _, _, _ => none
-    return (resolved, ranked.zip shapeParts)
-  let optF : Option Float → Json := fun o =>
-    match o with | none => Json.null | some v => Lean.toJson v
-  let rankedJson := fun (ranked : List (Verified.Geo.VenuePrior.VenueCandidateScore × Option (Float × Float × Float))) =>
-    Json.arr ((ranked.map fun (c, sp) => Json.mkObj [
-      ("name", Json.str c.landmark.name), ("subtype", Json.str c.landmark.subtype),
-      ("distanceM", Lean.toJson c.landmark.distanceM), ("openFraction", optF c.landmark.openFraction),
-      ("total", Lean.toJson c.total), ("hours", optF c.parts.hours),
-      -- Each term of the sum, so a fit over dumped namings sees what the
-      -- picker weighed.
-      ("distance", Lean.toJson c.parts.distance), ("venue", Lean.toJson c.parts.venue),
-      ("shape", optF c.parts.shape),
-      ("shapeParts", match sp with
-        | some (b, d, h) => Json.arr #[Lean.toJson b, Lean.toJson d, Lean.toJson h]
-        | none => Json.null),
-      ("nearField", Json.bool c.nearField), ("enclosing", Json.bool c.landmark.enclosing)]).toArray)
+    let habits ← parseHabitsPlain j
+    let road := (j.getObjValAs? String "road").toOption
+    -- Each venue his habits weighed, so a name can be explained and refitted.
+    let weighed : List Json := ((do
+      let h := Verified.Geo.SoftVenue.Habits.of (← habits)
+      let visit ← Verified.Geo.SoftVenue.visitOf samples.toList (← stay)
+        (pois.toList.map (Verified.Geo.BestPlace.toLandmark samples.toList true))
+      return (Verified.Geo.SoftVenue.eligible visit).map fun c => Json.mkObj
+        [("name", Json.str c.name), ("subtype", Json.str c.subtype), ("distanceM", Lean.toJson c.distanceM),
+         ("hoursNats", match c.hoursNats with | none => Json.null | some x => Lean.toJson x),
+         ("logWeight", Lean.toJson (Verified.Geo.SoftVenue.logWeight h visit c))]) : Option (List Json)).getD []
+    return (Verified.Geo.BestPlace.resolve
+      { landmarks := pois.toList, geocode := geo, samples := samples.toList, habits, road := fun _ => road }
+      stay (optBool j "slept"),
+      Json.arr weighed.toArray)
   match parsed with
   | .error e => Json.mkObj [("error", Json.str e)]
-  | .ok (none, ranked) => Json.mkObj [("label", Json.null), ("ranked", rankedJson ranked)]
-  | .ok (some r, ranked) =>
+  | .ok (none, weighed) => Json.mkObj [("label", Json.null), ("weighed", weighed)]
+  | .ok (some r, weighed) =>
     Json.mkObj [("label", Json.str r.label),
                 ("city", match r.city with | none => Json.null | some c => Json.str c),
-                ("ranked", rankedJson ranked)]
-
-private def rankVenuesResult (j : Json) : Json :=
-  let parsed : Except String (List Verified.Geo.VenuePrior.VenueCandidateScore) := do
-    let lms ← (← (← j.getObjVal? "landmarks").getArr?).mapM parseLandmark
-    let stay : Option Verified.Geo.VenuePrior.StayShape ← match j.getObjVal? "stay" with
-      | .error _ => pure none
-      | .ok v =>
-        if v.isNull then pure none else do
-          let st : Verified.Geo.VenuePrior.StayShape := {
-            startUnix := ← (← v.getObjVal? "startUnix").getInt?
-            endUnix := ← (← v.getObjVal? "endUnix").getInt?
-            localHour := ← (← v.getObjVal? "localHour").getInt?
-          }
-          pure (some st)
-    let priors ← parsePriorsPlain j
-    return Verified.Geo.VenuePrior.rankVenues lms.toList stay priors
-  match parsed with
-  | .error e => Json.mkObj [("error", Json.str e)]
-  | .ok ranked =>
-    let optF : Option Float → Json := fun o =>
-      match o with | none => Json.null | some v => Lean.toJson v
-    Json.mkObj [("ranked", Json.arr ((ranked.map fun c =>
-      Json.mkObj [
-        ("name", Json.str c.landmark.name),
-        ("subtype", Json.str c.landmark.subtype),
-        ("distanceM", Lean.toJson c.landmark.distanceM),
-        ("total", Lean.toJson c.total),
-        ("distance", Lean.toJson c.parts.distance),
-        ("venue", Lean.toJson c.parts.venue),
-        ("shape", optF c.parts.shape),
-        ("hours", optF c.parts.hours),
-        ("nearField", Json.bool c.nearField),
-        ("enclosing", Json.bool c.landmark.enclosing)]).toArray))]
+                ("source", Json.str r.source),
+                ("share", match r.share with | none => Json.null | some p => Lean.toJson p),
+                ("weighed", weighed)]
 
 private def gpsQualityResult (j : Json) : Json :=
   let parsed : Except String (Array Verified.Geo.Kalman.GpsPoint) := do
@@ -3458,7 +3397,8 @@ private def proximityQueriesResult (j : Json) : Json :=
   | .error e => Json.mkObj [("error", Json.str e)]
   | .ok out => out
 
-/-- `{ minutes, answers }` → `{ proximity, unanswered }`.
+/-- `{ minutes, hours, answers }` → `{ proximity, unanswered }`. `hours` is each
+minute's hour on the clock where he was, or `null`.
 
 `proximity` is the sparse `[minuteTs, roadBits|null, railBits|null, roadMaxBits|null]` table
 `assemblesegments` takes, passed through unread. `answers` omits a failed
@@ -3477,12 +3417,16 @@ private def proximityTableResult (j : Json) : Json :=
         pure ({ type := ← (← w.getObjVal? "type").getStr?
               , subtype := ← (← w.getObjVal? "subtype").getStr?
               , distanceM := d
-              , maxspeed := tag "maxspeed", maxspeedAdvisory := tag "maxspeedAdvisory" }
+              , maxspeed := tag "maxspeed", maxspeedConditional := tag "maxspeedConditional"
+              , maxspeedAdvisory := tag "maxspeedAdvisory" }
               : Verified.Hsmm.RailRoadProximity.NearbyWay))
       pure ({ lat := ← jBits (← a.getObjVal? "lat")
             , lon := ← jBits (← a.getObjVal? "lon")
             , ways := ways.toList } : Verified.Hsmm.RailRoadProximity.WayAnswer))
-    let (rows, unanswered) := Verified.Hsmm.RailRoadProximity.proximityTable ms answers
+    let hours ← (← (← j.getObjVal? "hours").getArr?).mapM fun x =>
+      if x.isNull then pure none else some <$> x.getNat?
+    if hours.size != ms.size then throw s!"{hours.size} hours for {ms.size} minutes"
+    let (rows, unanswered) := Verified.Hsmm.RailRoadProximity.proximityTable (ms.zip hours) answers
     let optB : Option Float → Json := fun | none => Json.null | some v => fBits v
     return Json.mkObj
       [ ("proximity", Json.arr (rows.map (fun (ts, p) =>
@@ -3604,7 +3548,6 @@ def dispatch (j : Json) : Json :=
   | .ok "knownlines" => knownLinesResult j
   | .ok "placenearline" => placeNearLineResult j
   | .ok "kalman" => kalmanResult j
-  | .ok "rankvenues" => rankVenuesResult j
   | .ok "bestplace" => bestPlaceResult j
   | .ok "softvenue" => softVenueResult j
   | .ok "resthr" => restHrResult j
@@ -3691,7 +3634,6 @@ def cliMain (args : List String) : IO UInt32 := do
   if args.contains "decodeprof" then return ← decodeProfMain input
   if args.contains "decodetrace" then return ← runOne decodeTraceResult input
   if args.contains "kalman" then return ← runOne kalmanResult input
-  if args.contains "rankvenues" then return ← runOne rankVenuesResult input
   if args.contains "bestplace" then return ← runOne bestPlaceResult input
   if args.contains "gpsquality" then return ← runOne gpsQualityResult input
   if args.contains "gpsoutliers" then return ← runOne gpsOutliersResult input

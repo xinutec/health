@@ -81,20 +81,6 @@ fn the_centroid_gate_refuses_a_venue_that_is_not_at_the_cluster() {
 }
 
 #[test]
-fn an_unambiguous_stay_trains_the_prior_even_when_a_gate_refuses_the_label() {
-    init();
-    let cafe = lm("Cafe", "amenity", "cafe", 10.0);
-    let out = mine_cluster(&[stay(3600, vec![cafe])], &serde_json::json!([]))
-        .expect("mineCluster answers");
-    assert_eq!(out.amenity_label, None);
-    // Attribution and labelling answer different questions.
-    assert_eq!(out.attributed.len(), 1);
-    assert_eq!(out.attributed[0].subtype, "cafe");
-    assert_eq!(out.attributed[0].duration_sec, 3600.0);
-    assert_eq!(out.attributed[0].local_hour, 13);
-}
-
-#[test]
 fn a_park_is_not_label_worthy_however_long_the_stay() {
     init();
     let park = lm("Park", "leisure", "park", 5.0);

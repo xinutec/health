@@ -24,7 +24,7 @@ structure Reads where
   geocode : Float → Float → Int → Option Verified.Geo.Enrich.Address
   /-- `osm.nearbyStations(lat, lon, radiusM)`. -/
   stations : Float → Float → Float → Array Verified.Geo.TubeHop.NearbyStation
-  /-- `bestPlace` composed with `placeLabel` and `extractCity`. The window is
+  /-- `BestPlace.resolve`. The window is
   `(startUnix, endUnix, tz)`, or `none` for the two arms without one, which the
   resolver treats differently. -/
   place : Float → Float → Bool → Option (Int × Int × String) → Option ResolvedPlace
@@ -51,14 +51,17 @@ def centreOf (fixes : Array PedFix) : Option (Float × Float) :=
   some (lat / w, lon / w)
 
 /-- Name one stay from its own fixes (Home and Work outright, a residence at its
-place, the rest where he was), with its `focusPlaceId`. A window with no fixes
-comes back unchanged. -/
+place, the rest where he was), with its `focusPlaceId`. A window with no fixes is
+named at the centre the decoder gave it, and without one comes back unchanged. -/
 def nameStay (reads : Reads) (biom : Verified.Geo.StayEnrich.Biom)
     (places : List Verified.Geo.StayEnrich.NamedPlace)
     (fixes : Array PedFix) (prev : Option Seg) (seg : Seg) : Seg :=
-  match centreOf (fixes.filter fun p => p.ts ≥ seg.startTs && p.ts ≤ seg.endTs) with
+  let given := if seg.pointCount != 0 then none else seg.centroidLat.bind fun la => seg.centroidLon.map (la, ·)
+  match (centreOf (fixes.filter fun p => p.ts ≥ seg.startTs && p.ts ≤ seg.endTs)).or given with
   | none => seg
   | some (cLat, cLon) =>
+  let nights := biom.sleeps.filter fun (a, b) => Verified.Geo.StayEnrich.hasOvernightPresence a b cLon
+  let beds := nights.filterMap fun (a, b) => centreOf (fixes.filter fun p => p.ts ≥ a && p.ts ≤ b)
   Verified.Geo.StayEnrich.enrichStay
     { stations := reads.stations
       -- The window and the zone are the segment's, so they are bound here
@@ -67,7 +70,7 @@ def nameStay (reads : Reads) (biom : Verified.Geo.StayEnrich.Biom)
       place := fun lat lon slept withStay =>
         reads.place lat lon slept
           (if withStay then some (seg.startTs, seg.endTs, reads.tzAt lat lon) else none) }
-    biom places prev seg cLat cLon
+    { biom with beds } places prev seg cLat cLon
 
 /-! ## Guards -/
 

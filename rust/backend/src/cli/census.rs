@@ -517,57 +517,6 @@ pub(crate) async fn owntracks_log(user: &str, limit: i64) -> Result<()> {
     Ok(())
 }
 
-/// `venue-prior-snapshots <user> <out-dir>`: every prior snapshot as
-/// `<as_of>.json` and the current row as `current.json`, which the corpus reads
-/// back through `VENUE_PRIORS_DIR` by the serving rule (newest snapshot at or
-/// before the day). Prints the anchor, stay count and size per file; a prior
-/// holds no place or coordinate.
-pub(crate) async fn venue_prior_snapshots(user: &str, out_dir: &str) -> Result<()> {
-    use sqlx::Row as _;
-    let cfg = backend::config::Config::from_env().context("reading configuration")?;
-    let pool = db::connect(&cfg.db.url())
-        .await
-        .context("connecting to the database")?;
-    std::fs::create_dir_all(out_dir).with_context(|| format!("creating {out_dir}"))?;
-
-    let rows = sqlx::query(
-        "SELECT CAST(as_of AS CHAR) AS as_of, priors_json, mined_stays \
-         FROM venue_type_prior_snapshots WHERE user_id = ? ORDER BY as_of",
-    )
-    .bind(user)
-    .fetch_all(&pool)
-    .await
-    .context("reading venue_type_prior_snapshots")?;
-    for r in &rows {
-        let as_of: String = r.try_get("as_of").context("as_of")?;
-        let blob: String = r.try_get("priors_json").context("priors_json")?;
-        let mined: i64 = r.try_get("mined_stays").context("mined_stays")?;
-        let path = format!("{out_dir}/{as_of}.json");
-        std::fs::write(&path, &blob).with_context(|| format!("writing {path}"))?;
-        println!("{as_of}  {mined:>5} stay(s)  {:>7} bytes", blob.len());
-    }
-    let current = sqlx::query("SELECT priors_json FROM venue_type_priors WHERE user_id = ?")
-        .bind(user)
-        .fetch_optional(&pool)
-        .await
-        .context("reading venue_type_priors")?;
-    match current {
-        Some(r) => {
-            let blob: String = r.try_get("priors_json").context("priors_json")?;
-            let path = format!("{out_dir}/current.json");
-            std::fs::write(&path, &blob).with_context(|| format!("writing {path}"))?;
-            println!(
-                "current     {:>13} bytes  (the fall-through for a day before the first snapshot)",
-                blob.len()
-            );
-        }
-        None => println!("current     (no venue_type_priors row)"),
-    }
-    println!("{} snapshot(s) -> {out_dir}", rows.len());
-    pool.close().await;
-    Ok(())
-}
-
 /// Heart rate awake and at rest, one row per local day (`Verified.RestHr`):
 /// `backend rest-hr [--json] USER SINCE [UNTIL]` gives the median of settled
 /// 5-minute blocks, their 25–75th and 5–95th percentiles and the minutes;

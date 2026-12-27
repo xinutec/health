@@ -44,6 +44,12 @@ def GPS_NOISE_M : Float := 10
 def GAP_OUTLIER_P : Float := 1e-3
 /-- How fast the outlier chance falls with the distance it must explain. -/
 def GAP_OUTLIER_SCALE_M : Float := 70
+/-- The share of gaps with a fix as far off as its reported accuracy allows, and that
+    spread (per axis, squared) in units of the accuracy's square: the widest part of the
+    fix noise fitted on the confirmed stays. Indoors a coarse fix 150 m off is the phone's,
+    not a way he went. -/
+def GAP_COARSE_P : Float := 0.3
+def GAP_COARSE_VAR : Float := 0.34
 
 /-- `log erfc x` for `x ≥ 0`: the Chebyshev fit of Numerical Recipes (`erfcc`),
     fractional error below `1.2e-7`, stable deep in the tail. -/
@@ -62,26 +68,32 @@ def logPhi (z : Float) : Float :=
   if z <= 0 then LOG_HALF + logErfc (0 - z / SQRT_2)
   else Float.log (1 - HALF * Float.exp (logErfc (z / SQRT_2)))
 
-/-- log P(a mode with prior `pr` covers `d` metres in `dt` seconds). -/
-def gapLogLikelihood (pr : ModePrior) (d dt : Float) : Float :=
+/-- log P(a mode with prior `pr` covers `d` metres in `dt` seconds), `acc2` the squared
+    accuracies the two fixes report, together. -/
+def gapLogLikelihood (pr : ModePrior) (d dt : Float) (acc2 : Float := 0) : Float :=
   let mu := pr.speedMean / 3.6 * dt
   let sdMove := pr.speedStd / 3.6 * dt
-  let sd := Float.sqrt (sdMove * sdMove + 2 * GPS_NOISE_M * GPS_NOISE_M)
-  let survives := Float.exp (logPhi ((mu - d) / sd) - logPhi (mu / sd))
+  let survive := fun (noise : Float) =>
+    let sd := Float.sqrt (sdMove * sdMove + noise)
+    Float.exp (logPhi ((mu - d) / sd) - logPhi (mu / sd))
+  let noise := 2 * GPS_NOISE_M * GPS_NOISE_M
+  let survives := if acc2 ≤ 0 then survive noise
+    else (1 - GAP_COARSE_P) * survive noise + GAP_COARSE_P * survive (noise + GAP_COARSE_VAR * acc2)
   let excess := max 0 (d - mu)
   Float.log (GAP_OUTLIER_P * Float.exp (0 - excess / GAP_OUTLIER_SCALE_M)
     + (1 - GAP_OUTLIER_P) * survives)
 
-/-- This dark minute's share of its gap's log-likelihood under `s`. -/
+/-- This dark minute's share of its gap's log-likelihood under `s`; `acc2` as in
+    `gapLogLikelihood`. -/
 def gapTerm (s : State) (hasFix : Bool) (prevFix nextFix : Option GpsFix)
-    (priors : Mode → ModePrior := modePriors) : Float :=
+    (priors : Mode → ModePrior := modePriors) (acc2 : Float := 0) : Float :=
   if hasFix then 0.0
   else match prevFix, nextFix with
     | some p, some n =>
       let dt := n.ts - p.ts
       let dark := Float.round (dt / 60) - 1
       if dark < 1 then 0.0
-      else gapLogLikelihood (Verified.Hsmm.Emissions.priorOf priors s) (haversineMeters p.lat p.lon n.lat n.lon) dt / dark
+      else gapLogLikelihood (Verified.Hsmm.Emissions.priorOf priors s) (haversineMeters p.lat p.lon n.lat n.lon) dt acc2 / dark
     | _, _ => 0.0
 
 /-! ## The place term
@@ -129,6 +141,11 @@ def geometricFeasibility (s : State) (obsTs : Float) (prevFix nextFix : Option G
 -- A stay that did not move pays nothing; a walk at its own pace pays little.
 #guard gapTerm ⟨.stationary, none, none⟩ false (some ⟨0, 51.5, -0.1⟩) (some ⟨300, 51.5, -0.1⟩) == 0
 #guard gapTerm ⟨.walking, none, none⟩ false (some ⟨0, 51.5000, -0.10⟩) (some ⟨600, 51.5060, -0.10⟩) > -0.1
+-- A jump of 150 m between fixes good to 11 and 115 m may be the phone's; between sharp
+-- ones a stay cannot make it.
+private def fitted : Mode → ModePrior := fun m => { modePriors m with speedMean := 0.16, speedStd := 1 }
+#guard gapTerm ⟨.stationary, none, none⟩ false (some ⟨0, 51.5, -0.1⟩) (some ⟨120, 51.50135, -0.1⟩) fitted (11 * 11 + 115 * 115)
+  > gapTerm ⟨.stationary, none, none⟩ false (some ⟨0, 51.5, -0.1⟩) (some ⟨120, 51.50135, -0.1⟩) fitted (11 * 11 + 11 * 11) + 3
 -- A minute with a fix, or a gap with no dark minute, asserts nothing.
 #guard gapTerm ⟨.walking, none, none⟩ true (some ⟨0, 51.5226, -0.1571⟩) (some ⟨300, 51.5067, -0.1428⟩) == 0
 #guard gapTerm ⟨.walking, none, none⟩ false (some ⟨0, 51.5226, -0.1571⟩) (some ⟨60, 51.5067, -0.1428⟩) == 0

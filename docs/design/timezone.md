@@ -51,7 +51,9 @@ These were conflated by older code. They are distinct:
 1. **Display / day-boundary tz** — the browser's tz, sent as a query
    parameter on each API request. Used to compute "what UTC range does
    'today' cover for this user." Drives `date_bounds_utc(date, tz)` in
-   `rust/backend/src/timezone.rs`.
+   `rust/backend/src/timezone.rs`. The fixes are fetched by the same bounds
+   (`classification_inputs::fix_windows`): by the UTC date, the first hour of a
+   summer day is in no day.
 
 2. **Recording tz** — the watch's tz at the moment of recording.
    Property of an individual Fitbit row. Must be known to convert that

@@ -69,7 +69,7 @@ def emissionRestWith
         (o.prevGpsFix.map toGeoFix) (o.nextGpsFix.map toGeoFix) placeCoord priors)
     + (if w.gap == REST_ZERO then REST_ZERO else
       w.gap * Geometric.gapTerm s o.gps.isSome
-        (o.prevGpsFix.map toGeoFix) (o.nextGpsFix.map toGeoFix) priors)
+        (o.prevGpsFix.map toGeoFix) (o.nextGpsFix.map toGeoFix) priors o.gapAcc2)
     -- The kernel's `isCovered` gate, held open (see above).
     + w.lineProximity * RouteModel.lineProximityFactorWith modeledLines minute s o false
     + w.continuity * Continuity.continuityLogLikelihood s o.gps.isSome

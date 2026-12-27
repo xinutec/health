@@ -5,6 +5,7 @@
 //! without repeating how they are computed. The hand-written cases below pin
 //! the days where a fixed 24-hour day or an hour-only offset would be wrong.
 
+use backend::classification_inputs::fix_windows;
 use backend::timezone::date_bounds_utc;
 use chrono::{DateTime, NaiveDate};
 use chrono_tz::Tz;
@@ -98,4 +99,16 @@ fn a_midnight_that_never_happens_starts_the_day_at_the_jump() {
 fn a_bad_date_or_zone_is_an_error() {
     assert!(date_bounds_utc("2026-02-30", Some("UTC")).is_err());
     assert!(date_bounds_utc("2026-01-15", Some("Mars/Olympus")).is_err());
+}
+
+/// A summer day's first hour is its own, not the evening's before it: the date's
+/// UTC span starts at one in the morning.
+#[test]
+fn the_fix_windows_meet_at_local_midnight() {
+    let day = date_bounds_utc("2026-07-15", Some("Europe/London")).unwrap();
+    let w = fix_windows(day);
+    assert_eq!(day.start_utc % 86_400, 23 * 3600, "00:00 BST is 23:00 UTC");
+    assert_eq!(w.today, (day.start_utc, day.end_utc));
+    assert_eq!(w.prior_evening, (day.start_utc - 86_400, day.start_utc));
+    assert_eq!(w.morning, (day.end_utc, day.end_utc + 43_200));
 }

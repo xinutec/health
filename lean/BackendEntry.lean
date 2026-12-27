@@ -74,7 +74,8 @@ private def minePoiOf (e : Json) : Except String Verified.Geo.BestPlace.Poi := d
   pure { name := ← need "name", type := ← need "type", subtype := ← need "subtype"
        , distanceM := Float.ofBits db.toNat!.toUInt64
        , openingHours := str? e "openingHours"
-       , enclosing := (e.getObjVal? "enclosing" >>= (·.getBool?)).toOption == some true }
+       , enclosing := (e.getObjVal? "enclosing" >>= (·.getBool?)).toOption == some true
+       , inside := (e.getObjVal? "inside" >>= (·.getBool?)).toOption == some true }
 
 private def minePoisOf (v : Json) : Except String (List Verified.Geo.BestPlace.Poi) := do
   (← v.getArr?).toList.mapM minePoiOf
@@ -94,7 +95,8 @@ private def mineStayOf (e : Json) : Except String (List (Nat × Nat) × Verified
   let pois ← minePoisOf (← e.getObjVal? "landmarks")
   pure (samples, { shape := { startUnix := ← intOf "startTs", endUnix := ← intOf "endTs", localHour := ← intOf "localHour" }
                  , durationSec := ← intOf "durationSec"
-                 , landmarks := pois.map (Verified.Geo.BestPlace.toLandmark samples true) })
+                 , landmarks := pois.map (Verified.Geo.BestPlace.toLandmark samples true)
+                 , inOpenSpace := pois.any (·.inside) })
 
 /-- A required boolean field. -/
 private def bool? (j : Json) (k : String) : Option Bool :=
@@ -482,99 +484,42 @@ private def opShapeLandmarks (j : Json) : Json :=
               | none => Json.null
               | some h => Json.str h) ]).toArray) ]
 
--- The venue-type prior, recomputed in full every run so a re-mine is
--- reproducible. Keys in first-seen order: the blob is stored as TEXT, so
--- another order writes a different row.
-private def opMinePriors (j : Json) : Json :=
-  let stayOf (e : Json) : Except String Verified.Geo.VenuePrior.AttributedStay := do
-    let sub ← match str? e "subtype" with
-      | some s => pure s
-      | none => throw "minePriors: a stay has no subtype"
-    let dur ← match str? e "durationSecBits" with
-      | some s => pure (Float.ofBits s.toNat!.toUInt64)
-      | none => throw "minePriors: a stay has no durationSecBits"
-    let lh ← match int? e "localHour" with
-      | some i => pure i
-      | none => throw "minePriors: a stay has no localHour"
-    -- Required, not defaulted: a `startUnix` of 0 would make every stay
-    -- 1970 evidence, and an as-of-the-day prior would include all of it.
-    let su ← match int? e "startUnix" with
-      | some i => pure i
-      | none => throw "minePriors: a stay has no startUnix"
-    pure { subtype := sub, durationSec := dur, localHour := lh, startUnix := su }
-  let statsJson (s : Verified.Geo.VenuePrior.VenueTypeStats) : Json :=
-    Json.mkObj
-      [ ("visits", Json.str (toString s.visits.toBits))
-      , ("dwell", Json.arr ((s.dwell.map (fun x => Json.str (toString x.toBits))).toArray))
-      , ("hours", Json.arr ((s.hours.map (fun x => Json.str (toString x.toBits))).toArray)) ]
-  let tableJson (t : List (String × Verified.Geo.VenuePrior.VenueTypeStats)) : Json :=
-    Json.arr ((t.map fun (k, s) => Json.arr #[Json.str k, statsJson s]).toArray)
-  let eventJson (e : Verified.Geo.VenuePrior.PriorEvent) : Json :=
-    Json.mkObj
-      [ ("subtype", Json.str e.subtype)
-      , ("startUnix", Lean.toJson e.startUnix)
-      , ("dwell", Lean.toJson e.dwell)
-      , ("hour", Lean.toJson e.hour)
-      , ("weightBits", Json.str (toString e.weight.toBits)) ]
-  match (do
-      let stays ← (← (← j.getObjVal? "attributed").getArr?).toList.mapM stayOf
-      pure (stays, Verified.Geo.VenuePrior.minePriors stays)) with
-  | .error e => err e
-  | .ok (stays, p) =>
-    Json.mkObj
-      [ ("value", Json.mkObj
-          [ ("bySubtype", tableJson p.bySubtype)
-          , ("byCategory", tableJson p.byCategory)
-          , ("totalVisitsBits", Json.str (toString p.totalVisits.toBits))
-          -- The evidence rides alongside the aggregate, which stays: a
-          -- stored blob must remain readable by code that has never heard
-          -- of `events`, including the running pod during a rollout.
-          , ("events", Json.arr
-              ((Verified.Geo.VenuePrior.eventsOfAttributed stays).map eventJson).toArray) ]) ]
+/-- One stored event of the visits his habits are counted from. -/
+private def priorEventOf (e : Json) : Except String Verified.Geo.VenuePrior.PriorEvent := do
+  let sub ← match str? e "subtype" with
+    | some s => pure s
+    | none => throw "an event has no subtype"
+  let su ← match int? e "startUnix" with
+    | some i => pure i
+    | none => throw "an event has no startUnix"
+  let dw ← match int? e "dwell" with
+    | some i => pure i.toNat
+    | none => throw "an event has no dwell"
+  let hr ← match int? e "hour" with
+    | some i => pure i.toNat
+    | none => throw "an event has no hour"
+  let w ← match str? e "weightBits" with
+    | some s => pure (Float.ofBits s.toNat!.toUInt64)
+    | none => throw "an event has no weightBits"
+  pure { subtype := sub, startUnix := su, dwell := dw, hour := hr, weight := w }
 
--- The stored evidence, re-aggregated as it stood at the end of one day. The
--- reply has `minePriors`' shape, so everything downstream is unchanged.
---
--- The cut is the caller's: the shell knows the day served and its zone, and
--- `localHour` already arrives resolved.
-private def opPriorsAsOf (j : Json) : Json :=
-  let eventOf (e : Json) : Except String Verified.Geo.VenuePrior.PriorEvent := do
-    let sub ← match str? e "subtype" with
-      | some s => pure s
-      | none => throw "priorsAsOf: an event has no subtype"
-    let su ← match int? e "startUnix" with
-      | some i => pure i
-      | none => throw "priorsAsOf: an event has no startUnix"
-    let dw ← match int? e "dwell" with
-      | some i => pure i.toNat
-      | none => throw "priorsAsOf: an event has no dwell"
-    let hr ← match int? e "hour" with
-      | some i => pure i.toNat
-      | none => throw "priorsAsOf: an event has no hour"
-    let w ← match str? e "weightBits" with
-      | some s => pure (Float.ofBits s.toNat!.toUInt64)
-      | none => throw "priorsAsOf: an event has no weightBits"
-    pure { subtype := sub, startUnix := su, dwell := dw, hour := hr, weight := w }
-  let statsJson' (s : Verified.Geo.VenuePrior.VenueTypeStats) : Json :=
-    Json.mkObj
-      [ ("visits", Json.str (toString s.visits.toBits))
-      , ("dwell", Json.arr ((s.dwell.map (fun x => Json.str (toString x.toBits))).toArray))
-      , ("hours", Json.arr ((s.hours.map (fun x => Json.str (toString x.toBits))).toArray)) ]
-  let tableJson' (t : List (String × Verified.Geo.VenuePrior.VenueTypeStats)) : Json :=
-    Json.arr ((t.map fun (k, s) => Json.arr #[Json.str k, statsJson' s]).toArray)
+-- The stored visits counted, but those of one day, whose window is the caller's.
+private def opPriorsApart (j : Json) : Json :=
+  let bits := fun (x : Float) => Json.str (toString x.toBits)
+  let statsJson := fun (s : Verified.Geo.VenuePrior.VenueTypeStats) => Json.mkObj
+    [ ("visits", bits s.visits), ("dwell", Json.arr (s.dwell.map bits).toArray)
+    , ("hours", Json.arr (s.hours.map bits).toArray) ]
   match (do
-      let events ← (← (← j.getObjVal? "events").getArr?).toList.mapM eventOf
-      let cut ← match int? j "asOfUnix" with
-        | some i => pure i
-        | none => throw "priorsAsOf: no asOfUnix"
-      pure (Verified.Geo.VenuePrior.priorsAsOf events cut)) with
+      let events ← (← (← j.getObjVal? "events").getArr?).toList.mapM priorEventOf
+      match int? j "fromUnix", int? j "toUnix" with
+      | some lo, some hi => pure (Verified.Geo.VenuePrior.priorsApart events lo hi)
+      | _, _ => throw "priorsApart: no window") with
   | .error e => err e
   | .ok p =>
     Json.mkObj
       [ ("value", Json.mkObj
-          [ ("bySubtype", tableJson' p.bySubtype)
-          , ("byCategory", tableJson' p.byCategory)
-          , ("totalVisitsBits", Json.str (toString p.totalVisits.toBits)) ]) ]
+          [ ("bySubtype", Json.arr ((p.bySubtype.map fun (k, s) => Json.arr #[Json.str k, statsJson s]).toArray))
+          , ("totalVisitsBits", bits p.totalVisits) ]) ]
 
 /-- A float as its IEEE-754 bit pattern: a re-rounded coordinate moves a node's
 5-dp key, its identity, and junctions stop fusing. -/
@@ -661,24 +606,17 @@ private def opMineCluster (j : Json) : Json :=
       [ ("value", Json.mkObj
           [ ("amenityLabel", optStr m.label)
           , ("amenityKind", optStr m.kind)
-          , ("refusal", optStr (m.refusal.map (·.name)))
-          , ("attributed", Json.arr ((m.attributed.map fun a =>
-              Json.mkObj
-                [ ("subtype", Json.str a.subtype)
-                , ("durationSecBits", Json.str (toString a.durationSec.toBits))
-                , ("localHour", Lean.toJson a.localHour)
-                -- A plain integer, not bits: a unix second the shell holds
-                -- as an integer, as with `zoom`.
-                , ("startUnix", Lean.toJson a.startUnix) ]).toArray)) ]) ]
+          , ("refusal", optStr (m.refusal.map (·.name))) ]) ]
 
--- His habits over every mined stay (`SoftVenue.learn`): the events, each a
--- candidate's posterior share of one stay-hour, for the as-of aggregation.
+-- His habits over the stays that teach him (`SoftVenue.learn`): the events, each a
+-- candidate's posterior share of one stay-hour, for `priorsApart`.
 private def opLearnHabits (j : Json) : Json :=
   match (do
       let stays ← (← (← j.getObjVal? "stays").getArr?).toList.mapM mineStayOf
       pure (Verified.Geo.SoftVenue.learn (stays.filterMap
         fun (x : List (Nat × Nat) × Verified.Geo.FocusMining.MinedStay) =>
-          Verified.Geo.SoftVenue.visitOf x.1 x.2.shape x.2.landmarks))) with
+          if x.2.inOpenSpace then none
+          else Verified.Geo.SoftVenue.lesson x.1 x.2.shape x.2.landmarks))) with
   | .error e => err e
   | .ok evs =>
     Json.mkObj
@@ -703,7 +641,7 @@ private def opPlaceProjection (j : Json) : Json :=
     , ("named", Json.bool (Verified.Geo.CurrentPlace.isNamedPlace dn al))
     , ("category", match str? j "amenityKind" with
         | none => Json.null
-        | some k => Json.str (Verified.Geo.VenuePrior.categoryOfSubtype k)) ]
+        | some k => Json.str (Verified.Geo.CurrentPlace.categoryOfSubtype k)) ]
 
 -- Which mined place is the user standing in?
 --
@@ -1168,8 +1106,7 @@ private def ops : Std.HashMap String (Json → Json) := Std.HashMap.ofList [
   ("filterStationsByLineProximity", opFilterStationsByLineProximity),
   ("presenceRow", opPresenceRow),
   ("shapeLandmarks", opShapeLandmarks),
-  ("minePriors", opMinePriors),
-  ("priorsAsOf", opPriorsAsOf),
+  ("priorsApart", opPriorsApart),
   ("buildWireGraph", opBuildWireGraph),
   ("mineCluster", opMineCluster),
   ("learnHabits", opLearnHabits),

@@ -63,8 +63,6 @@ pub enum Command {
     HrvHistory,
     /// the shape of heart_rate_zones
     ZonesCensus,
-    /// every venue-prior snapshot and the current blob, as the serving path resolves them
-    VenuePriorSnapshots { user: String, out_dir: String },
     /// field names and leaf types from Google Health; never values
     GoogleProbe,
     /// compare stored rows against a date
@@ -147,11 +145,11 @@ pub enum Command {
         /// write the mined places (id, centroid, visits, spread) as JSON
         #[arg(long, requires = "user")]
         places_out: Option<String>,
-        /// write the mined priors blob, his habits included, as JSON
+        /// write his mined habits as JSON
         #[arg(long, requires = "user")]
         priors_out: Option<String>,
-        /// mine as of the end of this YYYY-MM-DD
-        #[arg(long, value_parser = parse_date)]
+        /// mine as of the end of this YYYY-MM-DD; a dry run
+        #[arg(long, requires = "dry", value_parser = parse_date)]
         as_of: Option<chrono::NaiveDate>,
     },
     /// fill the rail route cache; --dry-run logs each route and writes nothing

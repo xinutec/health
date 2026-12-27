@@ -19,12 +19,12 @@ dense high street teaches as much as a lone venue does.
 * `judge`: the likeliest, or none of them: a stay weighs its candidates against
   a place the map lacks. Learning does not, since that option swallows every
   kind he seldom visits.
-* `learn`: the EM over every visit; its events are the blob's evidence, one
-  per candidate and hour, weighted by the posterior.
+* `learn`: the EM over every visit (`lesson`); its events, one per candidate and
+  hour, weighted by the posterior, are what `VenuePrior.priorsApart` counts.
 
-Measured on the confirmed named stays, held out by day: 87 of 104 against the
-ranked picker's 84; the posterior calibrated above one half
-(`tests/golden/fits/instruments/venue/em3.py`).
+On the confirmed stays, each judged by his other days: 39 named right, 6 wrong and
+17 by their street, for 35.7 right promised
+(`tests/golden/fits/instruments/round/heldhabits.py`).
 
 UNPROVEN; pinned by the `#guard`s.
 -/
@@ -48,6 +48,11 @@ def MAX_M : Float := 60
     held out best of 0.01 to 0.3 on the confirmed stays
     (`fits/instruments/venue/em15.py`). -/
 def ELSEWHERE : Float := 0.03
+/-- How much likelier than a longer stay a stop under ten minutes is at none of them
+    (a street corner, a phone in the hand). Of his confirmed stops that short 15 were
+    at no place and 7 at one, of the longer 7 and 91 (stations, homes and parks
+    apart). -/
+def SHORT_STOP : Float := (15 / 7) / (7 / 91)
 /-- EM rounds: the counts settle well before. -/
 def ITERS : Nat := 30
 def HOURS : Nat := 24
@@ -70,6 +75,8 @@ structure Visit where
   bucket : Nat
   hours : List (Nat × Float)
   cands : List Cand
+  /-- Shorter than any visit he learns from (`SHORT_STOP`). -/
+  short : Bool := false
   deriving Inhabited, BEq, Repr
 
 /-- The weighing's terms, smoothed, for every subtype the blob knows. -/
@@ -114,27 +121,35 @@ def logWeight (h : Habits) (v : Visit) (c : Cand) : Float :=
   let distance := -0.5 * (c.distanceM / SIGMA_M) ^ 2
   distance + Float.log share + Float.log dwellP + hourTerm + c.hoursNats.getD 0
 
-/-- A stay as a visit: its typed venues within `MAX_M` (street furniture is
-    nowhere one sits), its minutes by local hour from `(weekday, minute)`
-    samples. `none` where a footprint encloses it: that names it, not habits.
-    Shared by the picker and the miner, so both weigh the same visit. -/
+/-- A stay as a visit: its typed venues within `MAX_M`, those without a name on
+    the map too, its minutes by local hour from `(weekday, minute)` samples.
+    `none` where a footprint encloses it: that names it, not habits. Shared by the
+    picker and the miner, so both weigh the same visit. -/
 def visitOf (samples : List (Nat × Nat)) (st : StayShape) (landmarks : List Landmark) : Option Visit :=
   if landmarks.any (·.enclosing) then none else
   let cands := landmarks.filter fun l =>
-    Verified.Geo.VenuePrior.VENUE_TYPES.contains l.type
-      && !Verified.Geo.VenuePrior.NEVER_DESTINATION_SUBTYPES.contains l.subtype
-      && decide (l.distanceM ≤ MAX_M)
+    Verified.Geo.VenuePrior.VENUE_TYPES.contains l.type && decide (l.distanceM ≤ MAX_M)
   if cands.isEmpty then none else
   let hours := samples.foldl (fun (acc : List (Nat × Float)) (_, mn) =>
     let h := mn / 60
     if acc.any (·.1 == h) then acc.map fun (k, n) => if k == h then (k, n + 1) else (k, n)
     else acc ++ [(h, 1)]) []
-  some { startUnix := st.startUnix
-         bucket := Verified.Geo.VenuePrior.dwellBucket (Float.ofInt (st.endUnix - st.startUnix))
+  -- The mined stays are ten minutes or more: by a dwell no visit ever had, the kinds
+  -- he goes to most fared worst. A shorter stop is weighed as the shortest of them.
+  let bucket := Verified.Geo.VenuePrior.dwellBucket (Float.ofInt (st.endUnix - st.startUnix))
+  some { startUnix := st.startUnix, bucket := max 1 bucket, short := bucket == 0
          hours := hours
          cands := cands.map fun l =>
            { name := l.name, subtype := l.subtype, distanceM := l.distanceM
              hoursNats := Verified.Geo.VenuePrior.hoursScore l.openFraction } }
+
+/-- The visit a stay teaches his habits by: inside a venue's footprint its own, and
+    no neighbour's. The footprint names it there; what it teaches names the visits
+    whose fixes fall beside the building. -/
+def lesson (samples : List (Nat × Nat)) (st : StayShape) (landmarks : List Landmark) : Option Visit :=
+  match landmarks.filter (·.enclosing) with
+  | [] => visitOf samples st landmarks
+  | inside => visitOf samples st (inside.map fun l => { l with enclosing := false, distanceM := 0 })
 
 /-- The candidates a visit is weighed over: within `MAX_M`. -/
 def eligible (v : Visit) : List Cand := v.cands.filter fun c => c.distanceM ≤ MAX_M
@@ -155,7 +170,8 @@ def logElsewhere (h : Habits) (v : Visit) : Float :=
   let mins := minutes v
   let hourTerm := if mins > 0 then
       v.hours.foldl (fun a (k, m) => a + m * Float.log (h.hourAll.getD k 0)) 0 / mins else 0
-  Float.log (ELSEWHERE * 2 * SIGMA_M ^ 2 / MAX_M ^ 2) + Float.log (h.dwellAll.getD v.bucket 0) + hourTerm
+  Float.log (ELSEWHERE * (if v.short then SHORT_STOP else 1) * 2 * SIGMA_M ^ 2 / MAX_M ^ 2)
+    + Float.log (h.dwellAll.getD v.bucket 0) + hourTerm
 
 /-- The likeliest candidate, or `none` where he was likelier at none of them,
     with its probability; a tie keeps the first. No answer without a candidate. -/
@@ -188,7 +204,7 @@ def startPriors (vs : List Visit) : VenuePriors :=
   let subs := vs.foldl (fun acc v => (eligible v).foldl (fun a c =>
     if a.contains c.subtype then a else a ++ [c.subtype]) acc) []
   { bySubtype := subs.map fun s => (s, ⟨0, List.replicate DWELL_BUCKETS 0, List.replicate HOURS 0⟩)
-    byCategory := [], totalVisits := 0 }
+    totalVisits := 0 }
 
 /-- The EM: habits from every visit, `iters` rounds; the last round's events. -/
 def learn (vs : List Visit) (iters : Nat := ITERS) : List PriorEvent := Id.run do
@@ -208,12 +224,28 @@ private def pub (d : Float) : Cand := ⟨"Pub", "pub", d, none⟩
 private def visit (cs : List Cand) (hour : Nat := 10) : Visit :=
   { startUnix := 0, bucket := 2, hours := [(hour, 60)], cands := cs }
 
+private def ward : Landmark := { name := "St Elsewhere", type := "amenity", subtype := "hospital", distanceM := 90, enclosing := true }
+private def nextDoor : Landmark := { name := "Cafe", type := "amenity", subtype := "cafe", distanceM := 5 }
+-- Inside a hospital a stay is no visit to judge, and it teaches the hospital alone.
+#guard (visitOf [(1, 600)] ⟨0, 3600, 10⟩ [ward, nextDoor]).isNone
+#guard (lesson [(1, 600)] ⟨0, 3600, 10⟩ [ward, nextDoor]).map (·.cands.map (·.subtype)) == some ["hospital"]
+#guard (lesson [(1, 600)] ⟨0, 3600, 10⟩ [nextDoor]).map (·.cands.map (·.subtype)) == some ["cafe"]
+
 -- No habits: distance alone decides, and the nearer wins.
 private def named (r : Option (Option Cand × Float)) : Option (Option String) := r.map fun x => x.1.map (·.name)
 #guard named (judge (Habits.of (startPriors [visit [cafe 14, pub 5]])) (visit [cafe 14, pub 5])) == some (some "Pub")
 -- The one venue in reach 45 m off is not where he was, and no venue in reach is no answer.
 #guard named (judge (Habits.of (startPriors [visit [pub 5]])) (visit [pub 45])) == some none
 #guard (judge (Habits.of (startPriors [visit [pub 5]])) (visit [pub 61])).isNone
+-- Five minutes 9 m from the one venue in reach are no visit to a kind he does not go to,
+-- twenty are; and five are one to the kind he always goes to.
+private def goesTo (c : Cand) : Habits :=
+  Habits.of (priorsOfEvents (learn ((List.range 20).map fun _ => { visit [c] with bucket := 1 })))
+private def stopped (h : Habits) (minutes : Int) : Option (Option String) :=
+  (visitOf [(1, 600)] ⟨0, minutes * 60, 10⟩ [{ name := "Pub", type := "amenity", subtype := "pub", distanceM := 9 }]).bind
+    fun v => named (judge h v)
+#guard [5, 20].map (stopped (goesTo (cafe 4))) == [some none, some (some "Pub")]
+#guard stopped (goesTo (pub 4)) 5 == some (some "Pub")
 -- A candidate past `MAX_M` is no candidate.
 #guard (posterior (Habits.of (startPriors [])) (visit [cafe 61, pub 5])).length == 1
 -- Probabilities sum to one.

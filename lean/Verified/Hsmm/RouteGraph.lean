@@ -455,22 +455,22 @@ def cutAtStations (edges : Array WireEdge) (stops : List RawStop) : Array WireEd
   return out
 
 /-- A platform's stop under its station's name: OSM names some of them by the
-    platform, "Canary Wharf Platforms 1 & 2", "Brondesbury (Platform 2)". -/
-def stationOfPlatform (name : String) : String :=
-  [" (Platform", " Platform"].foldl (fun n mark => match n.splitOn mark with
-    | station :: _ :: _ => if station.isEmpty then n else station
-    | _ => n) name
+    platform, "Canary Wharf Platforms 1 & 2", "Brondesbury (Platform 2)"; `none` where it
+    names the platform alone, "Platform 10 4 car stop". -/
+def stationOfPlatform (name : String) : Option String :=
+  let station := [" (Platform", " Platform"].foldl (fun n mark => (n.splitOn mark).headD n) (" " ++ name)
+  if station.isEmpty then none else some (station.drop 1).toString
 
-#guard stationOfPlatform "Canary Wharf Platforms 1 & 2" == "Canary Wharf"
-#guard stationOfPlatform "Brondesbury (Platform 2)" == "Brondesbury"
-#guard stationOfPlatform "Paddington" == "Paddington"
-#guard stationOfPlatform " Platform 1" == " Platform 1"
+#guard stationOfPlatform "Canary Wharf Platforms 1 & 2" == some "Canary Wharf"
+#guard stationOfPlatform "Brondesbury (Platform 2)" == some "Brondesbury"
+#guard stationOfPlatform "Paddington" == some "Paddington"
+#guard stationOfPlatform "Platform 10 4 car stop" == none
 
 /-- The graph the station chain names a ride on: the edges cut at every station
     they run through, and the nodes of the cut edges, a platform's named for its
     station. -/
 def atStations (edges : Array WireEdge) (stops : List RawStop) : Array WireEdge × Array WireNode :=
-  let stops := stops.map fun s => { s with name := s.name.map stationOfPlatform }
+  let stops := stops.map fun s => { s with name := s.name.bind stationOfPlatform }
   let cut := cutAtStations edges stops
   (cut, nodesOf cut stops)
 

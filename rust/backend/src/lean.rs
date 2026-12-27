@@ -1527,16 +1527,6 @@ pub struct MinedCluster {
     /// Which gate refused, when one did. `None` with no label means no stay
     /// ever cast a vote — silence, not a refusal.
     pub refusal: Option<String>,
-    pub attributed: Vec<AttributedStay>,
-}
-
-pub struct AttributedStay {
-    pub subtype: String,
-    pub duration_sec: f64,
-    pub local_hour: i64,
-    /// When the stay started, so a prior can be taken as of a past day. A plain
-    /// unix second, not float bits.
-    pub start_unix: i64,
 }
 
 /// One stay's contribution: its window, its resolved local hour, and the
@@ -1575,9 +1565,9 @@ fn mine_stays_json(stays: &[MineStay]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// His habits over every mined stay (`Verified.Geo.SoftVenue.learn`): the
+/// His habits over the stays that teach him (`Verified.Geo.SoftVenue.learn`): the
 /// events, each a candidate's posterior share of one stay-hour, which
-/// `priors_as_of` aggregates as of a day.
+/// [`priors_apart`] counts for a day.
 pub fn learn_habits(stays: &[MineStay]) -> Result<Vec<WirePriorEvent>> {
     #[derive(Deserialize)]
     struct Wire {
@@ -1606,19 +1596,6 @@ pub fn mine_cluster(stays: &[MineStay], centroid: &serde_json::Value) -> Result<
         #[serde(rename = "amenityKind")]
         amenity_kind: Option<String>,
         refusal: Option<String>,
-        attributed: Vec<WireStay>,
-    }
-    #[derive(Deserialize)]
-    struct WireStay {
-        subtype: String,
-        #[serde(rename = "durationSecBits")]
-        duration_sec_bits: String,
-        #[serde(rename = "localHour")]
-        local_hour: i64,
-        // Required: a stay defaulted to 0 would date to 1970, and an as-of
-        // prior would include it in every day.
-        #[serde(rename = "startUnix")]
-        start_unix: i64,
     }
 
     let w: Wire = call_json(&serde_json::json!({
@@ -1633,45 +1610,17 @@ pub fn mine_cluster(stays: &[MineStay], centroid: &serde_json::Value) -> Result<
         amenity_label: w.value.amenity_label,
         amenity_kind: w.value.amenity_kind,
         refusal: w.value.refusal,
-        attributed: w
-            .value
-            .attributed
-            .into_iter()
-            .map(|a| {
-                Ok(AttributedStay {
-                    subtype: a.subtype,
-                    duration_sec: f64::from_bits(a.duration_sec_bits.parse::<u64>().with_context(
-                        || {
-                            format!(
-                                "mineCluster: {:?} is not a bit pattern",
-                                a.duration_sec_bits
-                            )
-                        },
-                    )?),
-                    local_hour: a.local_hour,
-                    start_unix: a.start_unix,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?,
     })
 }
 
-/// Every cluster's attributed stays aggregated into the venue-type prior
-/// (`Verified.Geo.VenuePrior.minePriors`), as stored in
-/// `venue_type_priors.priors_json`. A full recompute, reproducible from the
-/// stays; keys keep first-seen order, which `shapeScore` reads.
+/// His visits counted per kind of place, on the wire
+/// (`Verified.Geo.VenuePrior.VenuePriors`).
 #[derive(Deserialize)]
 struct WirePriorsBlob {
     #[serde(rename = "bySubtype")]
     by_subtype: Vec<(String, WirePriorStats)>,
-    #[serde(rename = "byCategory")]
-    by_category: Vec<(String, WirePriorStats)>,
     #[serde(rename = "totalVisitsBits")]
     total_visits_bits: String,
-    /// The evidence behind the aggregate, so a past day can be re-aggregated as
-    /// it stood then. Absent in `priorsAsOf`'s reply, which answers from it.
-    #[serde(default)]
-    events: Vec<WirePriorEvent>,
 }
 
 /// One unit of mined evidence, as `Verified.Geo.VenuePrior.PriorEvent` spells
@@ -1695,9 +1644,7 @@ struct WirePriorStats {
     hours: Vec<String>,
 }
 
-/// Bit-pattern wire blob → the JSON-numbers blob `venue_type_priors` holds.
-/// Needs `serde_json`'s `preserve_order` (on in `Cargo.toml`): the default map
-/// would sort the keys and lose first-seen order.
+/// Bit patterns to JSON numbers: `inputs.venueHabits`.
 fn wire_priors_to_json(w: &WirePriorsBlob) -> Result<serde_json::Value> {
     let bits = |s: &str| -> Result<f64> {
         Ok(f64::from_bits(s.parse::<u64>().with_context(|| {
@@ -1723,51 +1670,27 @@ fn wire_priors_to_json(w: &WirePriorsBlob) -> Result<serde_json::Value> {
     };
     Ok(serde_json::json!({
         "bySubtype": table(&w.by_subtype)?,
-        "byCategory": table(&w.by_category)?,
         "totalVisits": bits(&w.total_visits_bits)?,
-        // Alongside the aggregate, which a reader without event support uses.
-        "events": w.events,
     }))
 }
 
-/// Re-aggregate stored evidence as it stood at `as_of_unix`. The aggregation
-/// is Lean's, not a second copy here.
-pub fn priors_as_of(events: &[WirePriorEvent], as_of_unix: i64) -> Result<serde_json::Value> {
+/// The stored visits counted for one day, `[from_unix, to_unix)`: those of the days
+/// around it, not its own (`Verified.Geo.VenuePrior.priorsApart`).
+pub fn priors_apart(
+    events: &[WirePriorEvent],
+    from_unix: i64,
+    to_unix: i64,
+) -> Result<serde_json::Value> {
     #[derive(Deserialize)]
     struct Wire {
         value: WirePriorsBlob,
     }
     let w: Wire = call_json(&serde_json::json!({
-        "op": "priorsAsOf",
+        "op": "priorsApart",
         "events": events,
-        "asOfUnix": as_of_unix,
+        "fromUnix": from_unix,
+        "toUnix": to_unix,
     }))?;
-    wire_priors_to_json(&w.value)
-}
-
-pub fn mine_priors(attributed: &[AttributedStay]) -> Result<serde_json::Value> {
-    #[derive(Deserialize)]
-    struct Wire {
-        value: WirePriorsBlob,
-    }
-
-    let stays: Vec<serde_json::Value> = attributed
-        .iter()
-        .map(|a| {
-            serde_json::json!({
-                "subtype": a.subtype,
-                "durationSecBits": crate::fold_payload::bits(a.duration_sec),
-                "localHour": a.local_hour,
-                "startUnix": a.start_unix,
-            })
-        })
-        .collect();
-
-    let w: Wire = call_json(&serde_json::json!({
-        "op": "minePriors",
-        "attributed": stays,
-    }))?;
-
     wire_priors_to_json(&w.value)
 }
 
@@ -2207,6 +2130,19 @@ pub fn proximity_table(
         proximity: serde_json::Value,
         unanswered: usize,
     }
+    // The hour on the clock where he was, minute by minute: a road's limit may
+    // turn on it, and the day's own zone is home's.
+    let bits = |v: &str| v.parse::<u64>().map(f64::from_bits);
+    let hours = Vec::<(i64, String, String)>::deserialize(minutes)
+        .context("proximity minutes are [ts, latBits, lonBits]")?
+        .iter()
+        .map(|(ts, lat, lon)| {
+            crate::tz_lookup::shared()
+                .zone(bits(lat)?, bits(lon)?)
+                .map(|tz| crate::timezone::local_hour_of(*ts, &tz))
+                .transpose()
+        })
+        .collect::<Result<Vec<Option<u32>>>>()?;
     let answers: Vec<serde_json::Value> = answers
         .iter()
         .map(|a| {
@@ -2222,6 +2158,7 @@ pub fn proximity_table(
             "mode": "proximitytable",
             "minutes": minutes,
             "answers": answers,
+            "hours": hours,
         })
         .to_string(),
     )?;

@@ -10,7 +10,7 @@
 //! would silently stop if they moved:
 //!
 //! * `corpus_gate`, `hsmm_decode_corpus` — the release row's `--test`
-//!   arguments, `scripts/deploy.sh`, `scripts/venue-prior-drift.sh`
+//!   arguments, `scripts/deploy.sh`
 //! * `frontend_unions` — its own gate row
 //! * `decoder_scoreboard` — `scripts/deploy.sh`
 //! * `lean_serve` — `examples/mode_reachability.rs`'s `PROBES`, which
@@ -24,6 +24,7 @@ mod assemble_observation;
 mod auth_middleware;
 mod battery;
 mod battery_forecast;
+mod best_place;
 mod bio_labels;
 mod bits_wire;
 mod bus_route_reach;
@@ -80,7 +81,7 @@ mod owntracks_rules;
 mod phonetrack_parse;
 mod phonetrack_split;
 mod polygon_lookup;
-mod priors_as_of;
+mod priors_apart;
 mod rail_fill;
 mod rail_route_admission;
 mod rail_snap;
@@ -108,7 +109,6 @@ mod velocity_cache;
 mod velocity_cache_store;
 mod velocity_episode_bits;
 mod velocity_route;
-mod venue_rank_probe;
 mod walk_memo;
 mod watch_battery;
 
