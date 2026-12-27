@@ -9,6 +9,7 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
+use sqlx::error::DatabaseError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -36,7 +37,8 @@ pub enum AppError {
     #[error("{0}")]
     Upstream(String),
 
-    /// Anything unexpected → 500, generic body, detail logged.
+    /// Anything unexpected → 500, generic body, detail logged. Data the database refused
+    /// is a 400, said in words: `refused`.
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -63,18 +65,38 @@ impl IntoResponse for AppError {
             AppError::NcNotLinked => (StatusCode::CONFLICT, self.to_string()),
             AppError::NcReauthRequired => (StatusCode::CONFLICT, self.to_string()),
             AppError::Upstream(_) => (StatusCode::BAD_GATEWAY, self.to_string()),
-            AppError::Other(e) => {
-                // Logged whole, answered generically: the log is ours and the
-                // response is the caller's, and an unexpected failure names
-                // nothing a caller can act on.
-                tracing::error!("unhandled: {e:#}");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal server error".to_string(),
-                )
-            }
+            AppError::Other(e) => match refused(e) {
+                Some(why) => {
+                    tracing::warn!("refused by the database: {e:#}");
+                    (StatusCode::BAD_REQUEST, why.to_string())
+                }
+                None => {
+                    // Logged whole, answered generically: the log is ours and the
+                    // response is the caller's, and an unexpected failure names
+                    // nothing a caller can act on.
+                    tracing::error!("unhandled: {e:#}");
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal server error".to_string(),
+                    )
+                }
+            },
         };
         (status, Json(ErrorBody { error: message })).into_response()
+    }
+}
+
+/// What to tell whoever sent data the database will not hold, by the class of its SQLSTATE;
+/// `None` where the data is not to blame. Not a 5xx: sent again, it is refused again.
+fn refused(e: &anyhow::Error) -> Option<&'static str> {
+    let mut causes = e.chain();
+    let db = causes.find_map(|e| e.downcast_ref::<Box<dyn DatabaseError>>())?;
+    let state = db.code()?;
+    match state.get(..2)? {
+        "22" if state == "22001" => Some("a text is too long for its field"),
+        "01" | "22" => Some("a value does not fit its field"),
+        "23" => Some("that conflicts with what is already stored"),
+        _ => None,
     }
 }
 

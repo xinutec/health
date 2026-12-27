@@ -12,7 +12,6 @@
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use serde::Serialize;
 use serde_json::Value;
@@ -20,7 +19,7 @@ use sqlx::Row;
 use sqlx::mysql::MySqlRow;
 
 use crate::auth::session::UserSession;
-use crate::error::ErrorBody;
+use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 use crate::{lean, row_json};
 
@@ -110,32 +109,17 @@ async fn fetch(st: &AppState, user_id: &str) -> anyhow::Result<Option<MySqlRow>>
         .await?)
 }
 
-fn oops(e: &anyhow::Error) -> Response {
-    tracing::error!(error = %e, "share route failed");
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ErrorBody {
-            error: "internal".to_string(),
-        }),
-    )
-        .into_response()
-}
-
 /// `GET /share` — the current link, or `{active: false}`.
 pub async fn get(
     State(st): State<AppState>,
     Extension(session): Extension<UserSession>,
-) -> Response {
-    match fetch(&st, &session.user_id).await {
-        Err(e) => oops(&e),
+) -> AppResult<Json<ShareStatus>> {
+    Ok(Json(match fetch(&st, &session.user_id).await? {
         // `{active: false}` and a 200, not a 404. "You have no share link" is
         // an answer, and the settings page renders it as the create button.
-        Ok(None) => Json(ShareStatus::inactive()).into_response(),
-        Ok(Some(row)) => match share_json(&st, &row) {
-            Ok(v) => Json(v).into_response(),
-            Err(e) => oops(&e),
-        },
-    }
+        None => ShareStatus::inactive(),
+        Some(row) => share_json(&st, &row)?,
+    }))
 }
 
 /// `POST /share` — create or rotate. The previous token stops working.
@@ -143,36 +127,22 @@ pub async fn post(
     State(st): State<AppState>,
     Extension(session): Extension<UserSession>,
     body: Option<Json<Body>>,
-) -> Response {
+) -> AppResult<Json<ShareStatus>> {
     let requested = days_back_of(body.as_ref().map(|Json(b)| b));
-    let days_back = match lean::clamp_share_days_back(requested) {
-        Ok(d) => d.unwrap_or(DEFAULT_DAYS_BACK),
-        Err(e) => return oops(&e),
-    };
+    let days_back = lean::clamp_share_days_back(requested)?.unwrap_or(DEFAULT_DAYS_BACK);
 
     // A rotation keeps the link's location setting unless the request says.
     let requested_location = body.as_ref().and_then(|Json(b)| b.share_location);
     let share_location = match requested_location {
         Some(v) => v,
-        None => match fetch(&st, &session.user_id).await {
-            Err(e) => return oops(&e),
-            Ok(row) => match row
-                .map(|r| r.try_get::<bool, _>("share_location"))
-                .transpose()
-            {
-                Err(e) => return oops(&anyhow::Error::from(e)),
-                Ok(v) => v.unwrap_or(true),
-            },
+        None => match fetch(&st, &session.user_id).await? {
+            Some(row) => row.try_get("share_location")?,
+            None => true,
         },
     };
 
-    match rotate(&st, &session.user_id, days_back, share_location).await {
-        Err(e) => oops(&e),
-        Ok(row) => match share_json(&st, &row) {
-            Ok(v) => Json(v).into_response(),
-            Err(e) => oops(&e),
-        },
-    }
+    let row = rotate(&st, &session.user_id, days_back, share_location).await?;
+    Ok(Json(share_json(&st, &row)?))
 }
 
 /// DELETE + INSERT in one transaction, or a concurrent read between them would
@@ -210,58 +180,32 @@ pub async fn patch(
     State(st): State<AppState>,
     Extension(session): Extension<UserSession>,
     body: Option<Json<Body>>,
-) -> Response {
+) -> AppResult<Json<ShareStatus>> {
     let body = body.map(|Json(b)| b);
     let share_location = body.as_ref().and_then(|b| b.share_location);
     let asks_days = body.as_ref().is_some_and(|b| b.days_back.is_some());
     let requested = days_back_of(body.as_ref());
     // Rejects where POST defaults: a malformed patch must not retune a live
     // link. A body setting only `shareLocation` keeps the window.
-    let days_back = match lean::clamp_share_days_back(requested) {
-        Err(e) => return oops(&e),
-        Ok(None) if !asks_days && share_location.is_some() => None,
-        Ok(None) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(ErrorBody {
-                    error: "daysBack must be a number in [1, 365]".to_string(),
-                }),
-            )
-                .into_response();
-        }
-        Ok(Some(d)) => Some(d),
-    };
-
-    let updated = async {
-        sqlx::query(
-            "UPDATE share_tokens SET days_back = COALESCE(?, days_back), \
-             share_location = COALESCE(?, share_location) WHERE user_id = ?",
-        )
-        .bind(days_back)
-        .bind(share_location)
-        .bind(&session.user_id)
-        .execute(&st.pool)
-        .await?;
-        fetch(&st, &session.user_id).await
+    let days_back = lean::clamp_share_days_back(requested)?;
+    if days_back.is_none() && (asks_days || share_location.is_none()) {
+        let why = "daysBack must be a number in [1, 365]";
+        return Err(AppError::BadRequest(why.to_string()));
     }
-    .await;
 
-    match updated {
-        Err(e) => oops(&e),
-        // 404 rather than creating one. An update to a share that does not
-        // exist is a mistake worth reporting, not an invitation to open access.
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(ErrorBody {
-                error: "no_active_share".to_string(),
-            }),
-        )
-            .into_response(),
-        Ok(Some(row)) => match share_json(&st, &row) {
-            Ok(v) => Json(v).into_response(),
-            Err(e) => oops(&e),
-        },
-    }
+    sqlx::query(
+        "UPDATE share_tokens SET days_back = COALESCE(?, days_back), \
+         share_location = COALESCE(?, share_location) WHERE user_id = ?",
+    )
+    .bind(days_back)
+    .bind(share_location)
+    .bind(&session.user_id)
+    .execute(&st.pool)
+    .await?;
+    // 404 rather than creating one. An update to a share that does not
+    // exist is a mistake worth reporting, not an invitation to open access.
+    let row = fetch(&st, &session.user_id).await?;
+    Ok(Json(share_json(&st, &row.ok_or(AppError::NotFound)?)?))
 }
 
 /// `DELETE /share` — revoke. 204, and idempotent: revoking a share that is
@@ -269,13 +213,10 @@ pub async fn patch(
 pub async fn delete(
     State(st): State<AppState>,
     Extension(session): Extension<UserSession>,
-) -> Response {
-    match sqlx::query("DELETE FROM share_tokens WHERE user_id = ?")
+) -> AppResult<StatusCode> {
+    sqlx::query("DELETE FROM share_tokens WHERE user_id = ?")
         .bind(&session.user_id)
         .execute(&st.pool)
-        .await
-    {
-        Ok(_) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => oops(&anyhow::Error::from(e)),
-    }
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
