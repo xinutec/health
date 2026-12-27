@@ -50,8 +50,8 @@ inventory of who reads ahead. Rows and terms do change backwards:
 - cadence imputation looks ahead `WATCH_LIVENESS_WINDOW_MIN`;
 - `inBed` arrives with the sleep record, which covers the night;
 - a ride's reach start at `t` reads minute `t + 1`;
-- a station pass is a run of minutes, and the calling evidence of a leg
-  ending at `e` reads whether the pass under way at `e` runs past it;
+- a pass of a station shows the slowest of its stretches, so the fix that
+  prolongs it can change the calling evidence from its first minute on;
 - `dayHasStepRows` is day-wide;
 - the phone and the watch upload late.
 

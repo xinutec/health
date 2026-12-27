@@ -1,6 +1,5 @@
 import Verified.Hsmm.Journey
 import Verified.Hsmm.JourneyStations
-import Verified.Hsmm.StopCalls
 import Verified.Hsmm.StationStops
 import Verified.Geo.GpsQuality
 
@@ -27,8 +26,6 @@ def journeyEmitFloor : Float := -10000
 /-- A Float zero for the journey builders' loops (a literal there is a GMP call). -/
 def journeyZero : Float := 0
 def journeyOne : Float := 1
-def journeyKmPerM : Float := 0.001
-def journeyMinPerHour : Float := 60
 def journeySecPerMin : Float := 60
 /-- Lines on one track read alike to the last nat; the first known one is
     taken, by this much per place, not by the last bit of a sum. -/
@@ -93,17 +90,19 @@ def legPrior (c : Assemble.ModelContext) (legs : Array Nat) (spread : Bool)
 def namedLine (st : Emissions.State) : Option String :=
   if st.mode != .train then none else st.lineName.filter (!Emissions.isPlaceholderLine ·)
 
+/-- The walks at no station, a leg each. -/
+def WALKS : List Journey.Walk := [.lit, .left, .dark, .off, .to]
+
 /-- S2: beside each base leg, a named line's leg per board station (sharing its
     base's tables, priced by the along-line path to the station the fixes end
     at), and a wait per station of the line it is for. A train of no known line is
     waited for where no known one calls; its ride has no station. The walk's base
-    leg is the one
-    with a fix, and the dark ones at no station follow (`walksOf`). -/
+    leg is the first of those at no station, and the others follow (`walksOf`). -/
 def allLegs (c : Assemble.ModelContext) (legs : Array Nat) (stations : Array Station)
     (onLine : String → Array (Nat × ChainNode)) : Array Leg := Id.run do
   let mut out : Array Leg := legs.zipIdx.map fun (l, li) => (l, li, none)
   for (l, li) in legs.zipIdx do
-    if isFoot c l then out := out ++ #[(l, li, none), (l, li, none), (l, li, none)]
+    if isFoot c l then out := out ++ Array.replicate (WALKS.length - 1) (l, li, none)
   let waits := Assemble.waitsFor c
   let named := (Assemble.namedLines c).flatMap fun line => (onLine line).map (·.1)
   let unnamed := stations.zipIdx.filterMap fun (s, si) =>
@@ -122,42 +121,89 @@ def walksOf (c : Assemble.ModelContext) (legList : Array Leg) : Array Journey.Wa
   (legList.foldl (fun (acc : Array Journey.Walk × List Journey.Walk) (l, _, st?) =>
     if !isFoot c l then (acc.1.push .none, acc.2)
     else if st?.isSome then (acc.1.push .at, acc.2)
-    else (acc.1.push (acc.2.headD .none), acc.2.tail)) (#[], [.lit, .dark, .off, .to])).1
+    else (acc.1.push (acc.2.headD .none), acc.2.tail)) (#[], WALKS)).1
 
-/-- A leg's key, a station leg's with `@<station>`, a wait's with its line. -/
-def legNames (c : Assemble.ModelContext) (legList : Array Leg) (walks : Array Journey.Walk) :
-    Array String :=
+/-- The line whose platforms lie far from the others' at a station (`Journey.ON_FOOT_FAR`). -/
+def FAR_LINE : String := "Elizabeth Line"
+/-- The minutes a change to or from it takes, a gamma's shape and rate: six, 4 to 9 in
+    15 changes. -/
+def FAR_MIN : Float × Float := (16, 2.7)
+/-- To another train of the same line (`Journey.ON_FOOT_SAME`): two, 1 to 4 in 43. -/
+def SAME_MIN : Float × Float := (6, 2.8)
+
+/-- What a change of trains lies between: other lines, those or two trains of one, the
+    far one and any, or another and the far one. -/
+inductive Way where
+  | near
+  | within
+  | fromFar
+  | toFar
+  deriving Inhabited, BEq
+
+def Way.leads : Way → Journey.Leads
+  | .near => .another
+  | .within => .either
+  | .fromFar | .toFar => .far
+
+/-- The changes at station `s`, `walk` the walking leg: the far line's own only where it
+    calls (`farStops`), one `within` a line only where that is quick. -/
+def changesAt (walk : Nat × Nat) (si : Nat) (s : Station) (farStops : Array (Nat × ChainNode))
+    (within : Bool) : Array (Leg × Way) :=
+  match s.places[0]? with
+  | none => #[]
+  | some n =>
+    let leg : Leg := (walk.1, walk.2, some (si, n))
+    let far := farStops.any fun (_, f) => StationChain.placesDistM s.places f.lat f.lon ≤ journeyReachM
+    #[(leg, if within then .within else .near)] ++ (if far then #[(leg, .fromFar), (leg, .toFar)] else #[])
+
+/-- `Journey.Tables.changeFrom`. -/
+def changeFrom (lines : Array String) (way : Way) : Nat :=
+  let far := match lines.findIdx? (· == FAR_LINE) with | some i => 1 <<< i | none => 0
+  if way == .fromFar then far else ((1 <<< (lines.size + 1)) - 1) ^^^ far
+
+/-- A leg's key, a station leg's with `@<station>`, a wait's with its line, a change's
+    with the far one it is from or to. -/
+def legNames (c : Assemble.ModelContext) (legList : Array Leg) (walks : Array Journey.Walk)
+    (ways : Array Way) : Array String :=
   let waits := Assemble.waitsFor c
   legList.zipIdx.map fun ((l, li, st?), ai) =>
     let base := StateSpace.stateKey c.states[l]! ++ (match walks[ai]! with
+      | .left => " off"
       | .dark => " in the dark"
       | .off => " off in the dark"
       | .to => " to a station in the dark"
       | _ => "")
     base ++ ((st?.map fun (_, n) => "@" ++ n.stationName.getD n.id).getD "")
       ++ ((((waits[li]?).bind id).map (" for " ++ ·)).getD "")
+      ++ (match ways.getD ai .near with
+        | .near | .within => ""
+        | .fromFar => " from " ++ FAR_LINE
+        | .toFar => " to " ++ FAR_LINE)
 
 /-- The pair rule beside the base matrix: a wait at σ for a line is followed by
     a ride of that line boarding at σ and by nothing else (a pause inside a walk
     is the walk's); a dark walk by a ride or a wait at the station it is at or
     leads to, by none at a station when it is neither, and by no train when it
-    leaves one (`Walk`); other legs pair freely. -/
+    leaves one (`Walk`), a change of trains by the line it is to (`Way`); other legs
+    pair freely. -/
 def pairOk (c : Assemble.ModelContext) (stations : Array Station) (legList : Array Leg)
-    (walks : Array Journey.Walk) : Array Bool := Id.run do
+    (walks : Array Journey.Walk) (ways : Array Way := #[]) : Array Bool := Id.run do
   let L := legList.size
   let waits := Assemble.waitsFor c
   let mut out := Array.replicate (L * L) true
   for ((la, lia, sa), ai) in legList.zipIdx do
     let kind := walks[ai]!
-    if !isWaitLeg c la && (kind == .none || kind == .lit) then continue
+    if !isWaitLeg c la && (kind == .none || kind.lights) then continue
     let waitedFor := (waits[lia]?).bind id
-    for ((lb, _, sb), bi) in legList.zipIdx do
+    for ((lb, lib, sb), bi) in legList.zipIdx do
       let st := c.states[lb]!
+      let toFar := (if isWaitLeg c lb then (waits[lib]?).bind id else st.lineName) == some FAR_LINE
       let ok := match kind with
         | .dark => sb.isNone
         | .off => sb.isNone && st.mode != .train
         | .to => sb.isSome && st.mode != .walking
-        | .at => st.mode != .walking && match sa, sb with
+        | .at => st.mode != .walking && (match ways.getD ai .near with
+            | .near | .within => !toFar | .toFar => toFar | .fromFar => true) && match sa, sb with
           | some (x, _), some (y, n) => x == y
               || StationChain.placesDistM stations[x]!.places n.lat n.lon ≤ journeyReachM
           | _, _ => false
@@ -261,10 +307,6 @@ def onFoot (c : Assemble.ModelContext) (dM : Float) (minutes : Nat) : Float :=
     the spread of a fix's own time. -/
 def journeyEdgeS : Float := 30
 def journeyFixS : Float := 15
-/-- What the lines' trains can do: their top speed (m/s) and how fast they gain
-    or lose it (m/s²). -/
-def TRAIN_TOP_MS : Float := 25
-def TRAIN_GAIN_MS2 : Float := 1.1
 
 /-- The least seconds a train needs for `dM`, once up to speed or braking. -/
 def leastSeconds (dM : Float) : Float := dM / TRAIN_TOP_MS + TRAIN_TOP_MS / (TRAIN_GAIN_MS2 + TRAIN_GAIN_MS2)
@@ -320,49 +362,50 @@ def reachMask (T : Nat) (station : Array Bool) (starts : Array (Array Nat)) : Ar
     for t in ts do out := out.set! (li * T + t) true
   return out
 
-/-- A station's distance from a fix, and the steps between them, as the chain
-    prices the one. -/
-def stationAnchor (dM steps : Float) : Float :=
-  max journeyAnchorClamp (-(Journey.HALF * misfit dM steps))
-
-/-- The board station against the fix of the minute before the leg, where he
-    stood when the ride began (the leg's own first minute already moves), or
-    the last one and the steps since: the chain's anchor form, relative to the
-    station that suits it best. A ride must also get from there to its first
-    fix. A named line's from no station pays the clamp. -/
-def boardAt (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (dark : Dark) (legList : Array Leg) :
-    FloatArray := Id.run do
+/-- Per station and minute `[si * T + t]`, what he pays who comes on foot to begin a
+    ride or a wait there in minute `t`: how well his last fix and the steps since suit
+    the station (`suits`), against the one they suit best; `−∞` where they do not carry
+    him there. -/
+def cameTo (c : Assemble.ModelContext) (T : Nat) (seen : Seen) : FloatArray := Id.run do
   let S := seen.stations.size
-  let mut out := floats (legList.size * T) journeyZero
-  if S == 0 then return out
-  for t in [0:T] do
-    let lastFix := t > 0 && (fixBefore c (t - 1)).isSome
-    let score := fun (si : Nat) => if lastFix then stationAnchor (seen.last.get! (si * T + (t - 1))) journeyZero
-      else
-        -- The first minute seen again may already lie past the station.
-        let k := if seen.nearHere si t then t else t - 1
-        stationAnchor (seen.here.get! (si * T + k)) (seen.hereSteps.get! k)
-    -- A wait may lie before the fix that shows him there.
-    let waiting := fun (si : Nat) => if !lastFix && !seen.nearHere si t && seen.nearNext si t
-      then stationAnchor (seen.next.get! (si * T + t)) (seen.nextSteps.get! t) else score si
-    let mut best := negInf
-    let mut bestWait := negInf
+  let mut out := floats (S * T) journeyZero
+  for t in [1:T] do
+    let lastFix := (fixBefore c (t - 1)).isSome
+    let score := fun (si : Nat) =>
+      if lastFix then (if seen.nearLast si (t - 1) then suits (seen.last.get! (si * T + (t - 1))) journeyZero else negInf)
+      else if seen.nearHere si (t - 1) then suits (seen.here.get! (si * T + (t - 1))) (seen.hereSteps.get! (t - 1))
+      else negInf
+    let best := (List.range S).foldl (fun b si => max b (score si)) negInf
     for si in [0:S] do
-      best := max best (score si)
-      bestWait := max bestWait (waiting si)
-    for ((l, _, st?), li) in legList.zipIdx do
-      if isFoot c l then continue
-      match st? with
-      | some (si, _) =>
+      let v := score si
+      out := out.set! (si * T + t) (if v == negInf then v else v - best)
+  return out
+
+/-- What a leg's start pays (`Journey.Tables.boardAt`). A named line's ride begins at
+    no station only where none of its line is in reach. -/
+def boardAt (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (dark : Dark)
+    (onLine : String → Array (Nat × ChainNode)) (legList : Array Leg) : FloatArray := Id.run do
+  let mut out := floats (legList.size * T) journeyZero
+  if seen.stations.isEmpty then return out
+  for ((l, _, st?), li) in legList.zipIdx do
+    if isFoot c l then continue
+    match st? with
+    | some (si, _) =>
+      for t in [0:T] do
         if isWaitLeg c l then
-          out := out.set! (li * T + t) (waiting si - bestWait + Assemble.arrivalStepsAt c t)
+          out := out.set! (li * T + t) (Assemble.arrivalStepsAt c t)
           continue
         let a := dark.nextLit[t]!
         let way := match (c.obs[a]?).bind (·.lastFix) with
           | some f => rideWay c T seen si a (f.ts - c.obs[t]!.ts)
           | none => journeyZero
-        out := out.set! (li * T + t) (score si - best + way + seen.edgeAt si t + Assemble.boardingStepsAt c t)
-      | none => if (namedLine c.states[l]!).isSome then out := out.set! (li * T + t) journeyAnchorClamp
+        out := out.set! (li * T + t) (way + seen.edgeAt si t + Assemble.boardingStepsAt c t)
+    | none =>
+      if let some line := namedLine c.states[l]! then
+        let stops := onLine line
+        for t in [0:T] do
+          let near := stops.any fun (si, _) => seen.nearHere si t || seen.nearHere si (t - 1)
+          out := out.set! (li * T + t) (if near then negInf else journeyAnchorClamp)
   return out
 
 /-- The waits' new fixes against their stations (`Journey.Standing`). -/
@@ -392,43 +435,42 @@ def standingOf (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (dark : Dark)
 
 /-! ## Where a ride ends -/
 
-/-- A ride's minutes over `pathM` of track, the chain's ride-time form: with
-    the calls between the pair known, running time plus a stop each; else the
-    all-stations average. -/
-def rideMinutes (calls : Option Nat) (pathM : Float) : Float := match calls with
-  | some k => (pathM * journeyKmPerM / StationChain.RIDE_RUN_KMH) * journeyMinPerHour
-      + StationChain.RIDE_STOP_MIN * natToFloat k
-      + StationChain.RIDE_FIXED_MIN
-  | none => (pathM * journeyKmPerM / StationChain.TUBE_SPEED_KMH) * journeyMinPerHour
-      + StationChain.STOP_OVERHEAD_MIN
-
 /-- Per minute, the station of a line the fixes put the minute's end at: of
     those within reach, the one that suits the next fix and the steps to it. -/
 def alightsOnLine (T : Nat) (seen : Seen) (stops : Array (Nat × ChainNode)) :
     Array (Option (Nat × ChainNode)) :=
   (Array.range T).map fun m =>
     (stops.foldl (fun (best : Option ((Nat × ChainNode) × Float)) x =>
-      let d := misfit (seen.next.get! (x.1 * T + m)) (seen.nextSteps.get! m)
+      let d := offBy (seen.next.get! (x.1 * T + m)) (seen.nextSteps.get! m)
       if !seen.nearNext x.1 m then best else
       match best with
       | some (_, bd) => if d < bd then some (x, d) else best
       | none => some (x, d)) none).map (·.1)
 
-/-- Per station leg and end minute: the ride's expected minutes, the station
-    it alights at, the along-line path there (m) and the calls between the
-    pair; `−∞` and `none` where the fixes name no arrival. -/
+/-- How many of the minutes from `first` to `e` show him farther along the line than
+    `endM`; `alongM` is where each one's fixes put him (m), `none` without any. -/
+def beyond (alongM : Nat → Option Float) (first e : Nat) (endM : Float) : Nat :=
+  ((List.range (e + 1 - first)).filter fun i => (alongM (first + i)).any (· > endM)).length
+
+/-- Per station leg and end minute: the ride's expected minutes and the variance
+    about them, the station it alights at, the along-line path there (m; from stop to
+    stop where the track has a gap) and the calls between the pair; `−∞` and `none` where the fixes name no arrival. Last, how
+    many of a ride's minutes show him farther along than the station he is next at,
+    which is why that is not where it ends. -/
 def alightTables (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph) (sv : Served)
     (seen : Seen) (onLine : String → Array (Nat × ChainNode)) (legList : Array Leg) :
-    FloatArray × Array (Option Nat) × FloatArray × FloatArray := Id.run do
+    FloatArray × FloatArray × Array (Option Nat) × FloatArray × FloatArray × FloatArray := Id.run do
   let L := legList.size
   let mut out := floats (L * T) negInf
+  let mut var := floats (L * T) journeyZero
   let mut ends : Array (Option Nat) := Array.replicate (L * T) none
   let mut pathOut := floats (L * T) negInf
   let mut callsOut := floats (L * T) negInf
-  let some g := g? | return (out, ends, pathOut, callsOut)
+  let mut past := floats (L * T) journeyZero
+  let some g := g? | return (out, var, ends, pathOut, callsOut, past)
   let mut alightCache : Std.HashMap String (Array (Option (Nat × ChainNode))) := {}
-  -- The calls between a pair, once per (line, board, alight).
-  let mut stopsCache : Std.HashMap (String × String × String) (Option Nat) := {}
+  -- What lies between a pair, once per (line, board, alight).
+  let mut betweenCache : Std.HashMap (String × String × String) (Option (Nat × Float)) := {}
   let mut footCache : Std.HashMap String (Std.HashSet String) := {}
   for (entry, li) in legList.zipIdx do
     let (l, _, st?) := entry
@@ -479,32 +521,40 @@ def alightTables (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph) 
         t := t - 1
       let mut m := e + 1
       let mut found : Option (Nat × ChainNode) := none
+      let mut back : Option Float := none
       while m < T && m ≤ e + journeyFixStaleMin do
         if let some (ai, a) := alights[m]! then
           -- The same station is no ride.
-          if ai != σi && seen.next.get! (σi * T + m) > journeyReachM
-              && paths.getD ai passedM ≥ passedM then
-            found := some (ai, a)
-            break
+          if ai != σi && seen.next.get! (σi * T + m) > journeyReachM then
+            let alongM := paths.getD ai passedM
+            if alongM ≥ passedM then
+              found := some (ai, a)
+              break
+            else if back.isNone then back := some alongM
         m := m + 1
-      let some (ai, a) := found | continue
+      let some (ai, a) := found
+        | if let some endM := back then
+            let alongM := fun (t : Nat) => if (c.obs[t]?).any (·.gps.isSome)
+              then alights[t]!.bind fun (ri, _) => paths.get? ri else none
+            past := past.set! (li * T + e) (natToFloat (beyond alongM t e endM))
+          continue
       ends := ends.set! (li * T + e) (some ai)
-      let some pathM := paths.get? ai | continue
-      let calls ← match σ.stationName, a.stationName with
-        | some sa, some sb =>
-          match stopsCache.get? (line, sa, sb) with
-          | some k => pure k
-          | none =>
-            let k := sv.callsBetween line sa sb
-            stopsCache := stopsCache.insert (line, sa, sb) k
-            pure k
-        | _, _ => pure none
-      out := out.set! (li * T + e) (rideMinutes calls pathM)
+      let between ← match betweenCache.get? (line, σ.id, a.id) with
+        | some k => pure k
+        | none =>
+          let k := sv.between line σ a
+          betweenCache := betweenCache.insert (line, σ.id, a.id) k
+          pure k
+      let some pathM := (paths.get? ai).orElse fun _ => between.map (·.2) | continue
+      let calls := between.map (·.1)
+      let law := StationChain.rideLaw line calls pathM
+      out := out.set! (li * T + e) law.1
+      var := var.set! (li * T + e) law.2
       pathOut := pathOut.set! (li * T + e) pathM
       callsOut := callsOut.set! (li * T + e) (match calls with
         | some k => natToFloat k
         | none => negInf)
-  return (out, ends, pathOut, callsOut)
+  return (out, var, ends, pathOut, callsOut, past)
 
 /-- Per station, the minutes a walk there may begin at: straight after some ride may
     have ended there. Only the dark ones where a change of trains has no law of its
@@ -524,10 +574,12 @@ def darkAlights (c : Assemble.ModelContext) (T : Nat) (alightAt : Array (Option 
 
 /-- Per leg and end minute, what the way from the ride's last fix to the station
     it ends at costs (`rideWay`), or `journeyAnchorClamp` where a named line's ride
-    is seen to end at no station of its line, or at the one it left. -/
+    is seen to end at no station of its line; one that ends where it began is none, nor
+    is one that began at none either: the map has them all. A train does not turn back:
+    each minute `past` where it ends is a stray fix. -/
 def endTable (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (dark : Dark)
     (onLine : String → Array (Nat × ChainNode))
-    (legList : Array Leg) (alightAt : Array (Option Nat)) : FloatArray := Id.run do
+    (legList : Array Leg) (alightAt : Array (Option Nat)) (past : FloatArray) : FloatArray := Id.run do
   if seen.stations.isEmpty then return FloatArray.empty
   let steps := stepsBefore c T
   let lit := (Array.range T).map fun m => (nextAt c steps m).isSome
@@ -541,7 +593,12 @@ def endTable (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (dark : Dark)
         | none =>
           let m := min (e + 1) (T - 1)
           lit[m]! && !stops.any fun (si, _) => seen.nearNext si m
-      if nowhere then out := out.set! (li * T + e) journeyAnchorClamp
+      if nowhere then
+        let left := match st? with
+          | some (si, _) => seen.nearNext si (e + 1)
+          | none => true
+        out := out.set! (li * T + e) (if left then negInf
+          else journeyAnchorClamp + past.get! (li * T + e) * Float.log STATION_STRAY)
       else if let (some to, some (si, _)) := (alightAt[li * T + e]!, st?) then
         -- Underground the phone goes on showing the station he left.
         let u := dark.litTo[e]!
@@ -551,9 +608,9 @@ def endTable (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (dark : Dark)
   return out
 
 /-- How each ride ends (`Journey.Tables.endKey`, `endKeys`) and each leg's line
-    (`lineOf`): the station it alights at, and the lines its train may have
-    been: its own, and any whose shared track leads from its board station to
-    its alight. A ride on no known line may have been any. -/
+    (`lineOf`): the station it alights at, and the lines its train may go on as:
+    its own, and any whose track it is on there. A ride on no known line may go on
+    as any. -/
 structure RideEnds where
   key : Array Nat
   keys : Array (Nat × Nat)
@@ -574,9 +631,8 @@ def rideEnds (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph)
   let mut keys : Array (Nat × Nat) := #[(0, 0)]
   let mut key := Array.replicate (legList.size * T) 0
   let some g := g? | return { key, keys, lineOf }
-  let mut foot : Std.HashMap String (Std.HashSet String) := {}
-  let mut shared : Std.HashMap (Nat × Nat) (Std.HashMap String Nat) := {}
-  let mut runs : Std.HashMap (Nat × Nat × Nat) Nat := {}
+  let mut shared : Std.HashMap (Nat × Nat) (Std.HashSet String) := {}
+  let mut runs : Std.HashMap (Nat × Nat) Nat := {}
   for ((l, _, st?), ai) in legList.zipIdx do
     if (c.states[l]!).mode != .train then continue
     let me := lineOf[ai]!
@@ -585,19 +641,18 @@ def rideEnds (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph)
     for e in [0:T] do
       let to := alightAt[ai * T + e]!
       let mut same := own
-      if let (some (si, σ), some ti) := (st?, to) then
-        match runs.get? (me, si, ti) with
+      if let (true, some ti) := (st?.isSome, to) then
+        match runs.get? (me, ti) with
         | some m => same := m
         | none =>
           if let some (_, τ) := (onLine line).find? (·.1 == ti) then
-            for n in [σ, τ] do
-              if !foot.contains n.id then foot := foot.insert n.id (StationChain.stationFootprintNodes g n)
+            let foot := StationChain.stationFootprintNodes g τ
             for (other, oi) in lines.zipIdx do
               if oi + 1 == me then continue
               let k := (min me (oi + 1), max me (oi + 1))
               if !shared.contains k then shared := shared.insert k (sharedTrack g line other)
-              if joins (shared.getD k {}) (foot.getD σ.id {}) (foot.getD τ.id {}) then same := same ||| (1 <<< oi)
-          runs := runs.insert (me, si, ti) same
+              if foot.any (shared.getD k {}).contains then same := same ||| (1 <<< oi)
+          runs := runs.insert (me, ti) same
       let k := ((to.map (· + 1)).getD 0, same)
       let i ← match keys.findIdx? (· == k) with
         | some i => pure i
@@ -605,10 +660,27 @@ def rideEnds (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph)
       key := key.set! (ai * T + e) i
   return { key, keys, lineOf }
 
-/-- `Journey.Tables.linesAt`. -/
-def linesAt (lines : Array String) (stations : Nat) (onLine : String → Array (Nat × ChainNode)) : Array Nat :=
-  lines.zipIdx.foldl (fun out (line, i) => (onLine line).foldl (fun out (si, _) => out.modify si (· ||| 1 <<< i)) out)
-    (Array.replicate stations (1 <<< lines.size))
+/-- How far apart (m) two trains stand at most, by the map, at one platform. Where he
+    changes trains it is 10 m at the one, 23 and more at the others, one line under
+    another among them. -/
+def PLATFORM_M : Float := 20
+
+/-- `Journey.Tables.across`. -/
+def across (sv : Served) (lines : Array String) (stations : Array Station) : Array Nat := Id.run do
+  let mut out : Array Nat := #[]
+  for s in stations do
+    let stands := lines.map (sv.standsAt · s)
+    for a in stands do
+      out := out.push (stands.zipIdx.foldl (fun bits (b, i) =>
+        if a.any fun p => b.any fun q => FloatScore.haversineMeters p.1 p.2 q.1 q.2 ≤ PLATFORM_M then bits ||| 1 <<< i else bits) 0)
+  return out
+
+/-- `Journey.Tables.steps` and `uncounted`. -/
+def stepsTo (c : Assemble.ModelContext) (T : Nat) : FloatArray × FloatArray :=
+  (List.range T).foldl (fun (steps, no) t => match (c.obs[t]?).bind (·.cadence) with
+      | some n => (steps.push (steps.get! t + n), no.push (no.get! t))
+      | none => (steps.push (steps.get! t), no.push (no.get! t + journeyOne)))
+    (FloatArray.empty.push journeyZero, FloatArray.empty.push journeyZero)
 
 /-! ## A walk beside a ride in the dark -/
 
@@ -627,25 +699,28 @@ def leadBack (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (dark : Dark)
   return out
 
 /-- `Journey.Tables.tailBack`: over the dark minutes since the last fix up to
-    `e`, the walk's share against the way from it to the station. -/
-def tailBack (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (dark : Dark) : FloatArray := Id.run do
+    `e`, the walk's share against the way from it to the station; and how well it
+    ends there (`cameTo`). -/
+def tailBack (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (dark : Dark) (came : FloatArray) : FloatArray := Id.run do
   let mut out := floats (seen.stations.size * T) journeyZero
   for s in [0:seen.stations.size] do
-    for e in [0:T] do
+    for e in [0:T - 1] do
       let u := dark.litTo[e]!
-      if u == 0 || u == e + 1 then continue
-      let foot := onFoot c (seen.last.get! (s * T + (u - 1))) (e + 2 - u)
-      out := out.set! (s * T + e) (max journeyZero (foot - (dark.share.get! (e + 1) - dark.share.get! u)))
+      let back := if u == 0 || u == e + 1 then journeyZero else
+        let foot := onFoot c (seen.last.get! (s * T + (u - 1))) (e + 2 - u)
+        max journeyZero (foot - (dark.share.get! (e + 1) - dark.share.get! u))
+      out := out.set! (s * T + e) (back + came.get! (s * T + (e + 1)))
   return out
 
 /-- `Journey.Tables.toWay`: from the last fix by minute `e` to the station, in the
-    time between. -/
-def toWay (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (dark : Dark) : FloatArray := Id.run do
+    time between, and how well it ends there (`cameTo`). -/
+def toWay (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (dark : Dark) (came : FloatArray) : FloatArray := Id.run do
   let mut out := floats (seen.stations.size * T) journeyZero
   for s in [0:seen.stations.size] do
-    for e in [0:T] do
+    for e in [0:T - 1] do
       let u := dark.litTo[e]!
-      if u != 0 then out := out.set! (s * T + e) (onFoot c (seen.last.get! (s * T + (u - 1))) (e + 2 - u))
+      let way := if u == 0 then journeyZero else onFoot c (seen.last.get! (s * T + (u - 1))) (e + 2 - u)
+      out := out.set! (s * T + e) (way + came.get! (s * T + (e + 1)))
   return out
 
 /-! ## The small tables -/
@@ -674,8 +749,9 @@ def besideStay (T S : Nat) (dist : FloatArray) (placed : Nat → Bool) : FloatAr
 def trainStation (c : Assemble.ModelContext) (S l : Nat) (si? : Option Nat) : Option Nat :=
   if (c.states[l]!).mode == .train then some (si?.getD S) else none
 
-/-- Each leg's first-leg context: its base leg's, and a train's `besideStay`. -/
-def firstCtxOf (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (legList : Array Leg) (firstCtx : FloatArray) :
+/-- Each leg's first-leg context: its base leg's, a train's `besideStay`, and how well
+    a ride's or a wait's station suits where he was (`cameTo`). -/
+def firstCtxOf (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (legList : Array Leg) (firstCtx came : FloatArray) :
     FloatArray := Id.run do
   let S := seen.stations.size
   let mut out := floats (legList.size * T) journeyZero
@@ -683,7 +759,7 @@ def firstCtxOf (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (legList : Ar
   for ((l, bi, st?), li) in legList.zipIdx do
     let from? := trainStation c S l (st?.map (·.1))
     for t in [0:T] do
-      let v := firstCtx.get! (bi * T + t)
+      let v := firstCtx.get! (bi * T + t) + (if isFoot c l then journeyZero else (st?.map fun (si, _) => came.get! (si * T + t)).getD journeyZero)
       out := out.set! (li * T + t) (match from? with
         | some si => if t == 0 then v else v + stay.get! (si * T + (t - 1))
         | none => v)
@@ -711,67 +787,28 @@ def durBase (prior : Nat → Nat → Float) (maxJ : Nat) (legSlots reps : Array 
       out := out.set! (slot * maxJ + d0) (prior reps[cls]! (d0 + 1))
   return out
 
-/-- The train legs' calling evidence (`Journey.stopTerm`'s tables). -/
-structure StopTables where
-  pre : FloatArray := FloatArray.empty
-  alight : Array (Option Nat) := #[]
-  alightPre : Array FloatArray := #[]
-  alightActive : Array (FloatArray × Array Nat) := #[]
-  active : FloatArray := FloatArray.empty
-  activeFirst : Array Nat := #[]
-  alightKey : Array (String × String) := #[]
-
-/-- The calling evidence (`StationStops`) under the record's `stops`; empty
-    without them or the graph. -/
-def stopTables (c : Assemble.ModelContext) (T : Nat) (stops? : Option StopCalls.Params)
-    (g? : Option ChainGraph) (sv : Served) (legList : Array Leg)
-    (alightName : Array (Option String)) : StopTables :=
-  match stops?, g? with
-  | some sp, some g => Id.run do
-    let L := legList.size
-    let ps := StationStops.passes g c.obs
-    let stopOf := fun (line st : String) => (sv.stations line).bind (ServedStations.servedStop · st)
-    let lineOf := fun (l : Nat) =>
-      let st := c.states[l]!
-      if st.mode != .train then none else
-      st.lineName.filter fun n => !Emissions.isPlaceholderLine n
-    let mut passesOf : Std.HashMap String (Array (StationStops.Pass × String)) := {}
-    let mut pre := floats (L * (T + 1)) journeyZero
-    let mut active := floats (L * T) journeyZero
-    let mut activeFirst : Array Nat := Array.replicate (L * T) T
-    let mut alightIdx : Array (Option Nat) := Array.replicate (L * T) none
-    let mut alightPre : Array FloatArray := #[]
-    let mut alightActive : Array (FloatArray × Array Nat) := #[]
-    let mut alightKey : Std.HashMap (String × String) Nat := {}
-    let mut alightKeys : Array (String × String) := #[]
-    for (entry, li) in legList.zipIdx do
-      let (l, _, st?) := entry
-      let some line := lineOf l | continue
-      let mine := (passesOf.get? line).getD (StationStops.atStops ps (stopOf line))
-      passesOf := passesOf.insert line mine
-      let board := (st?.bind (·.2.stationName)).bind fun n => (stopOf line n).map (·.1)
-      let row := StationStops.prefixSum (StationStops.lineEvidence sp mine T board)
-      for t in [0:T + 1] do pre := pre.set! (li * (T + 1) + t) (row.get! t)
-      let (act, actFirst) := StationStops.activeEvidence sp mine T board
-      for t in [0:T] do
-        active := active.set! (li * T + t) (act.get! t)
-        activeFirst := activeFirst.set! (li * T + t) actFirst[t]!
-      for e in [0:T] do
-        let some a := alightName[li * T + e]! | continue
-        let some (stop, _) := stopOf line a | continue
-        let k ← match alightKey.get? (line, stop) with
-          | some k => pure k
-          | none =>
-            let k := alightPre.size
-            let there := mine.filter (·.2 == stop)
-            alightPre := alightPre.push (StationStops.prefixSum (StationStops.lineEvidence sp there T))
-            alightActive := alightActive.push (StationStops.activeEvidence sp there T)
-            alightKey := alightKey.insert (line, stop) k
-            alightKeys := alightKeys.push (line, stop)
-            pure k
-        alightIdx := alightIdx.set! (li * T + e) (some k)
-    return { pre, alight := alightIdx, alightPre, alightActive, active, activeFirst, alightKey := alightKeys }
-  | _, _ => {}
+/-- The train legs' calling evidence (`Journey.stopTerm`): each leg's row and the
+    rows' sums, one for each named line and, before them, one for a train of no known
+    one; empty without the graph. -/
+def stopTables (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph) (sv : Served)
+    (legList : Array Leg) : Array Nat × FloatArray × FloatArray × FloatArray := Id.run do
+  let some g := g? | return (#[], .empty, .empty, .empty)
+  let ps := StationStops.passes g c.obs
+  let lines := Assemble.namedLines c
+  let row := legList.map fun (l, _, _) =>
+    if (c.states[l]!).mode != .train then 0 else
+    ((((namedLine c.states[l]!).bind fun line => lines.findIdx? (· == line)).map (· + 2)).getD 1)
+  let rows : Array (Option String) := #[none] ++ lines.map some
+  let mut begun := FloatArray.empty
+  let mut over := FloatArray.empty
+  let mut stood := FloatArray.empty
+  for line? in rows do
+    let stopOf? := (line?.bind sv.stations).map fun served st => ServedStations.servedStop served st
+    let (b, o, s) := StationStops.sums (StationStops.linePays ps stopOf?) T
+    begun := b.foldl (·.push ·) begun
+    over := o.foldl (·.push ·) over
+    stood := s.foldl (·.push ·) stood
+  return (row, begun, over, stood)
 
 /-- The journey's tables over the day: `legs` the leg states, `trans` and
     `firstCtx` their transitions (`buildTransitions`), `legDur` their durations
@@ -789,17 +826,22 @@ def buildTables (c : Assemble.ModelContext) (T maxJ jI : Nat)
         if m.contains line then m else m.insert line (stationsOn g sv seen.stations line)) {}
   let onLine := fun (line : String) => lineStops.getD line #[]
   let ridesAndWaits := allLegs c legs seen.stations onLine
-  let (expectedMin, alightAt, pairPathM, pairCalls) := alightTables c T g? sv seen onLine ridesAndWaits
+  let (expectedMin, expectedVar, alightAt, pairPathM, pairCalls, past) := alightTables c T g? sv seen onLine ridesAndWaits
   -- A walk at a station: a leg for each a ride may end at in the dark.
   let after := darkAlights c T alightAt
   let foot := legs.findIdx? (isFoot c)
-  let atStations : Array Leg := (Array.range seen.stations.size).filterMap fun si => do
-    let li ← foot
-    guard (after.contains si)
-    return (legs[li]!, li, some (si, ← (← seen.stations[si]?).places[0]?))
+  let changes : Array (Leg × Way) := match foot with
+    | none => #[]
+    | some li => seen.stations.zipIdx.flatMap fun (s, si) =>
+        if !after.contains si then #[] else
+        changesAt (legs[li]!, li) si s (onLine FAR_LINE) ((Assemble.namedLines c).any (sv.changesWithin · s))
+  let atStations := changes.map (·.1)
+  let ways := Array.replicate ridesAndWaits.size Way.near ++ changes.map (·.2)
   let legList := ridesAndWaits ++ atStations
   let alightAt := alightAt ++ Array.replicate (atStations.size * T) none
   let expectedMin := (List.range (atStations.size * T)).foldl (fun xs _ => xs.push negInf) expectedMin
+  let expectedVar := (List.range (atStations.size * T)).foldl (fun xs _ => xs.push journeyZero) expectedVar
+  let past := (List.range (atStations.size * T)).foldl (fun xs _ => xs.push journeyZero) past
   let legOuter := legList.map (·.1)
   let baseOf := legList.map (·.2.1)
   let starts := reachStarts c T seen legList after
@@ -812,45 +854,51 @@ def buildTables (c : Assemble.ModelContext) (T maxJ jI : Nat)
   -- A journey ends in no wait, and in no walk that leads to a station.
   let ends := fun (ai : Nat) => !isWaitLeg c legOuter[ai]! && !inPlace walks[ai]!
   let dark := darkOf c T
-  let st := stopTables c T jp.stops g? sv legList alightName
-  { T, maxJ, journey := jI, legs := legOuter, legName := legNames c legList walks, baseOf, nBase := legs.size
-    stopPre := st.pre, stopAlight := st.alight, stopAlightPre := st.alightPre, stopAlightActive := st.alightActive
-    stopActive := st.active, stopActiveFirst := st.activeFirst, stopAlightKey := st.alightKey
+  let came := cameTo c T seen
+  let (stopRow, stopBegun, stopOver, stopStood) := stopTables c T g? sv legList
+  let (steps, uncounted) := stepsTo c T
+  { T, maxJ, journey := jI, legs := legOuter, legName := legNames c legList walks ways, baseOf, nBase := legs.size
+    stopRow, stopBegun, stopOver, stopStood
     legStation := legList.map fun (l, _, st?) => if isFoot c l then none else st?.bind (·.2.stationName)
     legNode := legList.map fun (_, _, st?) => st?.map fun (_, n) => (n.lat, n.lon)
     legSlot := legOuter.map (fun l => (slotOfCls durClass[l]!).getD 0)
     nSlots := legSlots.size, emitPre := emitPrefix c T legs, entry := entryTable c T legs, legDur
     trans := transUnder T okBase legs.size trans
     emitRow := legList.zipIdx.map fun ((_, li, _), ai) => if inPlace walks[ai]! then legs.size else li
-    first := legOuter.zipIdx.map fun (l, ai) => if walks[ai]! == .at || walks[ai]! == .off then negInf
+    first := legOuter.zipIdx.map fun (l, ai) => if [.at, .off, .left].contains walks[ai]! then negInf
       else legPrior c legs true jp.firstLeg l
     last := legOuter.zipIdx.map fun (l, ai) => if ends ai then legPrior c legs false jp.lastLeg l else negInf
-    firstCtx := firstCtxOf c T seen legList firstCtx, lastCtx := lastCtxOf c T seen legList alightAt
+    firstCtx := firstCtxOf c T seen legList firstCtx came, lastCtx := lastCtxOf c T seen legList alightAt
     stationLeg := station, reachStarts := starts, reachMask := reachMask T station starts
-    expectedMin, alightName, pairPathM, pairCalls
-    boardAt := boardAt c T seen dark legList
-    endAt := endTable c T seen dark onLine legList alightAt
+    expectedMin, expectedVar, alightName, pairPathM, pairCalls
+    boardAt := boardAt c T seen dark onLine legList
+    endAt := endTable c T seen dark onLine legList alightAt past
     stationKey := seen.stations.map fun s => (s.name, ((s.places[0]?).map fun n => (n.lat, n.lon)).getD (0, 0))
     boardOf := legList.map fun (_, _, st?) => (st?.map (·.1 + 1)).getD 0
     lineOf := rides.lineOf, endKey := rides.key, endKeys := rides.keys
-    linesAt := linesAt (Assemble.namedLines c) seen.stations.size onLine
+    across := across sv (Assemble.namedLines c) seen.stations, lines := (Assemble.namedLines c).size, steps, uncounted
+    changeTo := ways.map Way.leads
+    changeFrom := ways.map (changeFrom (Assemble.namedLines c))
     durBaseF := durBase (Assemble.durPriorBase c) maxJ legSlots reps
     openEnd := c.openEnd
     durOpenF := if c.openEnd then durBase (Assemble.durPriorOpen c) maxJ legSlots reps else FloatArray.empty
     standing := jp.platform.map (standingOf c T seen dark legList)
     changeDur := match jp.change with
       | none => FloatArray.empty
-      | some (shape, rate) => (List.range maxJ).foldl (fun out d0 => out.push (c.weights.duration
+      | some near => [near, FAR_MIN, SAME_MIN].foldl (fun out (shape, rate) => (List.range maxJ).foldl (fun out d0 => out.push (c.weights.duration
           * Duration.logDurationProbWith (natToFloat (d0 + 1)) { alpha := shape, beta := rate, sampleCount := 0 } 1
-            Duration.HARD_FLOOR_LOG_PROB)) FloatArray.empty
+            Duration.HARD_FLOOR_LOG_PROB)) out) FloatArray.empty
     walk := walks, nextLit := dark.nextLit
-    leadBack := leadBack c T seen dark rides.keys, tailBack := tailBack c T seen dark, toWay := toWay c T seen dark
-    pairOk := pairOk c seen.stations legList walks, mayEnd := (Array.range legList.size).map ends, baseOk := okBase }
+    leadBack := leadBack c T seen dark rides.keys, tailBack := tailBack c T seen dark came, toWay := toWay c T seen dark came
+    pairOk := pairOk c seen.stations legList walks ways, mayEnd := (Array.range legList.size).map ends, baseOk := okBase }
 
 /-! ## Guards -/
 
 -- A kilometre takes a train a good fifty seconds, two over a minute and a half.
 #guard leastSeconds 1000 > 50 && leastSeconds 1000 < 55 && leastSeconds 2000 > 90
+
+-- One stop too far for two minutes, a minute without a fix between them, and back.
+#guard beyond (fun t => #[some 0, some 1500, none, some 1500, some 900][t]!) 0 4 1000 == 2
 
 -- A position repeated to the centimetre dates from when it was new.
 private def shows (m : Int) (lats : List Float) : Observation.ObsRow :=
@@ -859,11 +907,12 @@ private def shows (m : Int) (lats : List Float) : Observation.ObsRow :=
 
 -- What may follow a walk: a ride from Alpha, a ride from no station. One with a
 -- fix leads to either, a dark one only where what is known of its ends allows.
-private def line : Assemble.ModelContext :=
+private def withLines (lines : List String) : Assemble.ModelContext :=
   let edge : RouteModel.RouteEdge :=
-    { id := "1", geometry := [⟨51.5, 0⟩, ⟨51.52, 0⟩], lineMemberships := ["Jubilee Line"], startNode := "a", endNode := "b" }
+    { id := "1", geometry := [⟨51.5, 0⟩, ⟨51.52, 0⟩], lineMemberships := lines, startNode := "a", endNode := "b" }
   Assemble.buildContext #[] (RouteModel.buildRouteGraphModel #[edge]) [] {} {} none { sigmaW := 8, rho := 0.8, byMode := [] }
-private def stateOf (p : Emissions.State → Bool) : Nat := (line.states.findIdx? p).getD 0
+private def line := withLines ["Jubilee Line"]
+private def stateOf (p : Emissions.State → Bool) (c := line) : Nat := (c.states.findIdx? p).getD 0
 private def alpha : ChainNode := ⟨"a", 51.5, 0, some "Alpha", ["1"]⟩
 private def bravo : ChainNode := ⟨"b", 51.52, 0, some "Bravo", ["1"]⟩
 private def after (kind : Journey.Walk) (at_ : Option (Nat × ChainNode)) : List Bool :=
@@ -871,9 +920,20 @@ private def after (kind : Journey.Walk) (at_ : Option (Nat × ChainNode)) : List
   let legs : Array Leg := #[(stateOf (·.mode == .walking), 0, at_), (ride, 1, some (0, alpha)), (ride, 1, none)]
   let ok := pairOk line #[⟨"Alpha", #[alpha]⟩, ⟨"Bravo", #[bravo]⟩] legs #[kind, .none, .none]
   [ok[1]!, ok[2]!]
-#guard after .lit none == [true, true]
+#guard after .lit none == [true, true] && after .left none == [true, true]
 #guard after .dark none == [false, true] && after .off none == [false, false] && after .to none == [true, false]
 #guard after .at (some (0, alpha)) == [true, false] && after .at (some (1, bravo)) == [false, false]
+-- A change to the far line leads to that one alone, one between others to any but it; and
+-- where the far line does not call there is one kind.
+private def leadsTo (way : Way) (to : String) : Bool :=
+  let c := withLines ["Jubilee Line", FAR_LINE]
+  let legs : Array Leg := #[(stateOf (·.mode == .walking) c, 0, some (0, alpha)), (stateOf (·.lineName == some to) c, 1, some (0, alpha))]
+  (pairOk c #[⟨"Alpha", #[alpha]⟩] legs #[.at, .none] #[way, .near])[1]!
+#guard [Way.near, .fromFar, .toFar].map (leadsTo · "Jubilee Line") == [true, true, false]
+#guard [Way.near, .fromFar, .toFar].map (leadsTo · FAR_LINE) == [false, true, true]
+#guard (changesAt (0, 0) 0 ⟨"Alpha", #[alpha]⟩ #[(1, bravo)] false).map (·.2) == #[.near]
+#guard (changesAt (0, 0) 0 ⟨"Alpha", #[alpha]⟩ #[(0, alpha)] true).map (·.2) == #[.within, .fromFar, .toFar]
+#guard [Way.near, .fromFar, .toFar].map (changeFrom #["Jubilee Line", FAR_LINE]) == [5, 2, 5]
 
 -- A train straight after a stay 60 m from its station pays next to nothing, 700 m
 -- from it what one at no station does; of no known line, by the nearest.

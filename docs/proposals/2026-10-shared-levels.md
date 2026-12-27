@@ -524,7 +524,9 @@ Both widths are to be fitted from the corpus's paired rides.
 The day bless shards now (`corpus_gate`: a floor-file bless is single-shard,
 a per-fixture one is not): 455 → 99 s.
 
-**2026-10-27, afternoon: the ride-time law and its width, fitted.** The
+**2026-10-27, afternoon: the ride-time law and its width, fitted.** (Replaced by
+`StationChain.rideLaw`: these legs still held part of the wait, and on rides whose two
+ends the fixes set to the second the law ran 1.3 minutes long.) The
 journey debugger now carries each paired leg's path and calls, and
 `lean/experiments/ride-time-fit.py` collects every station leg the journey
 decodes across the frozen corpus: 114 legs, all with calls known. Against

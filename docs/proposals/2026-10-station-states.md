@@ -28,18 +28,37 @@ legs sharing the base states' emissions, `Verified/Hsmm/Journey.lean`):
 
 - **S2, a ride that knows where it boarded.** A `train L@σ` leg per named line
   L and station σ he came near (`JourneyStations`), on the graph with every
-  station of the map. A station is a place, every node that bears its name
-  there; a line has its own node on its own track, and of two names for one stop
-  of it (Liverpool Street, London Liverpool Street) its own. Its duration is the
-  pair's ride time instead of the train's prior: the along-line path, the served
-  calls between, the chain's ride-time form. A named ride that begins or ends at
-  no station pays 6 nats: with every station on the map, a ride from nowhere is
-  a wrong reading more often than a lost fix.
+  station of the map. A station is a place, every node of the track that bears its
+  name there and every point of the map that does (where a line's trains stand, the
+  station's own): the nodes alone lie 100 to 160 m off at the largest stations. A
+  line has its own node on its own track, and of two names for one stop of it
+  (Liverpool Street, London Liverpool Street) its own. Its duration is the pair's
+  ride time instead of the train's prior (`StationChain.rideLaw`): the along-line
+  path, or the way from stop to stop where the track has a gap, the served calls
+  between, one law for the deep lines and one for the others; one ride in ten is held
+  up on the way, none is hurried (`pairLogPdf`). Without a path nothing was held to a
+  time, and a Circle line train made half its round in seven minutes. A named ride
+  that begins or ends at no station pays 6 nats: with every station on the map, a
+  ride from nowhere is a wrong reading more often than a lost fix. It begins at none
+  only where no station of its line is near, and one that ends where it began is none:
+  a long stay beside the rails read as a train, standing. So a named ride touches a
+  station of its line at one end at least, the map having them all. Nor does a train
+  turn back: each minute that shows him farther along than the ride's end is a stray
+  fix (`beyond`).
+- **A train from one minute to the next** (`trainPairs`, the known lines): it stands or
+  crawls four times in ten after a minute it did, once in nine after one it ran, else
+  it runs at 57 ± 23 km/h. One normal beside a dead stop charged a train held at a
+  station for each of its minutes anew.
 - **Near** is 400 m of a fix, and in the dark as much further as the steps since
   the last fix, or to the next, carry him: 0.60 ± 0.13 m a step as the crow
   flies, 0.82 m at most in 95 of 100 (over 5,000 stretches of 3 to 15 minutes on
-  foot). Of several stations the one that suits the steps best is preferred
-  (`misfit`), for the board and for the alight.
+  foot). Of several stations of a line the one that suits the steps best is the
+  ride's end (`offBy`).
+- **Where he walked to the platform from** (`cameTo`). The last fix before a ride or a
+  wait lies 35 m from its station, seven in a hundred anywhere within reach, however
+  coarse the phone calls it. The walk pays for it, once: a ride after its wait, or
+  after another ride, begins at a station already given. Out of reach of his last fix
+  no walk ends.
 - **A ride must make its way** (`rideWay`): from the board station to its first
   fix, and from its last fix to the alight, in no less than the lines' trains
   need (90 km/h, 1.1 m/s²). It costs nothing until a train would have to beat
@@ -53,12 +72,20 @@ legs sharing the base states' emissions, `Verified/Hsmm/Journey.lean`):
   named line (28, mean 4.3 minutes), the shortest as its floor; its minutes are its
   own too ("A platform wait's own minutes" below). A decoded wait leaves the
   assembler with its station (`boardStation`) and the fold serves it as a stay there.
-- **A change of trains** (`Tables.opens`). Straight after a ride the next ride or
-  wait begins where it ended, or, where no fix shows its end, at a station its
-  line calls at (`linesAt`), and not on a line whose track the first train may
-  itself have run on: without a step between them, a second train on the first
-  one's track is the first one, standing. Lines on one track read alike to the
-  last nat, and the first known one is taken.
+- **A change of trains** (`Tables.opens`). Straight after a ride comes only a train
+  across the platform, or a wait for one: the map puts the two trains within 20 m
+  (`across`), on a line the first cannot go on as. That one is the first train,
+  standing at the platform; to any other platform he walks. A change takes steps
+  (`Change`): across the platform a couple of dozen, on foot 210 to another line and
+  160 to another train of the same one, worth 29 nats on 116 changes, held out by
+  day. The latter only where such a train can stand waiting, where some of the line
+  end or have a second platform a direction (`Served.changesWithin`): elsewhere a
+  short stop with a few steps aboard read as a change. Without steps to take, a
+  train that stands four minutes at a station read as a change there. To or from the
+  Elizabeth line, whose platforms lie far from the others', it is five hundred: a
+  leg of its own (`Way`), worth 46 nats more, and what tells that line from another
+  between two stations both serve. Lines on one track read alike to the last nat,
+  and the first known one is taken.
 - **A walk is a leg for each thing its ends say** (`Walk`). A dark minute pays its
   share of the way between the fixes either side of its gap; across a gap that
   holds a ride that way is the train's, and a walk beside it was charged a
@@ -66,8 +93,10 @@ legs sharing the base states' emissions, `Verified/Hsmm/Journey.lean`):
   from the station the ride before ended at and to the one it leads to; one
   without a fix is at the station a ride ended at until the next leaves, and has
   no way to pay; or leads from where he was last seen to a station; or, between
-  neither, pays its share. After a ride whose end is known no other train leaves
-  from elsewhere.
+  neither, pays its share. After a ride whose end is known a walk in the dark leads to
+  no other train, and one with a fix (`left`) seldom to a known line's: 5 of 350 did,
+  so it pays three nats (`AGAIN`). The change of trains is a leg of its own, held to
+  its steps and minutes; as such a walk it had slipped both.
 - **Steps aboard** (`trainSteps`). A train's step prior was a walk's reverse: a
   hundred steps in one minute cost 46 nats, and cut rides in two. Carried through
   a minute, by the speed into it and out of it, his steps are a passenger's (none
@@ -83,7 +112,8 @@ legs sharing the base states' emissions, `Verified/Hsmm/Journey.lean`):
   stay had counted as that way, so a stay at home could hold the walk to the station,
   and two minutes of a nameless train could part a stay far from any.
 - **A change of trains has its own length** (`journey.change`, a gamma on 17 narrated
-  walks from one line to another, mean 3.6 minutes), lit or dark; a walk's went from
+  walks from one line to another, mean 3.6 minutes; two within a line, six to or from
+  the Elizabeth line), lit or dark; a walk's went from
   a minute to an hour.
 - **What follows what** (`journey.next`): the narrated counts, a ride or a wait
   after a walk, a walk, a wait or the next train after a ride.
@@ -201,30 +231,28 @@ boundary or a label):
 
 ## The calling evidence (S2's stops)
 
-A train leg is scored at each station it passes wholly inside it, for its own
-line where that line calls there: the ratio of a calling train's to a through
-train's density of the pass's speed (`Verified.Hsmm.StopCalls`, the passes in
-`StationStops`, the leg cell's `Journey.stopTerm`). A line that does not call
-there scores nothing. A minute's position is its fixes' median, a kilometre
-apart at speed, so a station is passed where it lies within the chain's
-station radius of the path between two consecutive minutes; the observation is
-the slowest minute within reach of it, else the path's speed. A pass touching
-the leg's first or last minute is its board wait or its arrival, and the leg's
-own board and alight stations are left out by name.
+A train that calls at a station stands there half a minute; one that runs through
+does not. Only the fixes as reported show it (`StationStops`): the smoother drops the
+ones a stop puts out of line, and a minute's mean turned four stops of the Jubilee
+into 50 km/h. A station is passed where the way from one fix to the next comes within
+100 m of a place of it, and a pass shows the slowest such stretch. Over a stretch
+longer than a minute a stand does not show: where there was time to call, the pass is
+held against no line for running through (`mayCall`); where there was none, the train
+ran through.
 
-The fit (`fit_emissions`, form `fitStops`): the narrated rides' passes, read
-off the decoder's own output (`emissionDebug.stationPasses`), as one
-stopped-or-moving mixture with a calling and a through share by EM, each share
-by the rule of succession (EM alone puts the calling share at 1). Its record
-key is `segEmission.journey.stops`; the numbers are in the golden record.
+The law (`StopCalls`) is one mixture, standing or running, with a share of stands for
+the stations a line calls at (96 in 100) and one for those it runs through (2 in 100,
+nearly all at one station where the Metropolitan is held at a signal), by likelihood
+on 844 passes of the narrated rides. A line pays where it runs through a stop of its
+own, three nats, and where it stands at a station it has no stop at, four; stations at
+one spot show one stand (`oneStand`). A train of no known line pays for not saying
+which. Nothing is earned: whoever waits on the platform stands there too, and a stand
+that paid made a ride through a station better than a change there. A leg is scored
+on the passes that begin after its first minute and are over before its last
+(`stopTerm`), a pass placed at the whole minutes nearest it, as a ride's ends are.
 
-Measured on the shipped record with and without the key (2026-10-24):
-scoreboard lines 61 → 64, stations 62 → 66, journeys, leg modes and phantoms
-unchanged; held out on fresh records with and without it, the same direction;
-narrated rows nothing lost, 06-23's ride and the four Finchley Road change rows
-of 06-15 and 09-14 held. On the 200 history days every leg that moves on the
-Wembley Park–Finchley Road stretch agrees with the stops judge
-(`instruments/metjub.py`). Decode cost +3%.
+The evidence between two lines at a station one of them calls at: +3.7 and −4.0 nats,
+the wrong sign at 14 of 748, against +1.5 and −1.5, 127 of 1,084, by minutes.
 
 Open, from the history sweep: 06-12's change is drawn by the form that scored
 every pass touching a leg and lost by this one (the generator's entry prior
@@ -265,7 +293,9 @@ vouched lines SPLITTING their share, in-sample lost 07-02's three-minute Baker
 Street → Euston Square leg after the Jubilee by 0.02 nats: three lines serve that
 pair on one track, and a best path sees one line, so the split charged it log 3.
 A vouched line therefore scores `log q` each — the decode tells them apart by
-their own evidence and the chain names the line.
+their own evidence and the chain names the line. The generator matches stations, not
+nodes (`partsOf`): a large station has several, and by the nearest alone a line that
+serves both ends went unvouched, for six nats.
 
 SHIPPED 2026-10-25 (record `segEmission.trainLine`, CLASSIFIER_VERSION 13), the
 hand-set +3 / −8 deleted with `Verified.Hsmm.TrainGenerator`: held out and

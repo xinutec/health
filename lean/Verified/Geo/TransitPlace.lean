@@ -57,13 +57,14 @@ private def nameWithin (stations : Array NearbyStation) (radiusM : Float) : Opti
   | none => none
   | some n => if n.distanceM ≤ radiusM then some n.name else none
 
-/-- The stations within `radiusM` of a coordinate, by name, nearest first. The
-sort is stable, so a distance tie keeps the earlier station, as
-`nearestStation` does. -/
+/-- The stations within `radiusM` of a coordinate, by name, nearest first; an
+entrance's letter names none. The sort is stable, so a distance tie keeps the
+earlier station, as `nearestStation` does. -/
 def stationsWithin (lat lon : Float)
     (stationsLookup : Float → Float → Float → Array NearbyStation)
     (radiusM : Float := STATION_AT_ALIGHT_RADIUS_M) : Array String :=
-  ((stationsLookup lat lon radiusM).filter (·.distanceM ≤ radiusM)
+  let lettered := fun (s : NearbyStation) => s.subtype == "subway_entrance" && Verified.Geo.TubeHop.isEntranceCode s.name
+  ((stationsLookup lat lon radiusM).filter (fun s => s.distanceM ≤ radiusM && !lettered s)
     |>.insertionSort (·.distanceM < ·.distanceM)).map (·.name)
 
 /-- Transit continuity: the station a stay sits at, having just alighted a
@@ -123,6 +124,8 @@ private def vavin : Float → Float → Float → Array NearbyStation := fun _ _
     stWait "Vavin" "subway" 89]
 private def stPancras : Float → Float → Float → Array NearbyStation := fun _ _ _ =>
   #[stWait "King's Cross St Pancras" "subway" 40, stWait "London St Pancras International" "rail" 90]
+-- At entrance A, 157 m from the station's own point, the wait keeps the name it has.
+#guard stationsForWait 0 0 (2 * 60) (fun _ _ _ => #[stWait "A" "subway_entrance" 11]) == #[]
 -- A short wait can be for the Métro; an hour and a half beside it cannot.
 #guard stationsForWait 0 0 (10 * 60) vavin == #["Rue Vavin", "Vavin", "Vavin"]
 #guard stationsForWait 0 0 (88 * 60) vavin == #[]

@@ -112,11 +112,6 @@ const KNOWN_UNHELD: [(&str, i64, &str); 9] = [
         "the Victoria line shown as a vehicle (no fix for twenty minutes, and none at the change)",
     ),
     (
-        "2026-06-09",
-        1_781_034_120,
-        "the ride after it shown without its stations (boarded where no fix put him)",
-    ),
-    (
         "2026-06-15",
         1_781_531_400,
         "a sandwich bar at 1 m named as the restaurant at 12 by his habits",
@@ -124,7 +119,7 @@ const KNOWN_UNHELD: [(&str, i64, &str); 9] = [
     (
         "2026-09-06",
         1_788_702_000,
-        "a cinema named as a restaurant by his habits (its point lies 32 m from where he sat)",
+        "a cinema shown as its street, his habits under half sure",
     ),
     (
         "2026-10-06",
@@ -145,6 +140,11 @@ const KNOWN_UNHELD: [(&str, i64, &str); 9] = [
         "2026-06-24",
         1_782_327_360,
         "Lidl merged with Currys into one stay (stayMove at a listed place)",
+    ),
+    (
+        "2026-11-14",
+        1_794_676_500,
+        "a restaurant shown as its street, his habits 39 % sure (under a half, the street)",
     ),
 ];
 

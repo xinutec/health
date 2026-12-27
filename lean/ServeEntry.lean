@@ -702,12 +702,6 @@ private def parseSegEmission (flags : Json) : Option Verified.Hsmm.SegmentEmissi
     let continueLog := match ((jj.getObjVal? "continue").toOption >>= num) with
       | some pr => if pr > recordZero then Float.log pr else Verified.FloatConst.negInf
       | none => Verified.FloatConst.negInf
-    -- `stops: {piCall, piThrough, rate, mean, sd}`, the train legs' calling evidence.
-    let stops : Option Verified.Hsmm.StopCalls.Params := do
-      let sj ← (jj.getObjVal? "stops").toOption.filter (!·.isNull)
-      let g := fun (k : String) => (sj.getObjVal? k).toOption >>= num
-      pure { piCall := ← g "piCall", piThrough := ← g "piThrough", rate := ← g "rate",
-             mean := ← g "mean", sd := ← g "sd" }
     -- `next: {walking: {train, wait}, train: {walking, wait, train}}`, counts.
     let next : Option Verified.Hsmm.SegmentEmission.NextLeg := do
       let nj ← (jj.getObjVal? "next").toOption.filter (!·.isNull)
@@ -728,7 +722,7 @@ private def parseSegEmission (flags : Json) : Option Verified.Hsmm.SegmentEmissi
       match arr.toList.filterMap num with
       | [shape, rate] => some (shape, rate)
       | _ => none
-    pure { maxJ, firstLeg := legs "firstLeg", lastLeg := legs "lastLeg", continueLog, stops, next, edgeM, platform, change }
+    pure { maxJ, firstLeg := legs "firstLeg", lastLeg := legs "lastLeg", continueLog, next, edgeM, platform, change }
   -- `trainLine: {vouchedShare, covered, uncovered}`, the train generator's
   -- evidence at a leg's start.
   let trainLine : Option Verified.Hsmm.SegmentEmission.TrainLine := do
@@ -1955,8 +1949,7 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
     (rels? : Option (Array Verified.Hsmm.ServedStations.RailStopRelation))
     (pd : PData) (journey : Option Verified.Hsmm.Journey.Tables) (r : DecodeResult) : Json :=
   if let .ok dj := j.getObjVal? "emissionDebug" then
-    -- The stations the day passes, each with the lines calling there:
-    -- the fitter's population for `journey.stops`.
+    -- The stations the day passes, each with the lines calling there.
     let passesJ : Json := match g? with
       | none => Json.null
       | some g => Json.arr ((Verified.Hsmm.StationStops.passes g c.obs).map fun q =>
@@ -1966,7 +1959,6 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
             | none => false
           | none => false
         Json.mkObj [("station", Json.str q.station),
-          ("ts", Lean.toJson ((c.obs[q.t]?.map (·.ts)).getD 0)),
           ("speedKmh", Lean.toJson q.speedKmh),
           ("firstTs", Lean.toJson ((c.obs[q.first]?.map (·.ts)).getD 0)),
           ("lastTs", Lean.toJson ((c.obs[q.last]?.map (·.ts)).getD 0)),
@@ -2316,39 +2308,33 @@ private def journeyChecks (a b : Verified.Hsmm.Journey.Tables) :
       ("station", a.stationLeg[i]! == b.stationLeg[j]!), ("first", a.first[i]! == b.first[j]!),
       ("last", a.last[i]! == b.last[j]!), ("mayEnd", a.mayEnd.getD i true == b.mayEnd.getD j true),
       ("walk", a.walk.getD i .none == b.walk.getD j .none), ("emitRow", a.emitRow.getD i 0 == b.emitRow.getD j 0),
-      ("line", a.lineOf.getD i 0 == b.lineOf.getD j 0),
+      ("line", a.lineOf.getD i 0 == b.lineOf.getD j 0), ("stops", a.stopRow.getD i 0 == b.stopRow.getD j 0),
       ("platform", (a.standing.map fun s => s.places.getD i #[]) == (b.standing.map fun s => s.places.getD j #[])),
+      ("changes from", a.changeFrom.getD i 0 == b.changeFrom.getD j 0),
       ("boards", stationOf (a.boardOf.getD i 0) == some (b.boardOf.getD j 0))].find? (!·.2)).map
       fun (what, _) => s!"{a.legName[i]!}'s {what}"
   let dayWide : List (String × Bool) := [("maxJ", a.maxJ == b.maxJ), ("journey", a.journey == b.journey),
     ("nBase", a.nBase == b.nBase), ("nSlots", a.nSlots == b.nSlots), ("baseOk", a.baseOk == b.baseOk),
     ("durBaseF", sameF a.durBaseF b.durBaseF), ("changeDur", sameF a.changeDur b.changeDur),
     ("standing", (a.standing.map fun s => (s.spread, s.apart, s.reach2)) == (b.standing.map fun s => (s.spread, s.apart, s.reach2))),
-    ("stops", (a.stopPre.size == 0) == (b.stopPre.size == 0)),
-    ("linesAt", stationTo.zipIdx.all fun (j?, i) => j?.all fun j => a.linesAt[i]? == b.linesAt[j]?),
+    ("stops", a.stopOver.size / (T + 1) == b.stopOver.size / (T' + 1)),
+    ("across", a.lines == b.lines && stationTo.zipIdx.all fun (j?, i) => j?.all fun j =>
+      (List.range a.lines).all fun n => a.across[i * a.lines + n]? == b.across[j * b.lines + n]?),
     ("pairOk", pairs.all fun (i, j) => pairs.all fun (x, y) =>
       a.pairOk[i * a.legs.size + x]! == b.pairOk[j * b.legs.size + y]!)]
   if let some (what, _) := dayWide.find? (!·.2) then throw s!"day-wide: journey {what}"
   if let some what := pairs.findSome? unlike then throw s!"day-wide: {what}"
-  -- A ride's end by its station and the lines its train may have been, and an
-  -- alight's evidence by its line and station.
+  -- A ride's end by its station and the lines its train may go on as.
   let keyTo := a.endKeys.map fun (x, lines) => (stationOf x).bind fun y => b.endKeys.findIdx? (· == (y, lines))
-  let stopTo := placesIn a.stopAlightKey b.stopAlightKey
   let perLeg : List (String × (Nat → Option Nat)) := pairs.flatMap fun (i, j) =>
     [ ("journey.firstCtx", fun n => rowDiffF n a.firstCtx i T b.firstCtx j T')
     , ("journey.lastCtx", fun n => rowDiffF n a.lastCtx i T b.lastCtx j T')
     , ("journey.reach", fun n => rowDiffBy (· == ·) n a.reachMask i T b.reachMask j T')
     , ("journey.expectedMin", fun n => rowDiffF n a.expectedMin i T b.expectedMin j T')
+    , ("journey.expectedVar", fun n => rowDiffF n a.expectedVar i T b.expectedVar j T')
     , ("journey.boardAt", fun n => if a.boardAt.size == 0 then none else rowDiffF n a.boardAt i T b.boardAt j T')
     , ("journey.endAt", fun n => if a.endAt.size == 0 then none else rowDiffF n a.endAt i T b.endAt j T')
     , ("journey.endKey", fun n => rowDiffBy (fun x y => (keyTo[x]?).join == some y) n a.endKey i T b.endKey j T') ]
-    ++ (if a.stopPre.size == 0 then [] else
-      [ ("journey.stopPre", fun n => sumDiffF n a.stopPre i T b.stopPre j T')
-      , ("journey.stopAlight", fun n => rowDiffBy (fun x y => match x with
-            | some k => (stopTo[k]?).join == y && y.isSome
-            | none => y.isNone) n a.stopAlight i T b.stopAlight j T')
-      , ("journey.stopActive", fun n => rowDiffF n a.stopActive i T b.stopActive j T')
-      , ("journey.stopActiveFirst", fun n => rowDiffBy (fun x y => min x T == min y T) n a.stopActiveFirst i T b.stopActiveFirst j T') ])
   -- A leg of one run alone can have been in a journey from its first start on.
   let alone := fun (tb : Verified.Hsmm.Journey.Tables) (to : Array (Option Nat)) =>
     to.zipIdx.foldl (fun acc (o, l) => if o.isSome then acc else minOpt acc (some (firstStart tb l))) none
@@ -2361,14 +2347,10 @@ private def journeyChecks (a b : Verified.Hsmm.Journey.Tables) :
     | none => []
   let ends := keyTo.toList.zipIdx.filterMap fun (j?, i) => j?.map fun j =>
     ("journey.leadBack", fun n => rowDiffF n a.leadBack i T b.leadBack j T')
-  let calls := stopTo.toList.zipIdx.flatMap fun (j?, i) => match j? with
-    | some j =>
-      let x := a.stopAlightActive[i]!
-      let y := b.stopAlightActive[j]!
-      [ ("journey.stopAlightPre", fun n => sumDiffF n a.stopAlightPre[i]! 0 T b.stopAlightPre[j]! 0 T')
-      , ("journey.stopAlightActive", fun n => rowDiffF n x.1 0 T y.1 0 T')
-      , ("journey.stopAlightActive", fun n => rowDiffBy (fun x y => min x T == min y T) n x.2 0 T y.2 0 T') ]
-    | none => []
+  let calls := (List.range (a.stopOver.size / (T + 1))).flatMap fun r =>
+    [ ("journey.stopBegun", fun n => sumDiffF n a.stopBegun r T b.stopBegun r T')
+    , ("journey.stopOver", fun n => sumDiffF n a.stopOver r T b.stopOver r T')
+    , ("journey.stopStood", fun n => sumDiffF n a.stopStood r T b.stopStood r T') ]
   let stands := match a.standing, b.standing with
     | some x, some y =>
       [(x.w, y.w), (x.wx, y.wx), (x.wy, y.wy), (x.share, y.share)].map (fun (p, q) =>
@@ -2376,6 +2358,8 @@ private def journeyChecks (a b : Verified.Hsmm.Journey.Tables) :
         ++ [("journey.standing", fun n => rowDiffBy (· == ·) n x.litTo 0 T y.litTo 0 T')]
     | _, _ => []
   return ("journey legs", fun _ => new?)
+    :: ("journey.steps", fun n => sumDiffF n a.steps 0 T b.steps 0 T')
+    :: ("journey.uncounted", fun n => sumDiffF n a.uncounted 0 T b.uncounted 0 T')
     :: ("journey.trans", fun n => blockDiffF n (B * B) a.trans b.trans)
     -- Past the minutes both have, "the next fix" and "none" are one to them.
     :: ("journey.nextLit", fun n => rowDiffBy (fun x y => min x n == min y n) n a.nextLit 0 T b.nextLit 0 T')

@@ -64,7 +64,11 @@ structure ChainGraph where
   edgeById : Std.HashMap String RouteEdge
   /-- Each line's own edges, in builder order, for a fix's place on its track. -/
   lineEdges : Std.HashMap String (Array BoxedEdge)
-  /-- The nodes that bear each station name, in graph order (`stationPlaces`). -/
+  /-- The map's own points of its stations: where a line's trains stand, and the
+      station's one. The nodes are the track's, up to 150 m from either. -/
+  points : Array ChainNode := #[]
+  /-- The nodes and after them the points that bear each station name
+      (`stationPlaces`). -/
   nodesNamed : Std.HashMap String (Array ChainNode)
 
 private def boxed (e : RouteEdge) : BoxedEdge :=
@@ -76,19 +80,19 @@ private def boxed (e : RouteEdge) : BoxedEdge :=
     { edge := e, minLat := la0, maxLat := la1, minLon := lo0, maxLon := lo1 }
 
 /-- The resolver's graph over a built model. -/
-def chainGraphOf (model : RouteGraphModel) (nodes : Array ChainNode) : ChainGraph :=
-  { model, nodes
+def chainGraphOf (model : RouteGraphModel) (nodes : Array ChainNode) (points : Array ChainNode := #[]) : ChainGraph :=
+  { model, nodes, points
     nodeById := nodes.foldl (fun m n => m.insert n.id n) {}
     edgeById := model.edges.foldl (fun m e => m.insert e.id e) {}
     lineEdges := model.edges.foldl (fun m e => if e.lineMemberships.isEmpty then m else
       let b := boxed e
       e.lineMemberships.foldl (fun m l => m.alter l fun o => some ((o.getD #[]).push b)) m) {}
-    nodesNamed := nodes.foldl (fun m n => match n.stationName with
+    nodesNamed := (nodes ++ points).foldl (fun m n => match n.stationName with
       | none => m
       | some name => m.alter name fun o => some ((o.getD #[]).push n)) {} }
 
-def mkChainGraph (edges : Array RouteEdge) (nodes : Array ChainNode) : ChainGraph :=
-  chainGraphOf (buildRouteGraphModel edges) nodes
+def mkChainGraph (edges : Array RouteEdge) (nodes : Array ChainNode) (points : Array ChainNode := #[]) : ChainGraph :=
+  chainGraphOf (buildRouteGraphModel edges) nodes points
 
 /-- The graph a ride is named on: the edges cut at every station they run
     through (`RouteGraph.atStations`), so that each has its node. -/
@@ -100,6 +104,8 @@ def chainGraphAt (edges : Array RouteEdge) (stops : List RouteGraph.RawStop) : C
   mkChainGraph
     (cut.map fun e => ⟨e.id, e.geometry, e.lineMemberships, e.startNode, e.endNode⟩)
     (nodes.map fun n => ⟨n.id, n.lat, n.lon, n.stationName, n.edgeIds⟩)
+    ((stops.toArray.filter RouteGraph.isRailStation).zipIdx.map fun (s, i) =>
+      ⟨s!"stop:{i}", s.lat, s.lon, s.name.map RouteGraph.stationOfPlatform, []⟩)
 
 /-- Lines with an edge within `STATION_LINE_RADIUS_M` of the node. Membership is
     all the caller tests, so the result order is not read. -/
@@ -270,8 +276,6 @@ def STATION_SIGMA_M : Float := 200
 def SLOP_SPEED_M_PER_MIN : Float := 500
 def CAND_BASE_RADIUS_M : Float := 800
 def MAX_CANDIDATES_PER_SIDE : Nat := 12
-def TUBE_SPEED_KMH : Float := 42.3
-def STOP_OVERHEAD_MIN : Float := 0.94
 def SAME_STATION_M : Float := 250
 def TRANSFER_WALK_M_PER_MIN : Float := 75
 def TRANSFER_Z_SCALE : Float := 40
@@ -306,14 +310,6 @@ def TRAJ_ADMIT_WINDOW_MIN : Float := 6
 def TRAJ_ADMIT_SPEED_M_PER_MIN : Float := 1000
 def DWELL_DISQUALIFY : Float := -3
 def NOT_SERVED_PENALTY : Float := -3
-/-- The ride-time model when the relations know the calls between the pair:
-    `pathKm / RIDE_RUN_KMH` hours of running, `RIDE_STOP_MIN` per intermediate
-    call, `RIDE_FIXED_MIN` once; otherwise `TUBE_SPEED_KMH` flat plus
-    `STOP_OVERHEAD_MIN`. Least-squares fits to the corpus's decoded rides on
-    this module's along-track path (`lean/experiments/ride-time-fit.py`). A fit
-    to the narratives' windows ran 2.5 minutes short, since those held the wait.
-    The width is `Journey.RIDE_SIGMA_MIN`. -/
-def RIDE_RUN_KMH : Float := 47.7
 /-- The pass term. A minute averaging `PASS_MIN_KMH` or more cannot contain a
     call (braking, the shortest dwell and pulling away hold a minute under
     35 km/h), so a station inside the stretch it covered (median fix ± half a
@@ -327,8 +323,6 @@ def PASS_ACROSS_KMH_PER_M : Float := 3.6 / 120
 def PASS_SPAN_FRAC : Float := 0.6
 def PASS_PENALTY : Float := -2
 def PASS_CLAMP : Float := -6
-def RIDE_STOP_MIN : Float := 0.6
-def RIDE_FIXED_MIN : Float := 0.74
 inductive Side where
   | board
   | alight
@@ -337,9 +331,9 @@ inductive Side where
 /-- Seconds to minutes, on `Int` timestamps. -/
 private def mins (a b : Int) : Float := Float.ofInt (a - b) / 60
 
-/-- The nodes a station goes by: those that bear its name within
-    `CAND_BASE_RADIUS_M`, since a name can recur in another town. Each line
-    through a station has a node on its own track; whether he stood there, and
+/-- The places a station goes by: the nodes and the map's points that bear its
+    name within `CAND_BASE_RADIUS_M`, since a name can recur in another town. Each
+    line through a station has a node on its own track; whether he stood there, and
     how far off, is asked of the station, or the answer names the line. -/
 def stationPlaces (g : ChainGraph) (n : ChainNode) : Array ChainNode :=
   match n.stationName with
@@ -379,19 +373,46 @@ def theilSen (pts : Array (Float × Float)) : Fit :=
     (pts.toList.map (fun p => Float.abs (p.2 - (v * p.1 + c))))
   { v, c, madM }
 
+/-- How a line's trains run: metres a minute, what a call takes (braking, standing,
+    pulling away), and the variance (min²) of a ride's whole minutes, a part of it at
+    any length (the rounding of both ends among it) and a part per expected minute.
+    By likelihood on this module's along-track path, on 302 rides whose two ends the
+    fixes set to the second: one law for both kinds of line is worth 18 nats less. -/
+structure RideLaw where
+  mPerMin : Float
+  callMin : Float
+  varMin2 : Float
+  varPerMin : Float
+def DEEP_LAW : RideLaw := ⟨1063, 0.97, 0.5, 0.118⟩
+def SHALLOW_LAW : RideLaw := ⟨888, 1.07, 0.47, 0.06⟩
+/-- The lines in deep tunnels, whose trains gain speed faster. -/
+def DEEP_LINES : List String :=
+  ["Jubilee Line", "Victoria Line", "Bakerloo Line", "Northern Line", "Central Line", "Piccadilly Line"]
+/-- Where the calls between the pair are not known: a flat speed and the ends'
+    overhead, by least squares (`lean/experiments/ride-time-fit.py`). -/
+def TUBE_M_PER_MIN : Float := 705
+def STOP_OVERHEAD_MIN : Float := 0.94
+def TUBE_VAR_MIN2 : Float := 3.24
+
+/-- The minutes a ride on `line` takes over `pathM` of track with so many calls
+    between, and the variance about them. -/
+def rideLaw (line : String) (calls : Option Nat) (pathM : Float) : Float × Float := match calls with
+  | some k =>
+    let w := if DEEP_LINES.contains line then DEEP_LAW else SHALLOW_LAW
+    let m := pathM / w.mPerMin + w.callMin * Verified.FloatConst.natToFloat k
+    (m, w.varMin2 + w.varPerMin * m)
+  | none => (pathM / TUBE_M_PER_MIN + STOP_OVERHEAD_MIN, TUBE_VAR_MIN2)
+
 /-- Observed leg minutes against the along-line path the pair implies. With a
     boundary lost in a blackout the ride may extend past the window, so only a
     pair expecting a shorter ride contradicts. -/
-def durationPenalty (observedMin pathM : Float) (boundaryUnobserved : Bool)
+def durationPenalty (line : String) (observedMin pathM : Float) (boundaryUnobserved : Bool)
     (stops : Option Nat := none) : Float :=
-  let expectedMin := match stops with
-    | some k => (pathM / 1000 / RIDE_RUN_KMH) * 60 + RIDE_STOP_MIN * k.toFloat + RIDE_FIXED_MIN
-    | none => (pathM / 1000 / TUBE_SPEED_KMH) * 60 + STOP_OVERHEAD_MIN
-  let sigma := Journey.RIDE_SIGMA_MIN
+  let (expectedMin, var) := rideLaw line stops pathM
   if boundaryUnobserved && expectedMin ≥ observedMin then 0
   else
-    let z := (observedMin - expectedMin) / sigma
-    max DURATION_CLAMP (-0.5 * z * z)
+    let off := observedMin - expectedMin
+    max DURATION_CLAMP (-0.5 * off * off / var)
 
 structure InLegFix where
   ts : Int
@@ -1049,7 +1070,7 @@ private def buildLegOn (g : ChainGraph) (obs : Array ObsRow) (served : Option (S
               | _, _, _ => false
             if apart then acc else
             -- The ride between the two stations' own boundaries.
-            let durPen := durationPenalty (mins a.effTs b.effTs) pathM boundaryUnobserved
+            let durPen := durationPenalty line (mins a.effTs b.effTs) pathM boundaryUnobserved
               (calls.map (·.size))
             let passPen := (calls.map (passPenalty moving)).getD 0
             acc.push

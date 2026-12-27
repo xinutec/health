@@ -550,7 +550,7 @@ def legCellParts (tb : Tables) (l d e : Nat) : Float × Float × Float × Float 
   let generic := (if tb.openAt e then tb.durOpenF else tb.durBaseF).get! (slot * tb.maxJ + (d - 1))
   let exp := tb.expectedMin.get! (l * tb.T + e)
   let dur := if exp == negInf || tb.openAt e then generic
-    else pairLogPdf (Verified.FloatConst.natToFloat d) exp
+    else pairLogPdf (Verified.FloatConst.natToFloat d) exp (tb.expectedVar.get! (l * tb.T + e))
   (dur, base - generic, stopTerm tb l d e, openTerm tb l e)
 
 /-- The legs of a path from `s0`, each with its terms, and the total with the
@@ -655,6 +655,7 @@ private def one : Tables :=
     first := #[-1], last := #[-2], firstCtx := FloatArray.mk #[0, 0, 0]
     reachStarts := #[#[]], reachMask := Array.replicate 3 true
     expectedMin := Verified.FloatConst.floats 3 negInf
+    expectedVar := Verified.FloatConst.floats 3 1
     durBaseF := Verified.FloatConst.floats 3 0
     pairOk := #[true] }
 #guard (best one).get! (2 * 3 + 2) == 0
@@ -678,21 +679,47 @@ private def paired : Tables :=
     reachStarts := #[#[], #[1]]
     reachMask := #[true, true, true, false, true, false]
     expectedMin := FloatArray.mk #[negInf, negInf, negInf, negInf, negInf, 2]
+    expectedVar := Verified.FloatConst.floats 6 1
     durBaseF := FloatArray.mk #[-5, -5, -5]
     pairOk := Array.replicate 4 true }
 #guard legsPath paired 0 2 == #[(0, 3)]
 #guard legsPath paired 1 2 == #[(1, 2)]
 -- The two programs agree on every journey's score.
 #guard (tableFaults { paired with cell := best paired }).isEmpty
-#guard Float.abs ((best paired).get! (1 * 3 + 2) - (-1 + 2 - 2 + 5 + pairLogPdf 2 2)) < 1e-9
--- Straight after a ride on line 2 that ended at station 3: line 1 from there,
--- but neither line 2, nor line 1 from elsewhere; on foot from anywhere. After one
--- whose end no fix shows, line 1 from station 3, where line 2 calls, not from 4.
+#guard Float.abs ((best paired).get! (1 * 3 + 2) - (-1 + 2 - 2 + 5 + pairLogPdf 2 2 1)) < 1e-9
+-- Straight after a ride on line 2 that ended at station 3: line 1 from there, across
+-- the platform, but neither line 2, nor line 1 from station 4, nor a train of no
+-- known line. After one whose end no fix shows, the same: at 4 line 1 stands alone.
 private def changing : Tables :=
-  { one with endKeys := #[(0, 0), (3, 2), (0, 2)], linesAt := #[0, 0, 3, 1], boardOf := #[3, 3, 4, 0], lineOf := #[1, 2, 1, 0] }
-#guard (List.range 4).map (changing.opens 1 ·) == [true, false, false, true]
-#guard (List.range 4).map (changing.opens 2 ·) == [true, false, false, true]
+  { one with endKeys := #[(0, 0), (3, 2), (0, 2)], lines := 2, across := #[0, 0, 0, 0, 3, 3, 1, 0], boardOf := #[3, 3, 4, 0], lineOf := #[1, 2, 1, 0] }
+#guard (List.range 4).map (changing.opens 1 ·) == [true, false, false, false]
+#guard (List.range 4).map (changing.opens 2 ·) == [true, false, false, false]
 #guard (List.range 4).all (changing.opens 0 ·)
+-- A change across the platform wants a step or two dozen, one on foot two hundred, one
+-- to a far platform five hundred. A minute nobody counted may hold the missing ones.
+private def stepped (ns : Array Float) (uncounted : Float := 0) : Tables :=
+  { one with steps := ⟨ns⟩, uncounted := ⟨#[0, 0, uncounted, uncounted]⟩ }
+#guard (stepped #[0, 10, 10, 10]).changing ACROSS 0 2 > -1 && (stepped #[0, 10, 10, 10]).changing ACROSS 1 3 == ACROSS.least
+#guard (stepped #[0, 10, 10, 10]).changing ON_FOOT 0 3 == ON_FOOT.least && one.changing ON_FOOT 0 3 == 0
+#guard (stepped #[0, 90, 190, 190]).changing ON_FOOT 0 3 > -0.1 && (stepped #[0, 90, 190, 190]).changing ON_FOOT_FAR 0 3 == ON_FOOT_FAR.least
+#guard (stepped #[0, 90, 550, 550]).changing ON_FOOT 0 3 == ON_FOOT.most && (stepped #[0, 90, 550, 550]).changing ON_FOOT_FAR 0 3 > -0.1
+#guard (stepped #[0, 90, 90, 90] 1).changing ON_FOOT_FAR 0 3 == 0 && (stepped #[0, 90, 600, 600] 1).changing ON_FOOT 0 3 == ON_FOOT.most
+-- One in seventy steps is the same line's, one in five hundred the far line's alone.
+private def timed (ns : Array Float) (to : Leads) : Float :=
+  { stepped ns with changeDur := Verified.FloatConst.floats 9 0 }.change to 1 0 3
+#guard timed #[0, 70, 70, 70] .either > timed #[0, 70, 70, 70] .another && timed #[0, 70, 70, 70] .far == ON_FOOT_FAR.least
+#guard timed #[0, 90, 550, 550] .far > -0.1 && timed #[0, 90, 550, 550] .either < -5
+-- A change from the far line follows that one, any other the rest.
+private def leaving : Tables :=
+  { one with endKeys := #[(0, 0), (3, 2), (3, 1)], boardOf := #[3, 3, 4], walk := #[.at, .at, .at], changeFrom := #[2, 5, 5] }
+#guard (List.range 3).map (leaving.opens 1 ·) == [true, false, false] && (List.range 3).map (leaving.opens 2 ·) == [false, true, false]
+-- A walk with a fix that leaves the station a ride ended at pays to lead to a known
+-- line's train again, one that begins the journey does not.
+private def again : Tables :=
+  { one with endKeys := #[(0, 0), (3, 2), (0, 2)], walk := #[.lit, .left, .none, .none], lineOf := #[0, 0, 1, 0]
+             leadBack := Verified.FloatConst.floats 9 0 }
+#guard (List.range 3).map (again.opens · 0) == [true, false, true] && (List.range 3).map (again.opens · 1) == [false, true, false]
+#guard [(0, 2), (1, 2), (0, 3), (1, 3)].map (fun (a, l) => gapBack again a l 0) == [0, AGAIN, 0, 0]
 -- A walk's two legs: one holds a fix, the other none.
 private def onFootTwice : Tables := { one with walk := #[.lit, .dark], nextLit := #[1, 1, 3] }
 #guard isWalk onFootTwice 0 0 1 && !isWalk onFootTwice 1 0 1

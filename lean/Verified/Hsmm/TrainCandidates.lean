@@ -3,9 +3,9 @@ import Verified.Hsmm.RouteModel
 /-!
 # Train (board, line, alight) candidate generator
 
-Each `findTrainWindows` window is matched to station nodes near its GPS
-bookends, and a candidate emitted for every line whose two stations connect on
-that line's edges. The output feeds the coverage map gating the train factors.
+Each `findTrainWindows` window is matched to the stations near its GPS bookends,
+and a candidate emitted for every line whose two stations connect on that line's
+edges. The output feeds the coverage map gating the train factors.
 
 Takes a station-annotated `StationGraph` built by the caller; reuses
 `edgesNearIdx` and `haversine`. Membership is exact (thresholds far from
@@ -23,6 +23,8 @@ open Verified.Hsmm.TrainWindows (findTrainWindows)
 def R_STATION_M : Float := 250
 def STATION_LINE_RADIUS_M : Float := 250
 def STATION_FOOTPRINT_M : Float := 200
+/-- How far apart one station's nodes lie at most: a name can recur in another town. -/
+def STATION_PARTS_M : Float := 800
 def MAX_EXPAND : Nat := 10000
 
 /-- A station-annotated graph node: id, coords, optional station name, incident edges. -/
@@ -85,20 +87,29 @@ def gpsContextAt (obs : Array ObsRow) (t : Int) : Option (Float × Float) :=
         | some f => some (f.lat, f.lon)
         | none => row.nextGpsFix.map (fun f => (f.lat, f.lon))
 
+private def oneStation (a b : StationNode) : Bool :=
+  a.stationName == b.stationName && haversineMeters a.lat a.lon b.lat b.lon ≤ STATION_PARTS_M
+
+/-- A station's nodes. A large one has a node for each of its parts, and a line's track
+    may join only one of them. -/
+def partsOf (g : StationGraph) (station : StationNode) : List StationNode :=
+  g.nodeById.fold (fun acc _ n => if oneStation station n then n :: acc else acc) []
+
 /-- Lines with an edge within `STATION_LINE_RADIUS_M` of a node. -/
 def stationLineMemberships (g : StationGraph) (lat lon : Float) : List String :=
   (edgesNearIdx g.model lat lon STATION_LINE_RADIUS_M).foldl (fun acc i =>
     g.model.edges[i].lineMemberships.foldl appendDistinct acc) []
 
-/-- Station nodes within `radiusM` of `(lat, lon)` (only nodes with a station
-    name), paired with their distance. -/
-def stationsNear (g : StationGraph) (lat lon radiusM : Float) : List (StationNode × Float) :=
-  g.nodeById.fold (fun acc _ node =>
-    match node.stationName with
-    | none => acc
-    | some _ =>
-      let d := haversineMeters lat lon node.lat node.lon
-      if decide (d ≤ radiusM) then acc ++ [(node, d)] else acc) []
+/-- The stations with a node within `radiusM` of `(lat, lon)`, each by its nearest. -/
+def stationsNear (g : StationGraph) (lat lon radiusM : Float) : List StationNode :=
+  (g.nodeById.fold (fun (acc : List (StationNode × Float)) _ node =>
+    let d := haversineMeters lat lon node.lat node.lon
+    if node.stationName.isNone || d > radiusM then acc else
+    match acc.find? (·.1.stationName == node.stationName) with
+    | none => acc ++ [(node, d)]
+    | some (_, best) => if d < best
+        then acc.map fun x => if x.1.stationName == node.stationName then (node, d) else x
+        else acc) []).map (·.1)
 
 /-- Every node id within `STATION_FOOTPRINT_M` of a station (incl. its own),
     for starting/ending the connectivity BFS. -/
@@ -145,7 +156,22 @@ def nodesConnectedOnLine (g : StationGraph) (line : String) (startIds goalIds : 
     if startIds.any (goal.contains ·) then true
     else bfsNodes g line goal MAX_EXPAND startIds (startIds.foldl (·.insert ·) {})
 
-/-- Enumerate valid `(board, line, alight)` train candidates over the windows. -/
+/-- A station at a window's end: its nearest node, the lines that pass it, and the nodes
+    its trains stand at. -/
+private structure End where
+  node : StationNode
+  lines : List String
+  foot : List String
+
+private def endsNear (g : StationGraph) (lat lon : Float) : List End :=
+  (stationsNear g lat lon R_STATION_M).map fun node =>
+    let parts := partsOf g node
+    { node
+      lines := parts.foldl (fun acc p => (stationLineMemberships g p.lat p.lon).foldl appendDistinct acc) []
+      foot := parts.foldl (fun acc p => (stationFootprintNodes g p).foldl appendDistinct acc) [] }
+
+/-- Enumerate valid `(board, line, alight)` train candidates over the windows. A ride
+    from a station to itself is none. -/
 def enumerateTrainCandidates (g : StationGraph) (obs : Array ObsRow) (knownLines : List String) :
     List Candidate := Id.run do
   let mut out : List Candidate := []
@@ -155,18 +181,14 @@ def enumerateTrainCandidates (g : StationGraph) (obs : Array ObsRow) (knownLines
     let endCtx := (gpsContextAt obs ((e : Int) + 1)).orElse (fun _ => gpsContextAt obs (e : Int))
     match startCtx, endCtx with
     | some (slat, slon), some (elat, elon) =>
-      let boardCands := stationsNear g slat slon R_STATION_M
-      let alightCands := stationsNear g elat elon R_STATION_M
-      if boardCands.isEmpty || alightCands.isEmpty then pure ()
-      else for line in knownLines do
-        let boards := boardCands.filter (fun c => (stationLineMemberships g c.1.lat c.1.lon).contains line)
-        let alights := alightCands.filter (fun c => (stationLineMemberships g c.1.lat c.1.lon).contains line)
+      let boards := endsNear g slat slon
+      let alights := endsNear g elat elon
+      for line in knownLines do
         for b in boards do
-          let boardFootprint := stationFootprintNodes g b.1
           for a in alights do
-            if b.1.id == a.1.id then pure ()
-            else if nodesConnectedOnLine g line boardFootprint (stationFootprintNodes g a.1) then
-              out := out ++ [(⟨s, e, line, b.1.id, a.1.id, b.1.stationName, a.1.stationName⟩ : Candidate)]
+            if !oneStation b.node a.node && b.lines.contains line && a.lines.contains line
+                && nodesConnectedOnLine g line b.foot a.foot then
+              out := out ++ [(⟨s, e, line, b.node.id, a.node.id, b.node.stationName, a.node.stationName⟩ : Candidate)]
     | _, _ => pure ()
   return out
 
@@ -176,6 +198,7 @@ def enumerateTrainCandidates (g : StationGraph) (obs : Array ObsRow) (knownLines
     there; the minutes' evidence decides where. -/
 def boardingWait (g : StationGraph) (obs : Array ObsRow) (c : Candidate) : Candidate := Id.run do
   let some station := g.nodeById.get? c.boardStationId | return c
+  let parts := partsOf g station
   let mut s := c.startMin
   while s > 0 do
     match obs[s - 1]? with
@@ -183,7 +206,7 @@ def boardingWait (g : StationGraph) (obs : Array ObsRow) (c : Candidate) : Candi
     | some row =>
       match row.gps with
       | some p =>
-        if haversineMeters p.lat p.lon station.lat station.lon ≤ R_STATION_M then s := s - 1
+        if parts.any fun n => haversineMeters p.lat p.lon n.lat n.lon ≤ R_STATION_M then s := s - 1
         else break
       | none => s := s - 1
   return { c with startMin := s }
@@ -224,9 +247,20 @@ private def obs : Array ObsRow := #[
   mk 0 51.50 (-0.10) (some 2), mk 1 0 0 none, mk 2 0 0 none, mk 3 0 0 none, mk 4 0 0 none,
   mk 5 51.55 (-0.05) (some 2), mk 6 51.55 (-0.05) (some 3)]
 
-#guard (enumerateTrainCandidates sg obs ["Test Line"]).map
+private def named (g : StationGraph) (obs : Array ObsRow) := (enumerateTrainCandidates g obs ["Test Line"]).map
   (fun c => (c.startMin, c.endMin, c.line, c.boardStationName, c.alightStationName))
-  == [(0, 5, "Test Line", some "Alpha", some "Beta")]
+#guard named sg obs == [(0, 5, "Test Line", some "Alpha", some "Beta")]
+-- He is seen by a part of Beta that no track of the line joins: the station's other does.
+private def parted : StationGraph :=
+  { sg with nodeById := sg.nodeById.insert "nC" ⟨"nC", 51.5535, -0.05, some "Beta", []⟩ }
+private def seenAt (lat lon : Float) : Array ObsRow := (obs.set! 5 (mk 5 lat lon (some 2))).set! 6 (mk 6 lat lon (some 3))
+#guard named parted (seenAt 51.5535 (-0.05)) == [(0, 5, "Test Line", some "Alpha", some "Beta")]
+#guard named sg (seenAt 51.5535 (-0.05)) == []
+-- From one part of a station to another is no ride.
+private def crossed : Array ObsRow := #[mk 0 51.50 (-0.10) (some 2), mk 1 0 0 none, mk 2 51.505 (-0.095) (some 30), mk 3 51.505 (-0.095) (some 2)]
+private def halfway (name : String) : StationGraph :=
+  { sg with nodeById := sg.nodeById.insert "nM" ⟨"nM", 51.505, -0.095, some name, ["way:1", "way:2"]⟩ }
+#guard named (halfway "Gamma") crossed != [] && named (halfway "Alpha") crossed == []
 
 -- Coverage: minutes 0–5 (ts 1000..1300) vouch "Test Line"; minute 6 (ts 1360) is uncovered.
 private def cov : Std.HashMap Int (List String) := buildCoverage (enumerateTrainCandidates sg obs ["Test Line"]) obs

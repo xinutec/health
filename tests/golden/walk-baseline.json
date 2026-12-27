@@ -149,13 +149,13 @@
     },
     {
       "startTs": 1778443412,
-      "budgetM": 356.25,
-      "inferredM": 28.407326777340025,
-      "lenM": 392.28512042974216,
-      "offPathM": 0.0,
+      "budgetM": 385.5,
+      "inferredM": 0.0,
+      "lenM": 395.59203765542685,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 4.676246468698913,
+      "speedKmh": 3.6704415864936513,
       "stallM": 5.895474742145041
     },
     {
@@ -265,14 +265,14 @@
     },
     {
       "startTs": 1778787540,
-      "budgetM": 2019.75,
+      "budgetM": 2008.5,
       "inferredM": 0.0,
-      "lenM": 1793.4948120734173,
-      "offPathM": 0.0,
+      "lenM": 1806.91589692261,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 3.8569780904804674,
-      "stallM": 22.8325681621468
+      "speedKmh": 4.169805915975254,
+      "stallM": 13.753723443911667
     },
     {
       "startTs": 1778790314,
@@ -662,12 +662,12 @@
       "startTs": 1779297884,
       "budgetM": 160.5,
       "inferredM": 0.0,
-      "lenM": 142.39366748294796,
-      "offPathM": 21.028251305197593,
+      "lenM": 194.37986174853327,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 2.5377089254386767,
-      "stallM": 35.10549762429993
+      "speedKmh": 5.145349281578822,
+      "stallM": 9.066546390534484
     },
     {
       "startTs": 1779298404,
@@ -762,12 +762,12 @@
     {
       "startTs": 1779459180,
       "budgetM": 1212.75,
-      "inferredM": 91.30996848279763,
-      "lenM": 1324.58773524477,
-      "offPathM": 0.0,
+      "inferredM": 0.0,
+      "lenM": 1272.9892910275382,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 4.205040429348476,
+      "speedKmh": 4.492903380097194,
       "stallM": 13.90042440305048
     },
     {
@@ -794,13 +794,13 @@
     },
     {
       "startTs": 1779476040,
-      "budgetM": 443.25,
+      "budgetM": 453.0,
       "inferredM": 0.0,
-      "lenM": 369.41048203935316,
+      "lenM": 408.9433075085475,
       "offPathM": null,
       "p90M": null,
-      "routeCorr": 0.4425855571905512,
-      "speedKmh": 3.0642344132296575,
+      "routeCorr": 0.3998005127446669,
+      "speedKmh": 2.72628871672365,
       "stallM": 7.941499215091653
     },
     {
@@ -1226,13 +1226,13 @@
     },
     {
       "startTs": 1781712180,
-      "budgetM": 530.25,
+      "budgetM": 535.5,
       "inferredM": 0.0,
-      "lenM": 396.34063659031364,
-      "offPathM": 0.0,
+      "lenM": 417.9874118216088,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 3.514350472229382,
+      "speedKmh": 3.134905588662066,
       "stallM": 6.487962641460703
     },
     {
@@ -1460,7 +1460,7 @@
       "offPathM": 0.0,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 5.1760755171030395,
+      "speedKmh": 4.087772459660862,
       "stallM": 13.797610657308866
     },
     {
@@ -1636,11 +1636,11 @@
       "startTs": 1782726644,
       "budgetM": 124.5,
       "inferredM": 0.0,
-      "lenM": 274.0800345148689,
+      "lenM": 151.03541798293034,
       "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 5.112373700795482,
+      "speedKmh": 3.9979963583716858,
       "stallM": 14.569311031033422
     },
     {
@@ -2061,6 +2061,17 @@
       "stallM": 13.220348529305056
     },
     {
+      "startTs": 1783676880,
+      "budgetM": 264.75,
+      "inferredM": 0.0,
+      "lenM": 220.4633298132595,
+      "offPathM": 0.0,
+      "p90M": null,
+      "routeCorr": null,
+      "speedKmh": 4.267032189934055,
+      "stallM": 14.140688257967263
+    },
+    {
       "startTs": 1783684920,
       "budgetM": 690.75,
       "inferredM": 0.0,
@@ -2231,14 +2242,14 @@
     },
     {
       "startTs": 1784016960,
-      "budgetM": 353.25,
+      "budgetM": 413.25,
       "inferredM": 0.0,
-      "lenM": 92.8973270389905,
-      "offPathM": 0.0,
+      "lenM": 264.75012563005936,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 0.9582532302016211,
-      "stallM": 22.842161821090613
+      "speedKmh": 2.2692867911147947,
+      "stallM": 14.88861359008746
     },
     {
       "startTs": 1784017681,
@@ -2310,13 +2321,13 @@
     },
     {
       "startTs": 1784139720,
-      "budgetM": 728.25,
+      "budgetM": 732.75,
       "inferredM": 0.0,
-      "lenM": 397.72908224225523,
-      "offPathM": null,
+      "lenM": 425.57994492992736,
+      "offPathM": 5.959827742037342,
       "p90M": null,
-      "routeCorr": 0.024825683125329692,
-      "speedKmh": 2.3863744934535314,
+      "routeCorr": 0.04539741023851115,
+      "speedKmh": 2.3213451541632404,
       "stallM": 6.058483923749726
     },
     {
@@ -2369,11 +2380,11 @@
       "startTs": 1784189100,
       "budgetM": 387.75,
       "inferredM": 0.0,
-      "lenM": 274.1873613098572,
+      "lenM": 288.6013405903953,
       "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 2.741873613098572,
+      "speedKmh": 2.4737257764891027,
       "stallM": 14.631606097342228
     },
     {
@@ -2785,13 +2796,13 @@
     {
       "startTs": 1785957872,
       "budgetM": 112.5,
-      "inferredM": 143.4533043086131,
-      "lenM": 190.45956270821054,
-      "offPathM": 0.0,
+      "inferredM": 0.0,
+      "lenM": 156.24351630554176,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 4.6328001739835,
-      "stallM": 13.594056571656637
+      "speedKmh": 6.391780212499436,
+      "stallM": 7.744804985945564
     },
     {
       "startTs": 1785958943,
@@ -3135,13 +3146,13 @@
     },
     {
       "startTs": 1786385940,
-      "budgetM": 567.75,
+      "budgetM": 604.5,
       "inferredM": 0.0,
-      "lenM": 435.0756545580481,
+      "lenM": 469.0172624625596,
       "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 3.325419015730304,
+      "speedKmh": 3.126781749750397,
       "stallM": 14.199733459699573
     },
     {
@@ -3181,13 +3192,13 @@
     },
     {
       "startTs": 1786475880,
-      "budgetM": 535.5,
+      "budgetM": 546.75,
       "inferredM": 0.0,
-      "lenM": 482.6731953222249,
+      "lenM": 500.80519312291347,
       "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 3.878623890982164,
+      "speedKmh": 3.33870128748609,
       "stallM": 13.482218489195631
     },
     {
@@ -3500,14 +3511,14 @@
     },
     {
       "startTs": 1789416120,
-      "budgetM": 948.75,
+      "budgetM": 1010.25,
       "inferredM": 0.0,
-      "lenM": 1072.1027102587602,
-      "offPathM": null,
+      "lenM": 971.7210369758521,
+      "offPathM": 0.0,
       "p90M": null,
-      "routeCorr": 0.5214092856438686,
-      "speedKmh": 4.655693313548295,
-      "stallM": 14.021628492135846
+      "routeCorr": 0.61527049137443,
+      "speedKmh": 3.886884147903409,
+      "stallM": 15.840820290641773
     },
     {
       "startTs": 1789418042,
@@ -3581,25 +3592,25 @@
     },
     {
       "startTs": 1790509489,
-      "budgetM": 159.0,
+      "budgetM": 140.25,
       "inferredM": 60.46236329284407,
       "lenM": 130.575145659619,
       "offPathM": 5.9024437797354645,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 2.4611022218566934,
+      "speedKmh": 2.5970747203018147,
       "stallM": 21.277199379322255
     },
     {
       "startTs": 1790509763,
       "budgetM": 368.25,
       "inferredM": 0.0,
-      "lenM": 338.2516205749188,
-      "offPathM": null,
+      "lenM": 419.83319256285455,
+      "offPathM": 0.0,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 4.3960499424899195,
-      "stallM": 12.491706849008466
+      "speedKmh": 3.9984113577414724,
+      "stallM": 75.34623975949523
     },
     {
       "startTs": 1790510184,
@@ -4283,12 +4294,12 @@
       "startTs": 1791474780,
       "budgetM": 302.25,
       "inferredM": 0.0,
-      "lenM": 252.71708454132732,
-      "offPathM": 0.0,
+      "lenM": 266.7986900595856,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 3.0326050144959282,
-      "stallM": 14.349655556720947
+      "speedKmh": 2.8416428527056454,
+      "stallM": 13.949710623904878
     },
     {
       "startTs": 1791484974,
@@ -4601,13 +4612,13 @@
     },
     {
       "startTs": 1793128260,
-      "budgetM": 610.5,
+      "budgetM": 699.0,
       "inferredM": 0.0,
-      "lenM": 390.9020739555746,
+      "lenM": 397.9980420654777,
       "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 2.205717031724246,
+      "speedKmh": 1.9899902103273883,
       "stallM": 14.64026280336318
     },
     {
@@ -4625,14 +4636,14 @@
   "2026-11-01": [
     {
       "startTs": 1793524680,
-      "budgetM": 915.0,
+      "budgetM": 918.75,
       "inferredM": 0.0,
-      "lenM": 876.986762545179,
-      "offPathM": 0.0,
+      "lenM": 1133.6949680470314,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 4.78356415933734,
-      "stallM": 4.282091808228187
+      "speedKmh": 5.668474840235157,
+      "stallM": 14.946230492271752
     },
     {
       "startTs": 1793526755,
@@ -4713,14 +4724,14 @@
     },
     {
       "startTs": 1793562240,
-      "budgetM": 413.25,
-      "inferredM": 275.9341590631165,
-      "lenM": 462.77834007060085,
-      "offPathM": 0.0,
+      "budgetM": 538.5,
+      "inferredM": 0.0,
+      "lenM": 560.1636372371137,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 3.3055595719328634,
-      "stallM": 37.8514173529672
+      "speedKmh": 2.8008181861855683,
+      "stallM": 13.289026120329842
     },
     {
       "startTs": 1793563369,
@@ -4770,25 +4781,25 @@
     },
     {
       "startTs": 1793734200,
-      "budgetM": 429.0,
+      "budgetM": 513.0,
       "inferredM": 0.0,
-      "lenM": 408.25535889685307,
-      "offPathM": 0.0,
+      "lenM": 646.1058214612682,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 4.235502282503375,
-      "stallM": 23.940598665494008
+      "speedKmh": 5.538049898239442,
+      "stallM": 4.504184052083623
     },
     {
       "startTs": 1793734932,
       "budgetM": 24.75,
-      "inferredM": 67.17309616017515,
-      "lenM": 229.352752526635,
-      "offPathM": 0.0,
+      "inferredM": 0.0,
+      "lenM": 31.87079480552662,
+      "offPathM": null,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 7.645091750887833,
-      "stallM": 63.346713115538364
+      "speedKmh": 2.3903096104144965,
+      "stallM": 8.274151464040703
     },
     {
       "startTs": 1793736716,
@@ -4826,14 +4837,14 @@
       "stallM": 0.0
     },
     {
-      "startTs": 1794132689,
+      "startTs": 1794132720,
       "budgetM": 570.0,
       "inferredM": 63.99071873844161,
       "lenM": 290.71728258387463,
       "offPathM": 0.0,
       "p90M": null,
       "routeCorr": null,
-      "speedKmh": 1.9672598069585503,
+      "speedKmh": 2.0889864616805363,
       "stallM": 38.19375075394012
     },
     {
@@ -4960,6 +4971,17 @@
       "routeCorr": null,
       "speedKmh": 3.761409564031334,
       "stallM": 14.347069217574221
+    },
+    {
+      "startTs": 1794826070,
+      "budgetM": 34.5,
+      "inferredM": 0.0,
+      "lenM": 33.03182521288291,
+      "offPathM": null,
+      "p90M": null,
+      "routeCorr": null,
+      "speedKmh": 1.6987795823768352,
+      "stallM": 13.114320410915882
     },
     {
       "startTs": 1794826924,

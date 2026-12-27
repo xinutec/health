@@ -291,6 +291,10 @@ def withoutVenue (r : Result) : Result :=
   { r with type := "residential", category := "place"
            address := { r.address with amenity := none, tourism := none, leisure := none, shop := none } }
 
+/-- A name less sure than this is likelier wrong than right: the stay shows its
+    street, and no other rule's guess (the user's call). -/
+def EVEN_CHANCE : Float := 0.5
+
 /--
 `bestPlace`, whole, with the branch that answered (`Source`), or `none` when
 nothing names the place. A `stay` selects the plausibility ranking, its absence
@@ -347,6 +351,7 @@ def bestPlaceScored (reads : Reads) (stay : Option StayShape) (priors : Option V
   else
   let habit := habitPick reads.samples stay reads.habits openSpace.isSome landmarks
   if let some (some l, p) := habit then
+    if p < EVEN_CHANCE then (street detailed reads.geocode, none) else
     (some (withAddressFrom (landmarkToResult l) detailed,
       if decide (l.distanceM ≤ NEAR_FIELD_DECISIVE_M) then .habitHere else .habit), some p)
   else if detailed.any (fun d => hasSpecificVenue d && (if stay.isSome then nominatimWon else true))
@@ -611,6 +616,13 @@ private def parade (d : Float) : Reads :=
 #guard (bestPlaceSourced (parade 9) (some eveningStay) none false).map (fun (r, s) => (placeLabel r, s.key))
   == some ("L'artista", "habitHere")
 #guard (bestPlaceSourced (parade 45) (some eveningStay) none false).map (fun (r, s) => (placeLabel r, s.key))
+  == some ("The Parade", "residential")
+-- …and where two share his door, neither likelier than not, whichever the address names…
+private def twins : Reads :=
+  { paradeReads venueAddress with
+    landmarks := [{ trattoria with distanceM := 9 }, { pizzaPlace with distanceM := 9, subtype := "restaurant" }]
+    habits := some cafeHabits }
+#guard (bestPlaceSourced twins (some eveningStay) none false).map (fun (r, s) => (placeLabel r, s.key))
   == some ("The Parade", "residential")
 -- …and without habits by the ranking.
 #guard (bestPlace (paradeReads plainAddress) (some eveningStay) none false).map placeLabel == some "L'artista"

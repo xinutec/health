@@ -31,9 +31,13 @@ open Verified.FloatConst (negInf)
 inductive Walk where
   /-- No walk. -/
   | none
-  /-- It holds a fix. Its dark ends pay the way on foot from the station the ride
-      before ended at (`leadBack`) and to the one it leads to (`tailBack`). -/
+  /-- It holds a fix and follows no ride whose end is known. Its dark end pays the way
+      on foot to the station it leads to (`tailBack`). -/
   | lit
+  /-- It holds a fix and leaves the station a ride ended at. Its dark ends pay the way
+      from there (`leadBack`) and to the one it leads to; a train of a known line
+      seldom comes next (`AGAIN`): a change of trains is `at`. -/
+  | left
   /-- It holds none, follows no ride whose end is known, and leads to no known
       station: it pays its share. -/
   | dark
@@ -47,6 +51,9 @@ inductive Walk where
       next one leaves: it has no way to pay. -/
   | at
   deriving Inhabited, BEq
+
+/-- Whether the walk holds a fix. -/
+@[inline] def Walk.lights (k : Walk) : Bool := k == .lit || k == .left
 
 /-- Where a platform wait's fixes put him against its station. -/
 structure Standing where
@@ -69,6 +76,42 @@ structure Standing where
   /-- Per minute, the minutes up to and with the last fix by then; 0 for none. -/
   litTo : Array Nat
   deriving Inhabited
+
+/-- A change of trains takes steps: so many as a rule, that spread below and above it
+    (log-normal). Fewer or more pay by it, at worst `least` and `most`: so much less
+    likely than another reading of the minutes. `row` is its minutes' in `changeDur`. -/
+structure Change where
+  steps : Float
+  below : Float
+  least : Float
+  above : Float := 1
+  most : Float := 0
+  row : Nat := 0
+/-- Across the platform 11 to 99, seven changes; a few steps the watch may miss. -/
+def ACROSS : Change := { steps := 26, below := 0.75, least := -3.3 }
+/-- To another line's platform, 87 to 346 steps in 72 changes and 626 in one. -/
+def ON_FOOT : Change := { steps := 212, below := 0.4, least := -10, above := 0.25, most := -5.3 }
+/-- To another train of the same line (`Served.changesWithin`), 24 to 302 steps in 43
+    changes: beside one law for both worth 29 nats with its minutes
+    (`JourneyBuild.SAME_MIN`), held out by day. -/
+def ON_FOOT_SAME : Change := { steps := 158, below := 0.35, least := -10, above := 0.35, most := -5.3, row := 2 }
+/-- The share of those where there can be any. -/
+def SAME_LINE : Float := 0.37
+
+/-- Where a change of trains leads: to another line, to that or another train of the
+    same one, to or from the far platforms. -/
+inductive Leads where
+  | another
+  | either
+  | far
+  deriving Inhabited, BEq
+/-- To or from the far platforms of a line built long and deep (`JourneyBuild.FAR_LINE`),
+    352 to 801 steps in 15 changes: worth 46 nats beside one law for all, held out by day. -/
+def ON_FOOT_FAR : Change := { steps := 530, below := 0.2, least := -10, above := 0.2, most := -5.3, row := 1 }
+/-- What a walk that leaves a station (`Walk.left`) pays to lead to a train of a known
+    line after all, beside what any walk pays: 5 of 350 did, out and back or on to
+    another station. -/
+def AGAIN : Float := -2.9
 
 /-- The leg problem's tables. `L` legs, `B ≤ L` of them base legs; a leg is
     indexed by its position, its base by `baseOf`. -/
@@ -131,6 +174,8 @@ structure Tables where
       station, the station the fixes put minute `e` at) implies; `−∞` where
       there is no such pair — then the leg keeps its base's duration prior. -/
   expectedMin : FloatArray
+  /-- The variance about `expectedMin` (`StationChain.rideLaw`); 0 where there is none. -/
+  expectedVar : FloatArray
   /-- `durBaseF[slot * maxJ + (d - 1)]`: the slot's generic duration prior,
       which a paired leg replaces. -/
   durBaseF : FloatArray
@@ -144,20 +189,15 @@ structure Tables where
       by a ride in another kind of vehicle: between a train and a car there is
       a moment on foot. A pair the table does not reach (an empty table) may. -/
   baseOk : Array Bool := #[]
-  /-- Per leg `l`, `stopPre[l * (T + 1) + t]`: its line's calling evidence at
-      the passes before minute `t`, its board station's left out
-      (`StationStops`); empty without the record's `stops`. -/
-  stopPre : FloatArray := FloatArray.empty
-  /-- `stopAlight[l * T + e]`: the leg's alight station at `e` as an index into
-      `stopAlightPre`, whose passes the leg leaves out too. -/
-  stopAlight : Array (Option Nat) := #[]
-  stopAlightPre : Array FloatArray := #[]
-  /-- Per `stopAlightPre`, the evidence of that stop's pass under way at each
-      minute and its first minute, as `stopActive` for the whole line. -/
-  stopAlightActive : Array (FloatArray × Array Nat) := #[]
-  /-- The (line, station) of each `stopAlightPre`, so two days' tables can be
-      matched by what they are rather than by where they were filed. -/
-  stopAlightKey : Array (String × String) := #[]
+  /-- Per leg, its row in the calling evidence (`StationStops`): 0 for a leg that is
+      no train, else its line's, counted from 1. Empty: no term. -/
+  stopRow : Array Nat := #[]
+  /-- `stopBegun[(r - 1) * (T + 1) + t]`: the evidence of the passes begun before
+      minute `t`, `stopOver` of those over before it, and `stopStood` of the stands
+      before it (`StationStops.sums`). -/
+  stopBegun : FloatArray := FloatArray.empty
+  stopOver : FloatArray := FloatArray.empty
+  stopStood : FloatArray := FloatArray.empty
   /-- `alightName[l * T + e]`: the station the fixes put the leg's end at,
       `none` where no served station of its line is within reach. -/
   alightName : Array (Option String) := #[]
@@ -165,11 +205,9 @@ structure Tables where
       calls between (`−∞` unknown); debug only, read by nothing that decides. -/
   pairPathM : FloatArray := FloatArray.empty
   pairCalls : FloatArray := FloatArray.empty
-  /-- `boardAt[l * T + t]`: a board-station leg's station against the previous
-      minute's fix, relative to the best station at `t`, so it separates
-      stations, never a ride from a walk; with it a ride's way from there to its
-      first fix, and what a named line's pays to board at no station; 0 for any
-      other leg. Empty: no term. -/
+  /-- `boardAt[l * T + t]`: what a ride pays for the way from its station to its
+      first fix, and a named line's to board at none; what the steps of the first
+      minute of a ride or a wait add; 0 for any other leg. Empty: no term. -/
   boardAt : FloatArray := FloatArray.empty
   /-- The stations' names and places, by the numbers the tables below know them
       by less one, so two runs' tables can be matched by what they are. -/
@@ -185,19 +223,22 @@ structure Tables where
   /-- The station a ride ends at, counted from 1 (0 for none), and the lines
       that train may itself have been, bit by bit. -/
   endKeys : Array (Nat × Nat) := #[(0, 0)]
-  /-- Per station, the lines that call there, bit by bit; the bit past the last
-      line's stands for a train of no known line, which may call anywhere. -/
-  linesAt : Array Nat := #[]
+  /-- `across[s * lines + (n - 1)]`: the lines whose trains stand at the platform of
+      line `n`'s at station `s`, bit by bit. -/
+  across : Array Nat := #[]
+  lines : Nat := 0
+  /-- `steps[t]`: his steps before minute `t`, and `uncounted[t]` the minutes before it
+      nobody counted. Empty: nothing is asked of them. -/
+  steps : FloatArray := FloatArray.empty
+  uncounted : FloatArray := FloatArray.empty
+  /-- Per leg that is a change of trains, where it leads, and the lines, bit by bit, the
+      train before it may have been. Empty: to another line, after any. -/
+  changeTo : Array Leads := #[]
+  changeFrom : Array Nat := #[]
   /-- `endAt[l * T + e]`: what a ride pays to end in minute `e`: the way from its
       last fix to the station it ends at, or, a named line's, that the fixes put
       him at no station of it; 0 for any other leg. Empty: no term. -/
   endAt : FloatArray := FloatArray.empty
-  /-- `stopActive[l * T + e]`: the evidence of the leg's passes under way at
-      `e` and `stopActiveFirst` the earliest one's first minute
-      (`StationStops.activeEvidence`): a pass that runs past the leg's end is
-      its arrival, not a call. -/
-  stopActive : FloatArray := FloatArray.empty
-  stopActiveFirst : Array Nat := #[]
   /-- Per leg, which walk it is; empty: no leg is told apart. -/
   walk : Array Walk := #[]
   /-- `nextLit[t]`: the first minute from `t` on with a fix, `T` for none. -/
@@ -206,10 +247,11 @@ structure Tables where
       that ended as `k` (`endKeys`) is given back for the dark it begins in. -/
   leadBack : FloatArray := FloatArray.empty
   /-- `tailBack[s * T + e]`: what one ending in minute `e`, before a ride or a
-      wait begins at station `s`, is for the dark it ends in. -/
+      wait begins at station `s`, is for the dark it ends in, and pays for how far
+      from the station it ends. -/
   tailBack : FloatArray := FloatArray.empty
   /-- `toWay[s * T + e]`: what the way on foot from the last fix to station `s`
-      costs a dark walk that ends there in minute `e`. -/
+      costs a dark walk that ends there in minute `e`, and how far from it that is. -/
   toWay : FloatArray := FloatArray.empty
   /-- `best`'s table once computed (`cell[(d - 1) * T + e]`), for the path
       debugger; empty until then. -/
@@ -220,8 +262,8 @@ structure Tables where
   openEnd : Bool := false
   /-- `durOpenF[slot * maxJ + (d - 1)]`: that prior, for the debugger's parts. -/
   durOpenF : FloatArray := FloatArray.empty
-  /-- `changeDur[d - 1]`: the duration prior of a change of trains (`Walk.at`), in
-      place of a walk's; empty: it is a dark walk like the others. -/
+  /-- `changeDur[row * maxJ + (d - 1)]`: the duration prior of a change of trains
+      (`Walk.at`), in place of a walk's; empty: it is a dark walk like the others. -/
   changeDur : FloatArray := FloatArray.empty
   /-- The waits against their stations; without it they may lie anywhere within
       reach. -/
@@ -234,44 +276,32 @@ structure Tables where
 /-- Whether leg `l` may begin at any minute: it boards at no station. -/
 @[inline] def Tables.free (tb : Tables) (l : Nat) : Bool := !tb.stationLeg[l]!
 
-/-- The ride-time density's width in minutes, shared with the station chain:
-    fitted to the corpus's paired rides (rms 1.84 min). A width proportional to
-    the expected time fits worse by likelihood
-    (`lean/experiments/ride-time-fit.py`). -/
-def RIDE_SIGMA_MIN : Float := 1.8
+/-- The share of rides held up on the way, and by how many minutes on average. -/
+def RIDE_HELD : Float := 0.1
+def RIDE_HELD_MIN : Float := 1.9
 /-- `0`, once: a literal in a branch is converted on every call. -/
 private def ZERO : Float := 0
 def HALF : Float := 0.5
-/-- `−½ log 2π`. -/
-def NEG_HALF_LOG_TWO_PI : Float := -0.9189385332046727
+def ONE : Float := 1
+def TWO_PI : Float := 6.283185307179586
 
-/-- `log N(d; expected, RIDE_SIGMA_MIN)`. -/
-def pairLogPdf (d expected : Float) : Float :=
-  let z := (d - expected) / RIDE_SIGMA_MIN
-  NEG_HALF_LOG_TWO_PI - Float.log RIDE_SIGMA_MIN - HALF * z * z
+/-- `log P` of a ride of `d` minutes where one takes `expected` and varies by `var`;
+    one held up on the way takes longer, none is hurried. -/
+def pairLogPdf (d expected var : Float) : Float :=
+  let off := d - expected
+  let usual := (ONE - RIDE_HELD) / Float.sqrt (TWO_PI * var) * Float.exp (ZERO - HALF * off * off / var)
+  let late := if off > ZERO then RIDE_HELD / RIDE_HELD_MIN * Float.exp (ZERO - off / RIDE_HELD_MIN) else ZERO
+  Float.log (usual + late)
 
-/-- The leg's calling evidence: passes wholly inside it, excluding its board
-    and alight stations. A run touching its start is the wait, one touching
-    its end the arrival. -/
+/-- The leg's calling evidence: the passes that begin after its first minute and are
+    over before its last, and the stands in any of its minutes. None earns anything
+    (`StationStops.Pay`). -/
 @[inline] def stopTerm (tb : Tables) (l d e : Nat) : Float :=
-  if tb.stopPre.size == 0 then ZERO else
-  let start := e + 1 - d
-  if e < start + 2 then ZERO else
-  let T1 := tb.T + 1
-  -- The runs begun inside, less those still under way at the end.
-  let s0 := tb.stopPre.get! (l * T1 + e) - tb.stopPre.get! (l * T1 + start + 1)
-  let s := if tb.stopActiveFirst[l * tb.T + e]! > start then s0 - tb.stopActive.get! (l * tb.T + e) else s0
-  match tb.stopAlight[l * tb.T + e]? with
-  | some (some k) =>
-    -- The alight's own passes begun inside, less the one under way at the end,
-    -- which `s` has given back already.
-    let ap := tb.stopAlightPre[k]!
-    let inside := ap.get! e - ap.get! (start + 1)
-    let under := match tb.stopAlightActive[k]? with
-      | some (act, first) => if first[e]! > start then act.get! e else ZERO
-      | none => ZERO
-    s - (inside - under)
-  | _ => s
+  let r := tb.stopRow.getD l 0
+  if r == 0 then ZERO else
+  let row := (r - 1) * (tb.T + 1)
+  min ZERO (tb.stopOver.get! (row + e) - tb.stopBegun.get! (row + (e + 2 - d)))
+    + (tb.stopStood.get! (row + (e + 1)) - tb.stopStood.get! (row + (e + 1 - d)))
 
 /-- What a journey ending in leg `l` at `e` adds to its legs. -/
 @[inline] def Tables.lastAt (tb : Tables) (l e : Nat) : Float :=
@@ -290,9 +320,29 @@ def pairLogPdf (d expected : Float) : Float :=
     if p == negInf then ZERO else ZERO - p
   else ZERO
 
+/-- What a change pays for its steps over the minutes from `a` up to `b`, the last
+    aboard and the first after it among them. A minute nobody counted may hold any
+    that seem to be missing. -/
+def Tables.changing (tb : Tables) (c : Change) (a b : Nat) : Float :=
+  if tb.steps.size == 0 then ZERO else
+  let b := min b tb.T
+  let n := tb.steps.get! b - tb.steps.get! a
+  let few := n < c.steps
+  if (if few then tb.uncounted.get! b > tb.uncounted.get! a else c.most == ZERO) then ZERO else
+  let z := Float.log ((n + ONE) / c.steps) / (if few then c.below else c.above)
+  max (if few then c.least else c.most) (ZERO - HALF * z * z)
+
+/-- What a change of trains of `d` minutes costs, its steps those from `a` up to `b`. -/
+def Tables.change (tb : Tables) (to : Leads) (d a b : Nat) : Float :=
+  let by_ := fun (c : Change) => tb.changeDur.get! (c.row * tb.maxJ + (d - 1)) + tb.changing c a b
+  match to with
+  | .another => by_ ON_FOOT
+  | .either => Float.log ((ONE - SAME_LINE) * Float.exp (by_ ON_FOOT) + SAME_LINE * Float.exp (by_ ON_FOOT_SAME))
+  | .far => by_ ON_FOOT_FAR
+
 /-- The leg's cell: its slot's cell, with the generic duration prior replaced
-    by the pair's ride-time density where the leg has a pair at `e`, and its
-    calling evidence (`stopTerm`). A leg still under way has no pair: where
+    by the pair's ride-time density where the leg has a pair at `e`, or by a
+    change of trains' own minutes and steps, and its calling evidence (`stopTerm`). A leg still under way has no pair: where
     the fixes put it now is not where the ride ends. -/
 @[inline] def legCell (tb : Tables) (l d e : Nat) : Float :=
   let slot := tb.legSlot[l]!
@@ -300,11 +350,11 @@ def pairLogPdf (d expected : Float) : Float :=
   let exp := tb.expectedMin.get! (l * tb.T + e)
   let cell := if tb.openAt e then base
     else if exp != negInf then base - tb.durBaseF.get! (slot * tb.maxJ + (d - 1)) + pairLogPdf (Verified.FloatConst.natToFloat d) exp
-    else if tb.changes l then base - tb.durBaseF.get! (slot * tb.maxJ + (d - 1)) + tb.changeDur.get! (d - 1)
+      (tb.expectedVar.get! (l * tb.T + e))
+    else if tb.changes l then
+      base - tb.durBaseF.get! (slot * tb.maxJ + (d - 1)) + tb.change (tb.changeTo.getD l .another) d (e - d) (e + 2)
     else base
   cell + stopTerm tb l d e + openTerm tb l e
-
-private def ONE : Float := 1
 
 /-- What a wait over `[start, e]` pays for where its fixes lie: by how much less
     likely that makes their centre than one anywhere within reach of the station,
@@ -341,7 +391,7 @@ def Standing.at (s : Standing) (nextLit : Array Nat) (l start e : Nat) : Float :
   if tb.changes l then true else
   match tb.walk.getD l .none with
   | .none => true
-  | k => (tb.nextLit[start]! ≤ e) == (k == .lit)
+  | k => (tb.nextLit[start]! ≤ e) == k.lights
 
 /-- Leg `l`'s emissions over `[start, e]`. -/
 @[inline] def emitOver (tb : Tables) (l start e : Nat) : Float :=
@@ -398,7 +448,7 @@ partial def bestPairedGo (m po : FloatArray) (starts : Array Nat) (firstPrev : F
   else best
 
 /-- The hoisted transition's maximum over the bases `ba … B - 1` into a leg:
-    each base's best leg (`b1`) plus the transition at `ti`
+    each base's best leg that is no ride (`b1`) plus the transition at `ti`
     (`trans[((e + 1) * B + ba) * B + bl]`, one row of `B` further per base).
     The leg's own base adds nothing: no base follows itself, `trans`'s
     diagonal is `−∞`. Indices in `USize` (`fgetU`). -/
@@ -409,17 +459,21 @@ partial def transGo (b1 trans : FloatArray) (ba B ti : USize) (best : Float) : F
   let cand := va + fgetU trans ti
   transGo b1 trans (ba + 1) B (ti + B) (if cand > best then cand else best)
 
-/-- What going from leg `a`, ending in minute `e`, into leg `l` adds for the ways
-    of the walk it begins or ends. -/
+/-- What going from leg `a`, ending in minute `e`, into leg `l` adds: for the ways of
+    the walk it begins or ends, and straight from a train into the next. -/
 @[inline] def gapBack (tb : Tables) (a l e : Nat) : Float :=
-  let lead := if tb.walk.getD l .none != .lit then ZERO else
-    tb.leadBack.get! (tb.endKey.getD (a * tb.T + e) 0 * tb.T + (e + 1))
+  let k := tb.endKey.getD (a * tb.T + e) 0
+  let lead := match tb.walk.getD l .none with
+    | .left => tb.leadBack.get! (k * tb.T + (e + 1))
+    | .none => if k == 0 then ZERO else tb.changing ACROSS e (e + 2)
+    | _ => ZERO
   let s := tb.boardOf.getD l 0
-  let tail := if s == 0 then ZERO else match tb.walk.getD a .none with
-    | .lit => tb.tailBack.get! ((s - 1) * tb.T + e)
+  let from_ := tb.walk.getD a .none
+  let tail := if s == 0 then ZERO else match from_ with
+    | .lit | .left => tb.tailBack.get! ((s - 1) * tb.T + e)
     | .to => tb.toWay.get! ((s - 1) * tb.T + e)
     | _ => ZERO
-  lead + tail
+  lead + tail + (if from_ == .left && tb.lineOf.getD l 0 != 0 then AGAIN else ZERO)
 
 /-- What the hoisted transition needs from `pairOk`: `restricted` legs (a wait,
     followed only by a ride from its station; a dark walk), `into[l]` the
@@ -437,8 +491,8 @@ structure Pre where
   rideAt : Array Nat
   /-- `opens[k * L + l]` (`Tables.opens`). -/
   opens : Array Bool
-  /-- The lit walk's leg. -/
-  litWalk : Option Nat
+  /-- The lit walks' legs. -/
+  litWalks : Array Nat
   /-- `darkFor[e]`: how many minutes up to and with `e` have no fix, the most a
       dark walk ending there can last. -/
   darkFor : Array Nat
@@ -447,23 +501,22 @@ structure Pre where
 @[inline] def Tables.endOf (tb : Tables) (a e : Nat) : Nat := tb.endKey.getD (a * tb.T + e) 0
 
 /-- Whether leg `l` may come straight after a leg that ended as `k`, 0 for one
-    that is no ride. After a ride, a ride or a wait begins where that one ended,
-    or where its line calls if the fixes show no end, on (or for) a line that
-    train cannot have been: without a step between them, a second train on the
-    first one's track is the first one, standing. A dark walk by what it knows of
-    the ride before it (`Walk`). -/
+    that is no ride. After a ride comes only a train across the platform there (or a
+    wait for one), on a line the first cannot go on as: that one is the first train,
+    standing, and to any other platform he walks. A dark walk by what it knows of the
+    ride before it (`Walk`), a change of trains by its line too (`changeFrom`). -/
 @[inline] def Tables.opens (tb : Tables) (k l : Nat) : Bool :=
   let (x, same) := tb.endKeys.getD k (0, 0)
   let y := tb.boardOf.getD l 0
   let n := tb.lineOf.getD l 0
   match tb.walk.getD l .none with
-  | .lit => true
-  | .dark => x == 0
+  | .lit | .dark => x == 0
+  | .left => x != 0
   | .off => x != 0
   | .to => k == 0
-  | .at => k != 0 && x == y
-  | .none => k == 0 || ((x == y || (y == 0 && n == 0) || (x == 0 && same &&& tb.linesAt.getD (y - 1) 0 != 0))
-      && !(n != 0 && same.testBit (n - 1)))
+  | .at => k != 0 && x == y && same &&& tb.changeFrom.getD l same != 0
+  | .none => k == 0 || (y != 0 && n != 0 && (x == 0 || x == y) && !same.testBit (n - 1)
+      && same &&& tb.across.getD ((y - 1) * tb.lines + (n - 1)) 0 != 0)
 
 /-- `opens` for two legs, `a` ending in minute `e`. -/
 @[inline] def Tables.meets (tb : Tables) (a l e : Nat) : Bool := tb.opens (tb.endOf a e) l
@@ -496,20 +549,21 @@ def prep (tb : Tables) : Pre := Id.run do
   let darkFor := (tb.nextLit.zipIdx.foldl (fun (out, n) (lit, t) =>
     let n := if lit == t then 0 else n + 1
     (out.push n, n)) ((#[] : Array Nat), 0)).1
-  return { restricted, into, startersAt, rideKey, rideBase, rideAt, opens, litWalk := tb.walk.findIdx? (· == .lit), darkFor }
+  return { restricted, into, startersAt, rideKey, rideBase, rideAt, opens, litWalks := (Array.range L).filter fun l => (tb.walk.getD l .none).lights, darkFor }
 
 /-- The rides that end in minute `e` from the `j`-th on (`rideKey`), `r1` the best
-    score of each, going on into leg `l` where it may follow them. -/
+    score of each, going on into leg `l` where it may follow them; `onto` what
+    straight from a train into the next adds (`gapBack`). -/
 partial def ridesGo (tb : Tables) (pre : Pre) (r1 : FloatArray) (keys bases : Array Nat)
-    (l ti e : Nat) (lit : Bool) (j : Nat) (best : Float) : Float :=
+    (l ti e : Nat) (lit : Bool) (onto : Float) (j : Nat) (best : Float) : Float :=
   if h : j < keys.size then
     let va := r1.get! j
-    if va == negInf then ridesGo tb pre r1 keys bases l ti e lit (j + 1) best else
+    if va == negInf then ridesGo tb pre r1 keys bases l ti e lit onto (j + 1) best else
     let k := keys[j]
-    if !pre.opens[k * tb.legs.size + l]! then ridesGo tb pre r1 keys bases l ti e lit (j + 1) best else
+    if !pre.opens[k * tb.legs.size + l]! then ridesGo tb pre r1 keys bases l ti e lit onto (j + 1) best else
     let cand := va + tb.trans.get! (ti + bases[j]! * tb.nBase)
-      + (if lit then tb.leadBack.get! (k * tb.T + (e + 1)) else ZERO)
-    ridesGo tb pre r1 keys bases l ti e lit (j + 1) (if cand > best then cand else best)
+      + (if lit then tb.leadBack.get! (k * tb.T + (e + 1)) else onto)
+    ridesGo tb pre r1 keys bases l ti e lit onto (j + 1) (if cand > best then cand else best)
   else best
 
 /-- The restricted legs `from_` from the `j`-th on, their scores in `v` from `row`
@@ -569,7 +623,7 @@ def Own.of (tb : Tables) (fromStart : Nat) : Own := Id.run do
 def legBest (tb : Tables) (own : Own) (pre : Pre) (m : FloatArray) (firstAt : Array Nat) (s0 w i l : Nat) : Float :=
   let e := s0 + i
   let kind := tb.walk.getD l .none
-  let longest := if kind == .none || kind == .lit || tb.changes l then tb.maxJ else min tb.maxJ (pre.darkFor.getD e tb.maxJ)
+  let longest := if kind == .none || kind.lights || tb.changes l then tb.maxJ else min tb.maxJ (pre.darkFor.getD e tb.maxJ)
   if longest == 0 then negInf else
   let starts := tb.reachStarts[l]!
   let firstPrev := tb.first[l]! + tb.firstCtx.get! (l * tb.T + s0)
@@ -612,24 +666,23 @@ def sweep (tb : Tables) (own : Own) (pre : Pre) (s0 w : Nat) : FloatArray := Id.
     -- depends on bases alone, so each base's best free leg stands for all
     -- (`x ↦ x + t` is monotone); restricted legs only where they may precede.
     if i + 1 < w then
-      -- The legs that are no ride by base, all legs by base, and the rides by
-      -- the way they end: a ride is on one base, so each is one candidate.
+      -- The legs that are no ride by base, and the rides by the way they end: a
+      -- ride is on one base, so each is one candidate. The lit walks stand apart:
+      -- what they pay depends on where they lead.
       let keys := pre.rideKey[e]!
       let bases := pre.rideBase[e]!
       let K := keys.size
       let mut riding := false
       let mut b0 := Verified.FloatConst.floats B negInf
-      let mut b1 := Verified.FloatConst.floats B negInf
       let mut r1 := Verified.FloatConst.floats K negInf
       for a in live do
         if pre.restricted[a]! then continue
         let va := v.get! (i * L + a)
         if va == negInf then continue
         let ba := tb.baseOf[a]!
-        if va > b1.get! ba then b1 := b1.set! ba va
         let x := pre.rideAt[a * tb.T + e]!
         if x == 0 then
-          if va > b0.get! ba then b0 := b0.set! ba va
+          if va > b0.get! ba && !pre.litWalks.contains a then b0 := b0.set! ba va
         else
           riding := true
           if va > r1.get! (x - 1) then r1 := r1.set! (x - 1) va
@@ -638,19 +691,14 @@ def sweep (tb : Tables) (own : Own) (pre : Pre) (s0 w : Nat) : FloatArray := Id.
         let ti := (e + 1) * B * B + bl
         let mut best := negInf
         let kind := tb.walk.getD l .none
-        let lit := kind == .lit
-        if kind == .none && tb.boardOf.getD l 0 == 0 && tb.lineOf.getD l 0 == 0 then
-          best := transGo b1 tb.trans 0 B.toUSize ti.toUSize best
-        else
-          if pre.opens[l]! then best := transGo b0 tb.trans 0 B.toUSize ti.toUSize best
-          if riding then best := ridesGo tb pre r1 keys bases l ti e lit 0 best
-        -- The lit walk to a station, with what it is given back.
-        if let some a := pre.litWalk then
-          if tb.boardOf.getD l 0 != 0 then
-            let va := v.get! (i * L + a)
-            if va != negInf then
-              let cand := va + tb.trans.get! (ti + tb.baseOf[a]! * B) + gapBack tb a l e
-              if cand > best then best := cand
+        if pre.opens[l]! then best := transGo b0 tb.trans 0 B.toUSize ti.toUSize best
+        if riding then
+          best := ridesGo tb pre r1 keys bases l ti e (kind == .left) (if kind == .none then tb.changing ACROSS e (e + 2) else ZERO) 0 best
+        for a in pre.litWalks do
+          let va := v.get! (i * L + a)
+          if va != negInf && pre.opens[l]! then
+            let cand := va + tb.trans.get! (ti + tb.baseOf[a]! * B) + gapBack tb a l e
+            if cand > best then best := cand
         best := intoGo tb v (i * L) pre.into[l]! l ti e 0 best
         m := m.set! (l * w + i) best
   return v

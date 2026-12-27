@@ -139,8 +139,8 @@
 		"legLineScorable": 1,
 		"legLineMatching": 1,
 		"stationsAsserted": 4,
-		"stationsMatching": 1,
-		"stationsMissing": 3,
+		"stationsMatching": 2,
+		"stationsMissing": 2,
 		"phantomRides": 0
 	},
 	"2026-06-12": {
@@ -219,12 +219,12 @@
 		"journeysExpected": 2,
 		"journeysMatched": 2,
 		"legModeScorable": 8,
-		"legModeMatching": 7,
+		"legModeMatching": 8,
 		"legLineScorable": 2,
 		"legLineMatching": 2,
 		"stationsAsserted": 3,
-		"stationsMatching": 2,
-		"stationsMissing": 1,
+		"stationsMatching": 3,
+		"stationsMissing": 0,
 		"phantomRides": 0
 	},
 	"2026-06-24": {
@@ -237,7 +237,7 @@
 		"stationsAsserted": 3,
 		"stationsMatching": 3,
 		"stationsMissing": 0,
-		"phantomRides": 1
+		"phantomRides": 0
 	},
 	"2026-06-28": {
 		"journeysExpected": 3,

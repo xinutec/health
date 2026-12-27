@@ -113,9 +113,11 @@ where
   termination_by k.val
 
 /-- The walk `cur` gives its standing tail to the stay `next`: the shortened
-    walk and the grown stay, or `none` when the tail is not a held position. -/
+    walk and the grown stay, or `none` when the tail is not a held position. A
+    platform wait, which comes with the decoder's name and no rule's, begins where
+    his steps put it: the fixes hold still while he walks down to the platform. -/
 private def footArrival (cur next : Seg) (points : Array PointF) : Option (Seg × Seg) := Id.run do
-      if !(segMode cur == "walking" && segMode next == "stationary") then return none
+      if !(segMode cur == "walking" && segMode next == "stationary") || (next.place.isSome && next.placeSource.isNone) then return none
       let fixes := sortedIn points cur.startTs cur.endTs
       if fixes.size < 4 then return none
       let k := arrivalIdx fixes
@@ -231,6 +233,12 @@ private def runOn (dwellS : Int) (spread : Float := 4) : Array Seg :=
 #guard (runOn 56)[0]!.needsReenrich == false
 -- A tail that drifts 80 m is slow movement, not an arrival.
 #guard (runOn 140 80)[0]!.endTs == ((dayFor 140 80).1)[0]!.endTs
+
+-- Before a platform wait the walk keeps its minutes.
+#guard
+  let (segs, pts) := dayFor 140
+  let toWait := #[segs[0]!, { segs[1]! with place := some "Alpha" }]
+  (FootArrival.claimStayArrivalFromWalk toWait pts)[0]!.endTs == segs[0]!.endTs
 
 -- Only a walk followed by a stay is eligible.
 #guard

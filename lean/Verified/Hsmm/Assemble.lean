@@ -245,14 +245,52 @@ def intoRideScore (c : ModelContext) (r : SegmentEmission.RidePair) (fast v : Fl
   let exp := fun (m : Float) => Float.exp (SEG_ZERO - v / m) / m
   c.weights.base * Float.log ((MIN_ONE - fast) * exp r.onSlowKmh + fast * exp r.onFastKmh)
 
+/-- How a known line's train carries him from one minute to the next: it stands or crawls
+    (exponential, km/h), four times in ten after a minute it did, once in nine after one
+    it ran, else it runs (normal, wider by the noise of its fixes); one pair in three
+    hundred is a stray fix's. By likelihood on 1,182 pairs of minutes inside the narrated
+    rides, 0.25 nats a pair better held out than one normal beside a dead stop. -/
+def TRAIN_CRAWL_KMH : Float := 2.6
+def TRAIN_RUN_KMH : Float := 57.4
+def TRAIN_RUN_SD_KMH : Float := 23.3
+def TRAIN_STRAY : Float := 0.003
+def TRAIN_SLOW : Float := 0.2
+def TRAIN_SLOW_AFTER_SLOW : Float := 0.4
+def TRAIN_SLOW_AFTER_RUN : Float := 0.11
+
+/-- The prefix sums of a train's pairs under that law; a pair without a fix on both
+    sides says nothing, and the one after it knows of none before. -/
+def trainPairs (weight maxKmh : Float) (spans : Array (Option (Float × Float))) : Array Float :=
+  (spans.foldl (fun ((acc, slow?) : Array Float × Option Float) sp => match sp with
+    | none => (acc.push acc.back!, none)
+    | some (v, noise) =>
+      let crawls := Float.exp (SEG_ZERO - v / TRAIN_CRAWL_KMH) / TRAIN_CRAWL_KMH
+      let runs := Float.exp (FloatScore.logNormalPdf v TRAIN_RUN_KMH
+        (Float.sqrt (TRAIN_RUN_SD_KMH * TRAIN_RUN_SD_KMH + noise)))
+      let slow := match slow? with
+        | some s => s * TRAIN_SLOW_AFTER_SLOW + (MIN_ONE - s) * TRAIN_SLOW_AFTER_RUN
+        | none => TRAIN_SLOW
+      let base := TRAIN_SLOW * crawls + (MIN_ONE - TRAIN_SLOW) * runs
+      let own := slow * crawls + (MIN_ONE - slow) * runs
+      (acc.push (acc.back! + weight * Float.log ((MIN_ONE - TRAIN_STRAY) * own + TRAIN_STRAY / maxKmh)),
+        some (if base > SEG_ZERO then TRAIN_SLOW * crawls / base else SEG_ZERO))) (#[SEG_ZERO], none)).1
+
+-- A train that has stood a minute goes on standing for less than it began to for, and
+-- a minute without a fix ends what is known of the one before.
+#guard
+  let xs := trainPairs 1 300 #[some (60, 0), some (0, 0), some (0, 0), none, some (0, 0)]
+  let d := fun (i : Nat) => xs[i + 1]! - xs[i]!
+  d 1 < d 4 && d 4 < d 2 && d 3 == 0
+
 /-- The pair tables: per state, prefix sums of each pair's score (with the
-    mode's outlier share); per minute, its cross-boundary pair's score,
+    mode's outlier share; a line's train by `trainPairs`); per minute, its cross-boundary pair's score,
     exponential at `pairBoundaryMeanKmh`, else uniform over 0–`uMaxKmh`; the
     same where a ride ends (`ridePair`), and where a platform wait does. -/
 def pairTables (c : ModelContext) : Array (Array Float) × Array Float × Array Float × Array Float :=
   let q := c.segEm
   let spans := (Array.range c.obs.size).map (pairSpan c.obs)
   let pref := c.states.map fun st =>
+    if st.mode == .train && st.lineName.any (!Emissions.isPlaceholderLine ·) then trainPairs c.weights.base q.p.uMaxKmh spans else
     let prior := Emissions.priorOf c.priors st
     let limited := if st.mode == .driving then q.p.drivingLimit else none
     (Array.range spans.size).foldl (fun acc t =>

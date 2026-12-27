@@ -29,6 +29,16 @@ def STEP_NET_SD_M : Float := 0.13
 def STEP_REACH_M : Float := 0.82
 /-- Steps a minute at or above which a minute is walked, not pottered through. -/
 def WALKED_SPM : Float := 60
+/-- How far (m) his station lies from the last fix before a ride or a wait, and the
+    share of those fixes that lie anywhere within reach of it. By likelihood on 825 ends
+    of rides, where the fix's own accuracy adds nothing: a coarse one underground is as
+    near. -/
+def STATION_SD_M : Float := 35
+def STATION_STRAY : Float := 0.07
+/-- What the lines' trains can do: their top speed (m/s) and how fast they gain
+    or lose it (m/s²). -/
+def TRAIN_TOP_MS : Float := 25
+def TRAIN_GAIN_MS2 : Float := 1.1
 /-- How many minutes the phone may go on showing the station he left. -/
 def journeyFixStaleMin : Nat := 6
 /-- The most a station far from the fixes costs a leg (nats), and what a named
@@ -101,13 +111,18 @@ structure Station where
 /-- Within reach of a station `dM` from a fix and so many steps. -/
 @[inline] def reaches (dM steps : Float) : Bool := dM ≤ journeyReachM + STEP_REACH_M * steps
 
-/-- How ill a station `dM` from a fix suits so many steps between them: the
-    squared deviation from the way they carry him, a station's own size in the
-    spread (`StationChain.STATION_SIGMA_M`). -/
-def misfit (dM steps : Float) : Float :=
-  let off := dM - STEP_NET_M * steps
+/-- How far (m) a station `dM` from a fix lies from where so many steps between
+    them carry him. -/
+@[inline] def offBy (dM steps : Float) : Float := Float.abs (dM - STEP_NET_M * steps)
+
+/-- How a station `dM` from a fix suits so many steps between them (nats, next to
+    nothing at best): a station's own size and the steps' in the spread, against a
+    stray fix, anywhere within reach. -/
+def suits (dM steps : Float) : Float :=
+  let off := offBy dM steps
   let sd := STEP_NET_SD_M * steps
-  off * off / (StationChain.STATION_SIGMA_M * StationChain.STATION_SIGMA_M + sd * sd)
+  let v := STATION_SD_M * STATION_SD_M + sd * sd
+  Float.log (Float.exp (-(off * off / (v + v))) + STATION_STRAY / (1 - STATION_STRAY) * (v + v) / (journeyReachM * journeyReachM))
 
 /-- The stations within reach of some fix, a name once per town. -/
 def stationsSeen (g : ChainGraph) (fixes : Array Reach) : Array Station := Id.run do
@@ -159,7 +174,7 @@ def edgeTable (c : Assemble.ModelContext) (T : Nat) (stations : Array Station) :
   let mut out := floats (stations.size * T) 0
   let some width := c.segEm.p.journey.bind (·.edgeM) | return out
   let fresh := freshFixes c.obs T
-  let suits := fun (s : Station) (best : Float) (f : Observation.ReportedFix) =>
+  let nearest := fun (s : Station) (best : Float) (f : Observation.ReportedFix) =>
     let acc := f.accuracyM.getD Assemble.ACCURACY_DEFAULT_M
     let v := width * width + acc * acc
     s.places.foldl (fun best n =>
@@ -172,7 +187,7 @@ def edgeTable (c : Assemble.ModelContext) (T : Nat) (stations : Array Station) :
     let b := fresh[t]!
     if a.isEmpty || b.isEmpty then continue
     for (s, si) in stations.zipIdx do
-      let there := b.foldl (suits s) (a.foldl (suits s) 0)
+      let there := b.foldl (nearest s) (a.foldl (nearest s) 0)
       if there < 1 then out := out.set! (si * T + t) (max journeyAnchorClamp (Float.log there))
   return out
 
@@ -239,9 +254,46 @@ def Served.of (c : Assemble.ModelContext) (rels? : Option (Array RailStopRelatio
 def Served.stations (s : Served) (line : String) : Option (Std.HashSet String) :=
   (s.lines.get? line).bind (·.2)
 
-/-- How many stations a line calls at between two (`ServedStations.callsBetween`). -/
-def Served.callsBetween (s : Served) (line a b : String) : Option Nat :=
-  (s.lines.get? line).bind fun x => (ServedStations.callsBetween x.1 a b).map (·.size)
+private def ZERO : Float := 0
+
+/-- How many stations a line calls at between two (`ServedStations.callsBetween`), and
+    the way by them, straight from stop to stop (m): the ride's where the map lacks
+    some of the track. -/
+def Served.between (s : Served) (line : String) (a b : ChainNode) : Option (Nat × Float) := do
+  let calls ← ServedStations.callsBetween (← s.lines.get? line).1 (← a.stationName) (← b.stationName)
+  let stops : Array Coord := calls.filterMap fun x => do return (← x.lat, ← x.lon)
+  let way := fun (stops : Array Coord) =>
+    let (m, la, lo) := stops.foldl (fun (m, la, lo) (x, y) => (m + FloatScore.haversineMeters la lo x y, x, y)) (ZERO, a.lat, a.lon)
+    m + FloatScore.haversineMeters la lo b.lat b.lon
+  -- The relation may run from the other one.
+  return (calls.size, min (way stops) (way stops.reverse))
+
+/-- Where a line's trains stand at a station: its relations' stops of that name
+    there. -/
+def Served.standsAt (sv : Served) (line : String) (s : Station) : Array Coord :=
+  match sv.lines.get? line with
+  | some (rels, some served) =>
+    let stop := (ServedStations.servedStop served s.name).map (·.1)
+    rels.flatMap fun r => r.stops.filterMap fun x => do
+      let name ← x.name
+      guard (some (Geo.LineStoppingPattern.normalizeStationName name) == stop)
+      let p : Coord := (← x.lat, ← x.lon)
+      guard (StationChain.placesDistM s.places p.1 p.2 ≤ StationChain.CAND_BASE_RADIUS_M)
+      return p
+  | _ => #[]
+
+/-- Whether another train of the line may stand at a station when he leaves one: some
+    end there, or it has more than one platform a direction. Elsewhere the next one
+    comes minutes later to where this one stood. -/
+def Served.changesWithin (sv : Served) (line : String) (s : Station) : Bool :=
+  match sv.lines.get? line with
+  | some (rels, some served) => match ServedStations.servedStop served s.name with
+    | some (stop, _) =>
+      let here := fun (x : ServedStations.RailStop) => (x.name.map Geo.LineStoppingPattern.normalizeStationName) == some stop
+      let stands := (sv.standsAt line s).foldl (fun out p => if out.contains p then out else out.push p) #[]
+      stands.size > 2 || rels.any fun r => r.stops[0]?.any here || r.stops.back?.any here
+    | none => false
+  | _ => false
 
 /-- The stop of a line a station's name stands for, and whether the name is its
     own; without relations every name stands for itself. `none`: the line does
@@ -270,36 +322,10 @@ def stationsOn (g : ChainGraph) (sv : Served) (stations : Array Station) (line :
 
 /-! ## Lines on one track -/
 
-/-- The stretches of track two lines share: a stretch's number for each node of
-    the edges that carry both. -/
-def sharedTrack (g : ChainGraph) (a b : String) : Std.HashMap String Nat := Id.run do
-  let edges := g.model.edges.filter fun e => e.lineMemberships.contains a && e.lineMemberships.contains b
-  let mut next : Std.HashMap String (List String) := {}
-  for e in edges do
-    next := next.alter e.startNode fun o => some (e.endNode :: o.getD [])
-    next := next.alter e.endNode fun o => some (e.startNode :: o.getD [])
-  let mut out : Std.HashMap String Nat := {}
-  let mut n := 0
-  for e in edges do
-    if out.contains e.startNode then continue
-    let mut todo := [e.startNode]
-    out := out.insert e.startNode n
-    while true do
-      let x :: rest := todo | break
-      todo := rest
-      for y in next.getD x [] do
-        if !out.contains y then
-          out := out.insert y n
-          todo := y :: todo
-    n := n + 1
-  return out
-
-/-- Whether one stretch of `track` (`sharedTrack`) reaches both stations, given
-    by their footprints' nodes. -/
-def joins (track : Std.HashMap String Nat) (a b : Std.HashSet String) : Bool :=
-  let at_ := fun (f : Std.HashSet String) => f.toList.filterMap (track.get? ·)
-  let ends := at_ b
-  !track.isEmpty && (at_ a).any ends.contains
+/-- The nodes of the track two lines share. -/
+def sharedTrack (g : ChainGraph) (a b : String) : Std.HashSet String :=
+  g.model.edges.foldl (fun out e =>
+    if e.lineMemberships.contains a && e.lineMemberships.contains b then (out.insert e.startNode).insert e.endNode else out) ∅
 
 /-! ## Guards -/
 
@@ -321,8 +347,10 @@ private def sums := stepsBefore walked 5
 #guard !reaches 500 0 && reaches 500 200 && !reaches 600 200
 -- After 1,200 steps the station 700 m off suits better than the one at 100 m
 -- and the one at 1,100 m; without a step the nearest does.
-#guard misfit 700 1200 < misfit 100 1200 && misfit 700 1200 < misfit 1100 1200
-#guard misfit 100 0 < misfit 700 0
+#guard offBy 700 1200 < offBy 100 1200 && offBy 700 1200 < offBy 1100 1200
+#guard suits 700 1200 > suits 100 1200 && suits 700 1200 > suits 1100 1200
+-- Without a step: 35 m from his station is half a nat, 250 m as good as a stray fix.
+#guard Float.abs (suits 35 0 + 0.5) < 0.01 && suits 250 0 < -6 && suits 250 0 > -7
 
 -- A train stands at its station as a minute begins: a new fix there on either
 -- side suits it, a coarse one 100 m off too, sharp ones 300 m off do not, and of a
@@ -346,12 +374,10 @@ private def fork : ChainGraph := StationChain.mkChainGraph
     edge "3" "b" "c" ["Metropolitan Line"] 51.52 51.53, edge "4" "c" "d" ["Circle Line", "Metropolitan Line"] 51.53 51.54]
   #[⟨"a", 51.50, 0, some "Alpha", ["1"]⟩, ⟨"b", 51.52, 0, some "Bravo", ["2", "3"]⟩, ⟨"d", 51.54, 0, some "Delta", ["4"]⟩,
     ⟨"b2", 51.5201, 0, some "Bravo Mainline Station", []⟩]
-private def foot (xs : List String) : Std.HashSet String := xs.foldl (·.insert ·) ∅
-private def both := sharedTrack fork "Circle Line" "Metropolitan Line"
-#guard joins both (foot ["a"]) (foot ["b"])
--- The shared track breaks off between B and C: past it the train is told apart.
-#guard !joins both (foot ["a"]) (foot ["d"])
-#guard !joins (sharedTrack fork "Circle Line" "Jubilee Line") (foot ["a"]) (foot ["b"])
+-- Every node of the two stretches they share, A to B and C to D; of two that share
+-- none, none.
+#guard ["a", "b", "c", "d"].map (sharedTrack fork "Circle Line" "Metropolitan Line").contains == [true, true, true, true]
+#guard (sharedTrack fork "Circle Line" "Jubilee Line").isEmpty
 
 -- A fix at B is near B and its mainline neighbour; a line that calls at both
 -- names is given the stop once, under its own name.
@@ -365,5 +391,23 @@ private def five := ["Alpha", "Delta", "Echo", "Foxtrot"]
 #guard (stationsOn fork (stopsAt ("Bravo" :: five)) seenHere "Metropolitan Line").map (·.1) == #[0]
 #guard (stationsOn fork (stopsAt ("Bravo Mainline" :: five)) seenHere "Metropolitan Line").map (·.1) == #[1]
 #guard (stationsOn fork (stopsAt ("Golf" :: five)) seenHere "Metropolitan Line").isEmpty
+
+-- From Alpha to Delta by a stop off to the side, either way round: longer than straight.
+private def bent : Served :=
+  let own : Array RailStopRelation :=
+    #[⟨some "Metropolitan", none, #[⟨some "Alpha", some 51.50, some 0⟩, ⟨some "Echo", some 51.52, some 0.03⟩, ⟨some "Delta", some 51.54, some 0⟩]⟩]
+  { lines := ({} : Std.HashMap _ _).insert "Metropolitan Line" (own, none) }
+private def alpha : ChainNode := ⟨"a", 51.50, 0, some "Alpha", []⟩
+private def delta : ChainNode := ⟨"d", 51.54, 0, some "Delta", []⟩
+#guard [(alpha, delta), (delta, alpha)].all fun (a, b) =>
+  (bent.between "Metropolitan Line" a b).any fun (calls, m) => calls == 1 && m > 6000 && m < 6200
+#guard (bent.between "Jubilee Line" alpha delta).isNone
+-- Trains of the line end at Alpha and Foxtrot; at Delta they stand at three places.
+private def ending : Served :=
+  let stop := fun (name : String) (m : Float) => (⟨some name, some (51.54 + m / 111000), some 0⟩ : ServedStations.RailStop)
+  let run := fun (m : Float) => (⟨some "Metropolitan", none, #[stop "Alpha" 0, stop "Delta" m, stop "Echo" 0, stop "Golf" 0, stop "Foxtrot" 0]⟩ : RailStopRelation)
+  let own := #[run 0, run 10, run 20]
+  { lines := ({} : Std.HashMap _ _).insert "Metropolitan Line" (own, ServedStations.servedOf own) }
+#guard ["Alpha", "Delta", "Echo", "Foxtrot"].map (fun n => ending.changesWithin "Metropolitan Line" ⟨n, #[delta]⟩) == [true, true, false, true]
 
 end Verified.Hsmm.JourneyStations

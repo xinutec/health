@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Fit the ride-time law to the rides the journey decodes across the frozen corpus.
 
-The law prices a pair's ride: along-track km at `RIDE_RUN_KMH`, `RIDE_STOP_MIN`
-per intermediate call, `RIDE_FIXED_MIN` once (and the flat `TUBE_SPEED_KMH` +
-`STOP_OVERHEAD_MIN` where the calls are unknown); the density around it is a
-Gaussian of width `Journey.RIDE_SIGMA_MIN`. The population is the decoded
-station legs themselves — the leg lengths the density is applied to — read
-from the journey debugger (`pathM`, `calls`, `expectedMin`, `d` per leg).
+`StationChain.rideLaw` prices a pair's ride by its along-track path: at a flat
+speed plus the ends' overhead where the calls between are unknown, which this
+fits; with the calls known, running time plus so much a call, a law fitted on the
+rides whose two ends the fixes set to the second. The population here is the
+decoded station legs themselves, read from the journey debugger (`pathM`,
+`calls`, `expectedMin`, `d` per leg).
 
     ride-time-fit.py collect <scratch-dir>   # dump each day's request, serve, write legs.jsonl
     ride-time-fit.py fit <scratch-dir>       # least squares + width by likelihood

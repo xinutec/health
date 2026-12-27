@@ -348,17 +348,23 @@ fn ride_request(relations: serde_json::Value) -> serde_json::Value {
             })
         })
         .collect();
-    // An eight-minute run west to east at 45 km/h, hugging the rail and well
-    // clear of any road — the evidence the decoder needs to call it a train.
+    // Eight minutes west to east at 60 km/h, a fix every quarter of a minute, with
+    // half a minute's stand at each station: a train that calls. Hugging the rail and
+    // well clear of any road, it is the evidence the decoder needs to call it one.
     const RIDE_MIN: i64 = 8;
-    let points: Vec<_> = (0..=RIDE_MIN)
-        .map(|m| {
-            #[expect(clippy::cast_precision_loss, reason = "RIDE_MIN is 8; exact")]
-            let frac = m as f64 / RIDE_MIN as f64;
+    const HOP_S: i64 = 120;
+    const RUN_S: i64 = 90;
+    let points: Vec<_> = (0..=RIDE_MIN * 4)
+        .map(|quarter| {
+            let s = quarter * 15;
+            let into_hop = s % HOP_S;
+            let run = s / HOP_S * RUN_S + into_hop.min(RUN_S);
+            #[expect(clippy::cast_precision_loss, reason = "a few hundred seconds; exact")]
+            let frac = run as f64 / (4 * RUN_S) as f64;
             serde_json::json!({
-                "ts": T0 + m * 60 + 30, "lat": 51.5,
+                "ts": T0 + 30 + s, "lat": 51.5,
                 "lon": line::LONS[0] + frac * (line::LONS[4] - line::LONS[0]),
-                "speedKmh": 45.0,
+                "speedKmh": if into_hop < RUN_S { 60.0 } else { 0.0 },
             })
         })
         .collect();

@@ -2,7 +2,6 @@ import Verified.Hsmm.Emissions
 import Verified.Hsmm.Observation
 import Verified.Hsmm.Duration
 import Verified.Hsmm.SegmentEvidence
-import Verified.Hsmm.StopCalls
 import Verified.Hsmm.Packed
 /-!
 # Segment-level emissions
@@ -134,9 +133,6 @@ structure JourneyParams where
   /-- The platform wait as a leg (S1): on when the record fits its duration
       (`durationFits.wait`) and its minutes (`platform`). -/
   wait : Bool := false
-  /-- A train leg's evidence at the stations it passes (`StopCalls`): on when
-      the record fits it (`journey.stops`). -/
-  stops : Option Verified.Hsmm.StopCalls.Params := none
   /-- What follows a walk and a ride; without it the mode-to-mode matrix says. -/
   next : Option NextLeg := none
   /-- How far (m) from its station a ride begins or ends, beside the fixes' own
