@@ -8,6 +8,7 @@
  */
 
 import type { EpisodeGeometry } from "../../services/health.service";
+import { formatDateInTz } from "../../time-utils";
 
 export type PointKind = EpisodeGeometry["kind"] | "live";
 
@@ -55,4 +56,23 @@ export const WALLED_NOTE = "dashed: through a building, no fix inside";
 export function sourceLabel(kind: PointKind, mode: string): string {
 	if (kind === "raw" && mode === "train") return "GPS fix (Kalman-filtered)";
 	return SOURCE_LABEL[kind] ?? kind;
+}
+
+/** When he was last seen: the time, and the day where that is not today. */
+export function seenAt(ts: number, timeZone: string | undefined, today: string): string {
+	const at = new Date(ts * 1000);
+	const day = formatDateInTz(at, timeZone) === today ? {} : ({ day: "numeric", month: "short" } as const);
+	return at.toLocaleString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone, ...day });
+}
+
+/** When he was at a drawn point: its instant, or the span of the stay it stands for. */
+export type When = number | [number, number];
+
+export function whenThere(when: When, zoneAt: (ts: number) => string | undefined): string {
+	const read = (ts: number, more: Intl.DateTimeFormatOptions): string =>
+		new Date(ts * 1000).toLocaleString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: zoneAt(ts), ...more });
+	const day = { day: "2-digit", month: "short" } as const;
+	return typeof when === "number"
+		? read(when, { ...day, second: "2-digit" })
+		: `${read(when[0], day)} – ${read(when[1], {})}`;
 }

@@ -1,9 +1,9 @@
 import { ChangeDetectionStrategy, Component, ElementRef, Injector, type OnDestroy, afterNextRender, computed, effect, inject, input, signal, viewChild } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
-import { ChartTheme, faded } from "../../chart-theme";
-import type { BatteryForecasts, BatterySample, VelocityData } from "../../services/health.service";
-import { browserTimezone } from "../../time-utils";
-import { batteryMarker, batteryTimeLabels, batteryXRangeMulti, forecastLine } from "./battery-chart.logic";
+import { ChartTheme, drawTimes, faded, TIMES_H } from "../../chart-theme";
+import { type BatteryForecasts, type BatterySample, displayTzAt, type VelocityData } from "../../services/health.service";
+import { browserTimezone, clockTicks, wallClockInZone } from "../../time-utils";
+import { batteryMarker, batteryXRangeMulti, forecastLine } from "./battery-chart.logic";
 
 /** Phone- and watch-battery level over the day, on one shared axis. The phone
  *  series comes from the `battery` field PhoneTrack records on each GPS fix; the
@@ -32,7 +32,6 @@ export class BatteryChartComponent implements OnDestroy {
 		return [forecastLine("Phone", f.phone, now, tz), forecastLine("Watch", f.watch, now, tz)].filter((l) => l !== null);
 	});
 	readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>("canvas");
-	timeLabels = signal<string[]>([]);
 	private readonly colours = inject(ChartTheme).colours;
 	/** The phone's line (PhoneTrack) and the watch's (Fitbit). */
 	readonly phoneColor = computed(() => this.colours().green);
@@ -60,6 +59,7 @@ export class BatteryChartComponent implements OnDestroy {
 			const watchColor = this.watchColor();
 			const phone = this.data()?.battery ?? [];
 			const watch = this.data()?.watchBattery ?? [];
+			const segments = this.data()?.segments;
 			this.hasData.set(phone.length > 0 || watch.length > 0);
 			this.hasWatch.set(watch.length > 0);
 			const canvasEl = this.canvasRef();
@@ -96,12 +96,11 @@ export class BatteryChartComponent implements OnDestroy {
 					const h = rect.height;
 
 					const padTop = 20;
-					const padBottom = 8;
 					const padLeft = 40;
 					// Headroom on the right so the end-of-day "NN%" label fits.
 					const padRight = 34;
 					const drawW = w - padLeft - padRight;
-					const drawH = h - padTop - padBottom;
+					const drawH = h - padTop - TIMES_H;
 
 					const xPos = (ts: number): number => padLeft + ((ts - firstTs) / totalDuration) * drawW;
 					// Battery is a percentage — the Y axis is always a fixed 0–100.
@@ -171,9 +170,11 @@ export class BatteryChartComponent implements OnDestroy {
 					drawSeries(phone, phoneColor, faded(phoneColor, 0.14));
 					drawSeries(watch, watchColor, null);
 
-					// Time labels along the X axis (timestamps are absolute epoch; render
-					// in the viewer's local time zone).
-					this.timeLabels.set(batteryTimeLabels(firstTs, lastTs, 6, browserTimezone()));
+					// On the clock of the timeline's own rows, so the two agree on a travel day.
+					const ticks = clockTicks(firstTs * 1000, lastTs * 1000, drawW, (at) => wallClockInZone(at, displayTzAt(segments, at / 1000)));
+					ctx.font = "11px sans-serif";
+					ctx.fillStyle = c.ink(0.4);
+					drawTimes(ctx, ticks, (at) => xPos(at / 1000), w, h);
 				},
 				{ injector: this.injector },
 			);

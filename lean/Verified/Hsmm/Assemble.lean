@@ -43,6 +43,17 @@ def baselineFit : Mode → GammaFit
   | .plane      => ⟨1.0, 0.011, 0⟩
   | .unknown    => ⟨0.45, 0.0034, 15⟩
 
+/-- What a staying minute would pay of the way across the gap it lies in
+    (`Geometric.gapTerm`), and where the day has fixes. -/
+structure StayGaps where
+  /-- `[t]`: those shares summed before minute `t`. -/
+  share : FloatArray := FloatArray.empty
+  /-- `[t]`: the first minute from `t` on with a fix, the day's end for none. -/
+  nextLit : Array Nat := #[]
+  /-- `[t]`: the minutes up to and with the last fix by minute `t`; 0 for none. -/
+  litTo : Array Nat := #[]
+  deriving Inhabited
+
 /-- Everything `buildHsmmModel` resolves once per day, bundled: the observation
     tensor + state space, the route-graph model and its derived views, the
     train-generator coverage map, the place priors, and the C4 flags. -/
@@ -122,6 +133,12 @@ structure ModelContext where
       the place adds to its all-still reading (`stayMoveTable`); empty without
       `stayMove`. -/
   stayMoveCorr : FloatArray := FloatArray.empty
+  /-- The day's gaps as its stays pay for them (`stayGapAt`, `JourneyBuild.besideDark`). -/
+  stayGaps : StayGaps := {}
+  /-- How the day before ended, where it is known (`initAt`). -/
+  before : Option Observation.DayBefore := none
+  /-- How often his rides ended where (`RideAhead`): board, alight, rides. -/
+  rideEnds : Array (String × String × Float) := #[]
 /-- The journey's wait state: stationary, no place, this in `lineName`. A leg
     of the journey state only; the outer trellis never holds it. -/
 def WAIT_MARK : String := "wait"
@@ -319,6 +336,8 @@ def pairTables (c : ModelContext) : Array (Array Float) × Array Float × Array 
 
 /-- Whether a state is the platform wait. -/
 def isWait (x : State) : Bool := x.lineName == some WAIT_MARK
+/-- A place the outer model stays at: no platform wait, which is a journey's leg. -/
+@[inline] def isStay (x : State) : Bool := x.mode == .stationary && !isWait x
 
 /-- The law of a platform wait's minutes, for its state. -/
 def platformOf (c : ModelContext) (x : State) : Option SegmentEmission.Platform :=
@@ -454,8 +473,8 @@ def arrivalStepsAt (c : ModelContext) (t : Nat) : Float :=
   | _, _ => SEG_ZERO
 
 /-- The base emission terms a minute keeps under `SegmentEmission`: cadence,
-    the bed, a listed place's distance, a fitless mode's presence and heart
-    rate, and a fixless minute's speed. The segment scores the rest. `carried`
+    the bed, a listed place's distance, a fitless mode's presence, heart rate and
+    speed, and a fixless minute's speed. The segment scores the rest. `carried`
     (`carriedAt`) is read by a ride's steps alone. -/
 def segBaseAt (q : SegmentEmission.Prepared) (c : ModelContext) (st : State) (o : ObsRow)
     (carried : Carried) : Float :=
@@ -465,7 +484,7 @@ def segBaseAt (q : SegmentEmission.Prepared) (c : ModelContext) (st : State) (o 
   let presence := if fitted then SEG_ZERO else FloatScore.logBernoulli o.gps.isSome prior.gpsPresentProb
   let keepHr := if o.inBed then q.p.asleep.isNone else !fitted
   let hr := if keepHr then Emissions.hrTerm st thin prior else SEG_ZERO
-  let speed := if o.gps.isSome then SEG_ZERO else Emissions.speedTerm st thin prior
+  let speed := if o.gps.isSome && fitted then SEG_ZERO else Emissions.speedTerm st thin prior
   let cad := stepsTerm q c st o carried
   let bed := if o.inBed then Float.log (Emissions.inBedProbByMode st.mode) else SEG_ZERO
   let placeCoord := match st.placeId with | some pid => c.placeCoords.get? pid | none => none
@@ -496,7 +515,7 @@ def segMinuteAt (q : SegmentEmission.Prepared) (c : ModelContext) (t : Nat) (st 
 /-- `emission(s, obs[t])` — the full composed emission. Coverage does not reach
     it: the per-minute line factors stay live on a generator-covered minute;
     see `EmissionFull`. With `gap := false` a dark minute's share of its gap
-    (`Geometric.gapTerm`) is left out. -/
+    (`Geometric.gapTerm`) is left out, as a stay's is: its segment has it (`stayGapAt`). -/
 def emitAt (c : ModelContext) (t s : Nat) (gap : Bool := true) : Float :=
   -- A minute or state off the model is impossible, hence `−∞` — the tensors
   -- are built over exactly `obs.size × states.size`, so it is never asked.
@@ -507,7 +526,7 @@ def emitAt (c : ModelContext) (t s : Nat) (gap : Bool := true) : Float :=
     let minute := c.minuteLines.getD t (RouteModel.minuteLines c.model o)
     let rides := st.mode == .train || st.mode == .driving
     let carried : Carried := if rides && c.segEm.p.aboard.isSome then carriedAt c t else (SEG_ZERO, SEG_ZERO)
-    let w := if gap then c.weights else { c.weights with gap := SEG_ZERO }
+    let w := if gap && !(isStay st && c.stayGaps.litTo.size != 0) then c.weights else { c.weights with gap := SEG_ZERO }
     c.weights.base * segBaseAt c.segEm c st o carried
       + EmissionFull.emissionRestWith c.modeledLines minute c.placeCoords c.continuity
           st o c.priors w
@@ -602,12 +621,6 @@ def entryAt (c : ModelContext) (t s : Nat) : Float :=
   | none =>
     c.weights.entry * Assembly.entryLogProbFull st o.hourLocal true profile c.nPlaces weight
 
-/-- `initial(s)` — uniform 0. -/
-def initAt (c : ModelContext) (s : Nat) : Float :=
-  match c.states[s]? with
-  | some st => Assembly.initialLogProbFull st
-  | none => negInf
-
 /-- The half of `durAt` that does not depend on the segment end: the state
     mode's duration prior at `d`, by `logp`. One per `(s, d)`; `durAtFrom`
     finishes each `e` from it; `durAt` is the two composed. -/
@@ -643,10 +656,17 @@ def openAt (c : ModelContext) (e : Nat) : Bool := c.openEnd && e + 1 == c.obs.si
 def durPriorAt (c : ModelContext) (s d e : Nat) : Float :=
   if openAt c e then durPriorOpen c s d else durPriorBase c s d
 
+/-- So many steps make a minute brisk: on his way, not about the shop or the office. -/
+def BRISK_SPM : Float := 70
+/-- How much seldomer a brisk minute follows two others inside a stay than a spell of
+    moving about has it: 20 in 100, by 550 runs of them on 266 days, against 56. One who
+    goes on walking has left. -/
+def BRISK_ON : Float := Float.log (0.2 / 0.56)
+
 /-- A segment of mode `base` read minute by minute as its own activity or as
-    `alt`'s (a spell entered at `aIn`, kept at `pStay`), the first and last
-    minute its own, less the all-`base` reading the minutes already carry.
-    One sweep forward from each start. -/
+    `alt`'s (a spell entered at `aIn`, kept at `pStay`, less so into a third brisk
+    minute and any after it), the first and last minute its own, less the all-`base` reading the
+    minutes already carry. One sweep forward from each start. -/
 def spellTable (c : ModelContext) (maxD : Nat) (aIn pStay : Float) (base alt : Mode) : FloatArray := Id.run do
   let T := c.obs.size
   let own := Emissions.priorOf c.priors ⟨base, none, none⟩
@@ -654,6 +674,9 @@ def spellTable (c : ModelContext) (maxD : Nat) (aIn pStay : Float) (base alt : M
   let gain : Array Float := c.obs.map fun o => match o.cadence with
     | some k => c.weights.base * (Emissions.logCadencePdf k other - Emissions.logCadencePdf k own)
     | none => SEG_ZERO
+  let brisk := fun (t : Nat) => ((c.obs[t]?).bind (·.cadence)).any (· ≥ BRISK_SPM)
+  let on : Array Float := (Array.range T).map fun t =>
+    if t > 1 && brisk t && brisk (t - 1) && brisk (t - 2) then c.weights.base * BRISK_ON else SEG_ZERO
   let stay0 := Float.log (MIN_ONE - aIn)
   let enter := Float.log aIn - stay0
   let keep := Float.log pStay - stay0
@@ -665,7 +688,7 @@ def spellTable (c : ModelContext) (maxD : Nat) (aIn pStay : Float) (base alt : M
     for d in [2:maxD + 1] do
       let e := s0 + d - 1
       if e ≥ T then break
-      let vm' := max (max enter (vm + keep)) (v1 + enter) + gain.getD e SEG_ZERO
+      let vm' := max (max enter (vm + keep + on.getD e SEG_ZERO)) (v1 + enter) + gain.getD e SEG_ZERO
       v1 := max (vm + leave) v1
       vm := vm'
       out := out.set! ((d - 1) * T + e) (max SEG_ZERO v1)
@@ -698,6 +721,41 @@ def centreTerm (c : ModelContext) (x : State) (st : SegmentEmission.Stats) : Flo
   | some h => SegmentEmission.centreScore st h c.placePrior true
   | none => SEG_ZERO
 
+/-- The least a dark minute pays, so that a sum over them stays a number. -/
+def GAP_FLOOR : Float := -10000
+
+def stayGapsOf (c : ModelContext) : StayGaps := Id.run do
+  let T := c.obs.size
+  let lit := fun (t : Nat) => (c.obs[t]?).any (·.gps.isSome)
+  let mut share := (Verified.FloatConst.floats (T + 1) SEG_ZERO)
+  let mut litTo := Array.replicate T 0
+  let mut sum := SEG_ZERO
+  let mut last := 0
+  for t in [0:T] do
+    if let some o := c.obs[t]? then
+      sum := sum + max GAP_FLOOR (c.weights.gap * EmissionFull.gapOf ⟨.stationary, none, none⟩ o c.priors)
+    share := share.set! (t + 1) sum
+    if lit t then last := t + 1
+    litTo := litTo.set! t last
+  let mut nextLit := Array.replicate T T
+  let mut next := T
+  for k in [0:T] do
+    let t := T - 1 - k
+    if lit t then next := t
+    nextLit := nextLit.set! t next
+  return { share, nextLit, litTo }
+
+/-- What stay `x` over `[lo, hi)` pays for the gaps it lies in. The way made across the
+    dark before its first fix or after its last one is not its own: he was at its place at
+    that fix, and who comes or goes there makes the way (`JourneyBuild.besideDark`). A stay
+    without a fix pays its share, since nothing says that he was there. -/
+def stayGapAt (c : ModelContext) (x : State) (lo hi : Nat) : Float :=
+  let k := c.stayGaps
+  if !isStay x || k.litTo.size == 0 || hi ≤ lo then SEG_ZERO else
+  let first := k.nextLit.getD lo 0
+  let (a, b) := if first < hi then (first, k.litTo.getD (hi - 1) 0) else (lo, hi)
+  k.share.get! b - k.share.get! a
+
 /-- The segment-level emission of state `s` over a segment of length `d` with
     window `w` (its net displacement) and statistics `st`. -/
 def segEmFrom (c : ModelContext) (s d : Nat) (w : Option SegmentEvidence.Window)
@@ -725,6 +783,7 @@ def segEmFrom (c : ModelContext) (s d : Nat) (w : Option SegmentEvidence.Window)
          | some v => SegmentEmission.dispPosteriorPrep q.p x.mode v
          | none => SegmentEmission.dispPosteriorScore q.p x.mode d w)
       + stayMoveAt c x st.lo st.hi
+      + stayGapAt c x st.lo st.hi
   | none => SEG_ZERO
 
 /-- `segEmFrom`'s terms one by one, for the path debugger. They sum to
@@ -741,7 +800,8 @@ def segEmParts (c : ModelContext) (s d : Nat) (w : Option SegmentEvidence.Window
        (pr[st.hi - 1]?).getD SEG_ZERO - (pr[st.lo]?).getD SEG_ZERO),
      ("pairBoundary", if st.hi == 0 then SEG_ZERO else boundaryAt c x (st.hi - 1)),
      ("disp", if isWait x then SEG_ZERO else SegmentEmission.dispPosteriorScore q.p x.mode d w),
-     ("stayMove", stayMoveAt c x st.lo st.hi)]
+     ("stayMove", stayMoveAt c x st.lo st.hi),
+     ("stayGap", stayGapAt c x st.lo st.hi)]
   | none => []
 
 /-- Per minute, the best line-proximity term over the train states. -/
@@ -797,6 +857,25 @@ def journeyIdx (c : ModelContext) : Option Nat := c.states.findIdx? (·.mode == 
 /-- A state that is a journey's leg: every moving state, and the wait. -/
 def isLegState (st : State) : Bool :=
   (st.mode != .stationary && st.mode != .unknown) || isWait st
+
+/-- How seldom he does something else than a minute before: 13 stretches a day. -/
+def CHANGES : Float := Float.log (12 / 1440)
+
+/-- `initial(s)`: a day begins in the midst of what the one before ended with, at rest at
+    that place or on his way; anything else is a change in that very minute. Uniform where
+    that is not known. A ride or a walk is a journey's leg there as at any other minute. -/
+def initAt (c : ModelContext) (s : Nat) : Float :=
+  match c.states[s]? with
+  | none => negInf
+  | some st =>
+    if (journeyIdx c).isSome && isLegState st then negInf else
+    let resting := st.mode == .stationary && !isWait st
+    let goesOn := fun (d : Observation.DayBefore) =>
+      if !d.rested then !resting else
+        resting && (d.place.filter fun p => c.placeCoords.contains p).all fun p => st.placeId == some p
+    match c.before with
+    | some d => if goesOn d then SEG_ZERO else CHANGES
+    | none => SEG_ZERO
 
 /-- The day's named lines. -/
 def namedLines (c : ModelContext) : Array String :=
@@ -979,6 +1058,47 @@ private def far : SegmentEmission.Stats :=
   { n := 2, hrN := 0, hrSum := 0, hrSq := 0, fixN := 2, posW := 2, anchorW := 1, anchorWX := 900 }
 private def listed : ModelContext := { onPlatform 0 with placePrior := #[(0, 0)] }
 #guard centreTerm listed WAITING far == 0 && centreTerm listed RESTING far < -1
+
+-- A mode the segment does not score answers for its speed with a fix too: nobody cycles at rest.
+private def standing (st : State) : Float :=
+  segBaseAt ctxU.segEm ctxU st { obsTrain with gps := some { lat := 51.5, lon := -0.1, speedKmh := 0 } } (0, 0)
+#guard standing ⟨.cycling, none, none⟩ < standing RESTING - 3
+
+-- A day goes on with what the one before ended with: at rest at that place, or on his way.
+-- Of a place that is no longer listed it is any rest, and where nothing is known, anything.
+private def begun (mode : String) (place : Option Int := some 5) (s : Nat) : Float :=
+  initAt { ctxU with before := some { mode, since := 0, place } } s
+#guard begun "stationary" (s := statIdx) == 0 && begun "stationary" (s := noneIdx) < -4 && begun "stationary" (s := jubIdx) < -4
+#guard begun "stationary" (some 6) noneIdx == 0 && begun "train" (s := jubIdx) == 0 && begun "train" (s := statIdx) < -4
+#guard initAt ctxU jubIdx == 0
+-- Under the journey it holds the rides from the first minute on.
+private def withJourney : ModelContext := { ctxU with states := ctxU.states ++ #[WAITING, ⟨.unknown, none, none⟩] }
+#guard [jubIdx, ctxU.states.size].map (initAt withJourney) == [negInf, negInf]
+#guard [statIdx, ctxU.states.size + 1].map (initAt withJourney) == [0, 0]
+
+-- Moving about inside a stay: a second brisk minute costs what any minute of it does, a
+-- third `BRISK_ON` beside.
+private def about (walked : Nat) : Float :=
+  let rows := (Array.range (walked + 2)).map fun i =>
+    { obsTrain with cadence := some (if i == 0 || i == walked + 1 then 0 else 100) }
+  (spellTable (buildContext rows jm places {} {} none segNone) (walked + 2) 0.01 0.6 .stationary .walking).get!
+    ((walked + 1) * (walked + 2) + (walked + 1))
+#guard about 2 > about 1 && approxG (about 3 - about 2) (about 2 - about 1 + BRISK_ON)
+
+-- At a desk, a fix, four dark minutes, a kilometre on. While it holds the fix the stay owes
+-- nothing for the dark after it, nor before its first; without one it pays its minutes.
+private def kmOn : ModelContext :=
+  let here : Observation.Fix := ⟨1000, 51.52, -0.13⟩
+  let there : Observation.Fix := ⟨1300, 51.529, -0.13⟩
+  let at_ := fun (i : Nat) (f : Option Observation.Fix) => { obsTrain with
+    ts := 1000 + 60 * Int.ofNat i, gps := f.map fun f => { lat := f.lat, lon := f.lon, speedKmh := 0 }
+    prevGpsFix := some here, nextGpsFix := some there }
+  let c := buildContext #[at_ 0 (some here), at_ 1 none, at_ 2 none, at_ 3 none, at_ 4 none, at_ 5 (some there)] jm places {} {} none segNone
+  { c with stayGaps := stayGapsOf c }
+#guard [stayGapAt kmOn RESTING 0 4, stayGapAt kmOn RESTING 2 6] == [0, 0]
+#guard stayGapAt kmOn RESTING 1 4 < -5 && stayGapAt kmOn WAITING 1 4 == 0
+-- Its minutes have no share of their own: the segment's is all.
+#guard emitAt kmOn 2 noneIdx == emitAt kmOn 2 noneIdx false && emitAt { kmOn with stayGaps := {} } 2 noneIdx < emitAt kmOn 2 noneIdx - 1
 
 -- transAt: the `−∞` hard-zero short-circuit survives the chain-context layer.
 #guard transAt ctxU statIdx noneIdx 0 == negInf  -- stat@5 → stat@none

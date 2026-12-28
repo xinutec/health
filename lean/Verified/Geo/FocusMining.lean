@@ -1,167 +1,70 @@
 import Verified.Geo.BestPlace
-import Verified.Geo.FocusPlaces
-import Verified.Geo.VenuePrior
 
 /-!
-# The focus cron's amenity vote
+# What a learned place is called
 
-`refresh-focus-places` decides per cluster its `amenity_label`, the mapped venue
-it is, if any. The geometry (stays, clusters, hour profiles, identity) is in
-{@link Verified.Geo.FocusPlaces} and {@link Verified.Geo.FocusIdentity}.
-
-One function, since the gates read each other's state: the near-field
-exemption is built while tallying, the centroid gate re-ranks the centroid's
-landmarks, and tally order breaks ties. Rust supplies resolved `localHour`,
-`samples` and `shapeLandmarks` output.
+The name `refresh-focus-places` gives a place for the apps that list his places: the
+one the timeline gives most of his time there ({@link Verified.Geo.BestPlace.resolve}).
+Where that is a street, or no name holds more than half of it, the place has none.
 -/
 
 namespace Verified.Geo.FocusMining
 
-open Verified.Geo.VenuePrior
-  (Landmark StayShape rankVenues isLabelWorthyVenue VENUE_RANK_FLOOR_NATS NEAR_FIELD_DECISIVE_M)
-open Verified.Geo.FocusPlaces (pickWinningAmenity)
+open Verified.Geo.BestPlace (Poi)
+open Verified.Geo.VenuePrior (Landmark StayShape PriorEvent priorsApart)
 
-/-- One stay of the cluster, with the venues near it. -/
+/-- One stay at the place: when, its minutes as `(weekday, minute)`, what is near it. -/
 structure MinedStay where
   shape : StayShape
   durationSec : Int
-  /-- `nearbyLandmarks` at this stay's centroid, hours already resolved
-      against this stay's window. -/
-  landmarks : List Landmark
-  /-- Inside an open space's outline (`Landmarks.ENCLOSING_OPEN_SPACES`): an
-      afternoon on the grass, which teaches no habit of the shops round it. -/
-  inOpenSpace : Bool := false
+  samples : List (Nat × Nat)
+  pois : List Poi
   deriving Inhabited
 
-/-- Which gate refused a label, when one was refused. A null `amenity_label`
-looks identical whichever gate wrote it, so the reason is returned rather than
-reconstructed from the absence. -/
-inductive Refusal where
-  /-- Not enough total voting dwell, and the leader was not near-field. -/
-  | weight
-  /-- The leader did not take a majority. -/
-  | majority
-  /-- A winner was chosen, but it is not at the cluster centroid. -/
-  | centroid
-  deriving Inhabited, BEq, Repr
+/-- What is near a stay, its opening hours resolved over it. -/
+def MinedStay.landmarks (s : MinedStay) : List Landmark :=
+  s.pois.map (Verified.Geo.BestPlace.toLandmark s.samples true)
 
-def Refusal.name : Refusal → String
-  | .weight => "1-weight"
-  | .majority => "1-majority"
-  | .centroid => "3-centroid"
+/-- A place's name and its kind (the OSM subtype). -/
+abbrev Name := String × String
 
-structure Mined where
-  /-- The cluster's `amenity_label`, or `none` when a gate refused. -/
-  label : Option String
-  /-- The winning venue's OSM subtype — `amenity_kind`, so a consumer can
-      classify the place without parsing its name. Read off the CENTROID's
-      landmark, which is the one the centroid gate accepted. -/
-  kind : Option String
-  refusal : Option Refusal
-  deriving Inhabited
+/-- What the timeline calls a stay, by his habits without the stay itself; `none` for a
+    street: with no address to read, the chain has nothing below the venues and parks. -/
+def nameOf (events : List PriorEvent) (s : MinedStay) : Option Name :=
+  (Verified.Geo.BestPlace.resolve
+    { landmarks := s.pois, geocode := fun _ => none, samples := s.samples
+      habits := some (priorsApart events s.shape.startUnix s.shape.endUnix) }
+    (some s.shape) false).map fun r => (r.label, r.type_)
 
-/-- Insertion-ordered accumulate. Not a `HashMap` and not sorted:
-`pickWinningAmenity` takes the argmax with a strict `>`, so an exact tie keeps
-the first name seen. Any reordering here silently re-picks those ties. -/
-private def bump (f : Float → Float → Float) (xs : List (String × Float))
-    (k : String) (v : Float) : List (String × Float) :=
-  if xs.any (fun p => p.1 == k) then xs.map (fun p => if p.1 == k then (p.1, f p.2 v) else p)
-  else xs ++ [(k, v)]
+/-- The name that more than half of the time at the place goes by. -/
+def mineCluster (events : List PriorEvent) (stays : List MinedStay) : Option Name :=
+  let named := stays.filterMap fun s => (nameOf events s).map (·, s.durationSec)
+  let timeAs := fun (n : Name) => (named.filter (·.1.1 == n.1)).foldl (fun (t : Int) x => t + x.2) 0
+  let all := stays.foldl (fun (t : Int) s => t + s.durationSec) 0
+  (named.map (·.1)).find? fun n => decide (all < 2 * timeAs n)
 
-/-- Total dwell across the tally, used by both gate-1 branches. -/
-private def tallyTotal (votes : List (String × Float)) : Float :=
-  votes.foldl (fun a p => a + p.2) 0
+/-! ## Guards -/
 
-/--
-The vote, in the cron's own order. Per stay: rank its venues over the stay's
-window (opening hours count), and let the leader vote its dwell if it is a real
-venue type close enough and plausible.
--/
-def mineCluster (stays : List MinedStay) (centroid : List Landmark)
-    (minWeight minFraction : Float) : Mined := Id.run do
-  let mut votes : List (String × Float) := []
-  let mut voteDist : List (String × Float) := []
-  for s in stays do
-    -- A label is a name, so a venue without one casts no vote.
-    let landmarks := s.landmarks.filter (·.name != "")
-    match rankVenues landmarks (some s.shape) with
-    | [] => pure ()
-    | top :: _ =>
-      let best := top.landmark
-      if !isLabelWorthyVenue best.type best.distanceM then continue
-      if decide (top.total < VENUE_RANK_FLOOR_NATS) then continue
-      votes := bump (· + ·) votes best.name (Float.ofInt s.durationSec)
-      -- The closest sighting, not the latest: one visit that sat on the venue
-      -- establishes "you have been in here" as well as ten would, so a later
-      -- sloppier fix must not undo it.
-      voteDist := bump min voteDist best.name best.distanceM
-  let nearField := (voteDist.filter (fun p => decide (p.2 ≤ NEAR_FIELD_DECISIVE_M))).map (·.1)
-  match pickWinningAmenity votes minWeight minFraction nearField with
-  | none =>
-    -- Which gate refused, and only when a vote was actually cast: no votes at
-    -- all is silence, not a refusal.
-    let refusal :=
-      if votes.isEmpty then none
-      else if decide (tallyTotal votes < minWeight) then some Refusal.weight
-      else some Refusal.majority
-    pure { label := none, kind := none, refusal := refusal }
-  | some winner =>
-    -- The centroid gate: the winner must be within venue range of the
-    -- cluster's centroid, not just of some stays, or a residence's drifting
-    -- evening stays vote a café ~45 m away onto it.
-    match centroid.find? (fun l => l.name == winner) with
-    | some here =>
-      if isLabelWorthyVenue here.type here.distanceM then
-        pure { label := some winner, kind := some here.subtype, refusal := none }
-      else
-        pure { label := none, kind := none, refusal := some Refusal.centroid }
-    | none =>
-      pure { label := none, kind := none, refusal := some Refusal.centroid }
+private def at_ (name type subtype : String) (d : Float) : Poi :=
+  { name, type, subtype, distanceM := d }
+private def bakery : Poi := at_ "Corner Bakery" "shop" "bakery" 12
+private def café : Poi := at_ "Corner Cafe" "amenity" "cafe" 14
+private def stay (n : Nat) (minutes : Int) (pois : List Poi) : MinedStay :=
+  let start := 1_700_000_000 + Int.ofNat n * 86400
+  { shape := ⟨start, start + minutes * 60, 10⟩, durationSec := minutes * 60, samples := [(1, 600), (1, 630)], pois }
+/-- Forty mornings in cafés elsewhere, a day each. -/
+private def MORNINGS : List PriorEvent :=
+  (List.range 40).map fun n => ⟨"cafe", 1_700_000_000 - Int.ofNat (n + 1) * 86400, 2, 10, 1⟩
 
-/-! ## Guards
-
-The only check on the mining half: no live comparator exists. They pin the
-gates and the tie-breaks. -/
-
-private def LM (name type_ subtype : String) (d : Float) : Landmark :=
-  { name := name, type := type_, subtype := subtype, distanceM := d }
-
-private def ST (dur : Int) (hour : Int) (ls : List Landmark) : MinedStay :=
-  { shape := { startUnix := 0, endUnix := dur, localHour := hour }
-  , durationSec := dur, landmarks := ls }
-
-private def cafe : Landmark := LM "Cafe" "amenity" "cafe" 10
-private def shop : Landmark := LM "Shop" "shop" "books" 80
-
--- A single long stay on one venue takes the label, and the centroid agrees.
-#guard (mineCluster [ST 3600 13 [cafe]] [cafe] 1800 0.5).label == some "Cafe"
-#guard (mineCluster [ST 3600 13 [cafe]] [cafe] 1800 0.5).kind == some "cafe"
--- No stays at all is silence, not a refusal.
-#guard (mineCluster [] [] 1800 0.5).refusal == none
-#guard (mineCluster [] [] 1800 0.5).label == none
--- A stay with no landmarks casts no vote and refuses nothing.
-#guard (mineCluster [ST 3600 13 []] [] 1800 0.5).refusal == none
--- Gate 1, weight: 10 minutes of dwell against a 30-minute floor, and the venue
--- is 10 m away so it is not near-field-exempt (the floor is 12 m).
-#guard (mineCluster [ST 600 13 [LM "Far" "amenity" "cafe" 40]]
-          [LM "Far" "amenity" "cafe" 40] 1800 0.5).refusal == some Refusal.weight
--- The near-field exemption rescues exactly that case when the venue was seen
--- from inside 12 m. Guarded on `mineCluster` — the level the cron uses — so the
--- exemption cannot go missing without failing here.
-#guard (mineCluster [ST 600 13 [cafe]] [cafe] 1800 0.5).label == some "Cafe"
--- Gate 2: a `leisure` park is not a label-worthy venue however long the stay.
-#guard (mineCluster [ST 7200 13 [LM "Park" "leisure" "park" 5]]
-          [LM "Park" "leisure" "park" 5] 1800 0.5).label == none
--- Gate 2 again: a real venue type but 80 m off names an area, not the place.
-#guard (mineCluster [ST 7200 13 [shop]] [shop] 1800 0.5).label == none
--- Gate 3: the vote wins but the centroid has no such venue near it.
-#guard (mineCluster [ST 3600 13 [cafe]] [] 1800 0.5).refusal == some Refusal.centroid
-#guard (mineCluster [ST 3600 13 [cafe]] [] 1800 0.5).label == none
--- Gate 3 is not satisfied by mere presence: the centroid's copy must itself be
--- label-worthy, so a match 80 m from the centroid still refuses.
-#guard (mineCluster [ST 3600 13 [cafe]] [LM "Cafe" "amenity" "cafe" 80] 1800 0.5).refusal
-       == some Refusal.centroid
--- A venue the map has no name for casts no vote, and takes none.
-#guard (mineCluster [ST 3600 13 [LM "" "amenity" "toilets" 2, cafe]] [cafe] 1800 0.5).label == some "Cafe"
+-- The kind of place he goes to, not the nearer shop, which it is without his habits.
+#guard mineCluster MORNINGS [stay 0 60 [bakery, café]] == some ("Corner Cafe", "cafe")
+#guard mineCluster [] [stay 0 60 [bakery, café]] == some ("Corner Bakery", "bakery")
+-- A building he is inside names itself, whatever is at its door.
+#guard mineCluster MORNINGS [stay 0 60 [{ at_ "St Elsewhere" "amenity" "hospital" 60 with enclosing := true }, café]]
+  == some ("St Elsewhere", "hospital")
+-- More than half of the time: an evening on the street outweighs an hour's coffee.
+#guard mineCluster MORNINGS [stay 0 60 [café], stay 1 50 []] == some ("Corner Cafe", "cafe")
+#guard mineCluster MORNINGS [stay 0 60 [café], stay 1 60 []] == none
+#guard mineCluster MORNINGS [] == none
 
 end Verified.Geo.FocusMining

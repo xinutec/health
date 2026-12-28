@@ -118,25 +118,29 @@ def bucketize {α : Type} (startUtc : Int) (minutes : Nat) (tsOf : α → Int) (
     | none => buckets
     | some m => buckets.modify m (·.push x)) (Array.replicate minutes #[])
 
-/-- How the day before ended: its decode's last segment, and the last fix good enough
-    to use. -/
+/-- How the day before ended: its decode's last segment and the learned place that was
+    at, and the evening's last fix good enough to use. -/
 structure DayBefore where
   mode : String
   since : Int
-  fix : ReportedFix
+  fix : Option ReportedFix := none
+  place : Option Int := none
+
+/-- Whether he was at rest as the day began. -/
+def DayBefore.rested (d : DayBefore) : Bool := d.mode == "stationary"
 
 /-- Where he was as the day began, as a fix of its first instant: the last one before
     it, if the day before ended at rest and it is of that rest. Without it a day knows no
     place before its own first fix: his first walk began while he was still at home,
     pottering, and a night the phone was silent was spent at the next afternoon's café. -/
 def atMidnight (startUtc : Int) (d : DayBefore) : Option ReportedFix :=
-  if d.mode == "stationary" && d.since ≤ d.fix.ts then some { d.fix with ts := startUtc } else none
+  (d.fix.filter fun f => d.rested && d.since ≤ f.ts).map ({ · with ts := startUtc })
 
 private def lastFix : ReportedFix := ⟨85000, 51.5, -0.1, some 12⟩
-#guard atMidnight 86400 ⟨"stationary", 80000, lastFix⟩ == some ⟨86400, 51.5, -0.1, some 12⟩
+#guard atMidnight 86400 { mode := "stationary", since := 80000, fix := lastFix } == some ⟨86400, 51.5, -0.1, some 12⟩
 -- On his way at midnight, or silent since before he arrived: not known.
-#guard atMidnight 86400 ⟨"train", 80000, lastFix⟩ == none
-#guard atMidnight 86400 ⟨"stationary", 85500, lastFix⟩ == none
+#guard atMidnight 86400 { mode := "train", since := 80000, fix := lastFix } == none
+#guard atMidnight 86400 { mode := "stationary", since := 85500, fix := lastFix } == none
 
 /-- How far ahead (s) the next fix may lie for a speed on to it. -/
 def AHEAD_MAX_S : Int := 600

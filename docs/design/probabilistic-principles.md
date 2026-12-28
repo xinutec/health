@@ -439,7 +439,7 @@ per-minute forms below remain for a fitless mode.
 
 | Layer        | Factor                       | Source                              | Status   |
 |--------------|------------------------------|-------------------------------------|----------|
-| Initial      | Visit-frequency prior        | `focus_places.total_dwell_sec`      | Wired    |
+| Initial      | The day goes on as the one before ended (`Assemble.initAt`) | Its decode | Wired |
 | Emission     | Per-mode HR Gaussian         | Learned from heuristic labels        | Wired    |
 | Emission     | Per-mode cadence (zero-inflated) | Learned from heuristic labels    | Wired    |
 | Emission     | Per-mode speed Gaussian      | Learned from heuristic labels        | Fitless modes |
@@ -453,6 +453,7 @@ per-minute forms below remain for a fitless mode.
 | Transition   | Hour-of-day entry boost      | `focus_places.hour_profile`         | Wired    |
 | Segment      | Per-mode duration Gamma      | Hand-tuned from empirical histograms | Wired    |
 | Segment      | The segment still under way at the end of a day in progress | The Gamma's survival at its length so far, not its density; its journey takes no last-leg prior and no ride-time pair (`durPriorOpen`, `Journey.openTerm`) | Wired |
+| Segment      | Whether a ride of that day has ended: how usual its last station is as an end, against the stations still ahead and a train's time to them (`RideAhead`) | His rides from there in the half year before, beside an even share of the line's stations | Wired |
 | Pre-process  | GPS outlier filter           | Cluster-median 2 km deviation, speed-rescued | Wired |
 | Pre-process  | GPS QC (anchor walk)         | Velocity pipeline `qualityFilterGps`| Wired    |
 

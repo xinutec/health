@@ -1,4 +1,5 @@
 import { DOCUMENT, Injectable, computed, inject, signal } from "@angular/core";
+import type { Tick } from "./time-utils";
 
 /** What the charts draw with. A canvas takes nothing from the stylesheet, so the
  *  light page's colours and the dark one's are told apart here. */
@@ -54,6 +55,20 @@ const LIGHT: ChartColours = {
 export const GRID = 0.06;
 export const TICK = 0.5;
 
+/** The strip under a canvas chart that holds its times (px). */
+export const TIMES_H = 22;
+
+/** Write the times under a canvas chart `width` wide, each centred where it lies; one the
+ *  edge would cut is left out. */
+export function drawTimes(ctx: CanvasRenderingContext2D, ticks: readonly Tick[], xPos: (at: number) => number, width: number, bottom: number): void {
+  ctx.textAlign = "center";
+  for (const { at, label } of ticks) {
+    const x = xPos(at);
+    const half = ctx.measureText(label).width / 2;
+    if (x >= half && x <= width - half) ctx.fillText(label, x, bottom - 5);
+  }
+}
+
 /** Light or dark as the page is. A chart that reads `colours` in its effect is
  *  drawn again when the phone switches: nothing else repaints a canvas. */
 @Injectable({ providedIn: "root" })
@@ -87,6 +102,8 @@ export function localDay(at: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+/** A row's date as an axis says it. It arrives as UTC's midnight, which west of
+ *  Greenwich is still the day before. */
 export function formatDay(date: string): string {
-  return new Date(date).toLocaleDateString("en", { month: "short", day: "numeric" });
+  return new Date(date).toLocaleDateString("en", { month: "short", day: "numeric", timeZone: "UTC" });
 }

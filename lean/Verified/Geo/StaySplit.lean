@@ -269,7 +269,7 @@ effective mode.
 
 namespace Dwell
 
-open Verified.Geo.SegmentMerge (Seg ResolvedPlace)
+open Verified.Geo.SegmentMerge (Seg ResolvedPlace HERE_M)
 open Verified.Geo.Worldline (FeasibilityStepPoint meanCadenceSpm)
 open Verified.Hsmm.FloatScore (haversineMeters)
 open Shed (PointF segMode sortedIn walkRemainder)
@@ -332,6 +332,21 @@ private def findDwell (fixes : Array PointF) (steps : List FeasibilityStepPoint)
           if !walked && admit ds de then return some (fi, last)
   return none
 
+/-- The stop held over `run`, a walk's own fixes, named. -/
+private def stopOver (seg : Seg) (run : Array PointF) (startTs endTs : Int) (name : Namer) : Seg :=
+  let n := Verified.FloatConst.natToFloat run.size
+  let cLat := (run.foldl (fun s p => s + p.lat) 0) / n
+  let cLon := (run.foldl (fun s p => s + p.lon) 0) / n
+  let spreadM := run.foldl (fun m p => max m (haversineMeters cLat cLon p.lat p.lon)) 0
+  name
+    { startTs, endTs, mode := "stationary"
+      confidence := 0.9, confidenceMargin := 1000
+      avgSpeed := 0, maxSpeed := 0, linearity := 0, pointCount := Int.ofNat run.size
+      centroidLat := some cLat, centroidLon := some cLon
+      displayTz := seg.displayTz
+      refinedReason := some s!"stop inside a walk: held position within {toString (jsRound spreadM).toInt64.toInt} m for {endTs - startTs} s"
+      refinedKinds := #["walk-dwell"] }
+
 /-- Cut one walk at its first dwell; the trailing remainder is cut again. -/
 private def cutWalk (seg : Seg) (points : Array PointF) (steps : List FeasibilityStepPoint)
     (name : Namer) (trainBefore trainAfter : Bool) : Nat → Array Seg
@@ -358,18 +373,7 @@ private def cutWalk (seg : Seg) (points : Array PointF) (steps : List Feasibilit
     | some (a, b) =>
       let ds := fixes[a].ts
       let de := fixes[b].ts
-      let run := fixes.extract a.val (b.val + 1)
-      let cLat := (run.foldl (fun s p => s + p.lat) 0) / Float.ofNat run.size
-      let cLon := (run.foldl (fun s p => s + p.lon) 0) / Float.ofNat run.size
-      let spreadM := run.foldl (fun m p => max m (haversineMeters cLat cLon p.lat p.lon)) 0
-      let stay : Seg := name
-        { startTs := ds, endTs := de, mode := "stationary"
-          confidence := 0.9, confidenceMargin := 1000
-          avgSpeed := 0, maxSpeed := 0, linearity := 0, pointCount := Int.ofNat (b.val + 1 - a.val)
-          centroidLat := some cLat, centroidLon := some cLon
-          displayTz := seg.displayTz
-          refinedReason := some s!"stop inside a walk: held position within {toString (jsRound spreadM).toInt64.toInt} m for {de - ds} s"
-          refinedKinds := #["walk-dwell"] }
+      let stay := stopOver seg (fixes.extract a.val (b.val + 1)) ds de name
       -- The remainders keep the walk's name and refinement (a name re-derived
       -- over the shorter window picked the neighbouring street); only the
       -- kinematics are rebuilt.
@@ -379,6 +383,29 @@ private def cutWalk (seg : Seg) (points : Array PointF) (steps : List Feasibilit
       let before := keep (walkRemainder seg seg.startTs ds points false)
       let after := keep (walkRemainder seg de seg.endTs points true)
       #[before, stay] ++ cutWalk after points steps name false trainAfter fuel
+
+/-- Whether two stops of a walk are one: they lie at one place (`HERE_M`), and on the way
+    between them he was never out of its reach, twice as far. Of the four such pairs in
+    269 days three were rounds of a shop, 66 m at the furthest; the fourth lay 700 m on. -/
+private def oneRound (a way b : Seg) (points : Array PointF) : Bool :=
+  match a.centroidLat, a.centroidLon, b.centroidLat, b.centroidLon with
+  | some la, some lo, some lb, some mo =>
+    let near := fun (m : Float) (p : PointF) =>
+      min (haversineMeters la lo p.lat p.lon) (haversineMeters lb mo p.lat p.lon) ≤ m
+    let between := points.filter fun p => p.ts > way.startTs && p.ts < way.endTs
+    haversineMeters la lo lb mo ≤ HERE_M && between.all (near (2 * HERE_M))
+      && (!between.isEmpty || way.endTs - way.startTs < DWELL_MIN_S)
+  | _, _, _, _ => false
+
+/-- The pieces of one walk, the stops that are one (`oneRound`) joined. -/
+private def joinRounds (seg : Seg) (pieces : Array Seg) (points : Array PointF) (name : Namer) : Array Seg :=
+  pieces.foldl (init := #[]) fun out s =>
+    match (if out.size < 2 then none else out[out.size - 2]?), out.back? with
+    | some a, some way =>
+      if segMode a == "stationary" && segMode s == "stationary" && oneRound a way s points then
+        out.pop.pop.push (stopOver seg (sortedIn points a.startTs s.endTs) a.startTs s.endTs name)
+      else out.push s
+    | _, _ => out.push s
 
 /-- Carve every held position of `DWELL_MIN_S` or more out of each walking
     segment as a stay. Next to a train only a stop reached on foot is carved;
@@ -391,7 +418,7 @@ def splitWalksOnDwell (segments : Array Seg) (points : Array PointF)
     let nextTrain := if h1 : i + 1 < segments.size then segMode segments[i + 1] == "train" else false
     let prevTrain := if h0 : 0 < i then segMode (segments[i - 1]'(by have h1 : i < segments.size := hm_i.upper; omega)) == "train" else false
     if segMode seg != "walking" then out := out.push seg
-    else out := out ++ cutWalk seg points steps name prevTrain nextTrain points.size
+    else out := out ++ joinRounds seg (cutWalk seg points steps name prevTrain nextTrain points.size) points name
   return out
 
 end Dwell
@@ -428,6 +455,25 @@ private def cut := splitWalksOnDwell #[WALK] STOP [] unnamed
 private def marching : Array Verified.Geo.Worldline.FeasibilityStepPoint :=
   (Array.range 20).map fun i => { ts := Int.ofNat i * 60, steps := 60 }
 #guard (splitWalksOnDwell #[WALK] STOP marching.toList unnamed).size == 1
+
+-- Five minutes at a shelf, a turn through the aisles, five more 20 m on: one stop. The
+-- same with a turn round the block is two.
+private def SLOW : Float := 0.5
+private def WALKED_M : Array Float := #[0, 45, 90, 135, 180, 225, 270, 315, 360, 405, 450, 495, 540, 585, 630, 675, 720, 765, 810, 855]
+private def round_ (far : Float) : Array PointF :=
+  let still := fun (from_ : Int) (atM : Float) => (Array.range 11).map fun i =>
+    dfx (from_ + Int.ofNat i * 30) (if i % 2 == 0 then atM else atM + 3) SLOW
+  (WALKED_M.extract 0 10).mapIdx (fun i m => dfx (Int.ofNat i * 30) m)
+    ++ still 300 450
+    ++ (Array.range 6).map (fun i => dfx (630 + Int.ofNat i * 30) (if i % 2 == 0 then 450 + far else 450 - far))
+    ++ still 810 470
+    ++ WALKED_M.mapIdx (fun i m => dfx (1140 + Int.ofNat i * 30) (515 + m))
+private def turn (far : Float) : Array (String × Int × Int) :=
+  (splitWalksOnDwell #[{ startTs := 0, endTs := 1740, mode := "walking" }] (round_ far) [] unnamed).map
+    fun s => (s.mode, s.startTs, s.endTs)
+#guard turn 60 == #[("walking", 0, 300), ("stationary", 300, 1110), ("walking", 1110, 1740)]
+#guard turn 200 == #[("walking", 0, 300), ("stationary", 300, 600), ("walking", 600, 810), ("stationary", 810, 1110),
+  ("walking", 1110, 1740)]
 
 -- The stop is named through the injected namer, which sees the carved stay
 -- itself — window and centroid — and hands back its place and identity.

@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::auth::session::UserSession;
+use crate::mirror_source::Misses;
 use crate::state::AppState;
 use crate::{classification_inputs, head, lean, mirror_source, timezone, velocity_cache};
 
@@ -63,7 +64,15 @@ pub async fn fold_day(
     let (st, user_id, date) = (st.clone(), user_id.to_owned(), date.to_owned());
     let tz = tz.map(str::to_owned);
     in_fold_slot(async move {
-        let out = compute_with(&st, &user_id, &date, tz.as_deref(), walk_match).await;
+        let out = compute(
+            &st,
+            &user_id,
+            &date,
+            tz.as_deref(),
+            walk_match,
+            Misses::Queue,
+        )
+        .await;
         // The fold's working set — inputs, OSM answers, the Lean payload — is
         // dropped by now; only the day's answer is still held. See `trim_heap`.
         crate::fold::trim_heap().await;
@@ -235,7 +244,7 @@ pub async fn warm_recent(st: &AppState) {
             let date = day.format("%Y-%m-%d").to_string();
             let t0 = std::time::Instant::now();
             let _slot = fold_slot().await;
-            match compute(st, &user, &date, None).await {
+            match compute(st, &user, &date, None, true, Misses::Queue).await {
                 Ok(_) => tracing::info!(
                     %date,
                     ms = t0.elapsed().as_millis() as u64,
@@ -276,19 +285,18 @@ async fn warm_rest_hr(st: &AppState, user: &str) {
 
 /// Compute one day, on a cache miss. `pub` for the `backend velocity` binary
 /// (a separate crate), the one proof this assembles a real response.
-pub async fn compute(st: &AppState, user_id: &str, date: &str, tz: Option<&str>) -> Result<Value> {
-    compute_with(st, user_id, date, tz, true).await
-}
-
-/// [`compute`] with the pedestrian matcher switchable: `walk_match = false` is
-/// `?walkMatch=0`, the raw baseline. It reaches the fold as `env.walkMatch`; in
-/// the cache key alone, the A/B would compare a value with itself.
-pub async fn compute_with(
+///
+/// `walk_match = false` is `?walkMatch=0`, the raw baseline. It reaches the fold
+/// as `env.walkMatch`; in the cache key alone, the A/B would compare a value
+/// with itself. `misses` forgotten, the day is only read: neither a lookup nor
+/// a decode is queued.
+pub async fn compute(
     st: &AppState,
     user_id: &str,
     date: &str,
     tz: Option<&str>,
     walk_match: bool,
+    misses: Misses,
 ) -> Result<Value> {
     let home_tz = crate::sync_state::home_tz(&st.pool, user_id).await?;
     let display_tz = tz.unwrap_or(&home_tz);
@@ -340,8 +348,10 @@ pub async fn compute_with(
     // the decode worker; this read serves what is stored. Judged on the home
     // zone's day, as `decode-day` records it.
     let queued = match timezone::date_bounds_utc(date, Some(&home_tz)) {
-        Ok(home) => backend_queue_if_stale(&st.pool, user_id, date, home.end_utc, &inputs).await,
-        Err(_) => false,
+        Ok(home) if misses == Misses::Queue => {
+            backend_queue_if_stale(&st.pool, user_id, date, home.end_utc, &inputs).await
+        }
+        _ => false,
     };
     mark(&mut timing, "load");
     for (name, ms) in load_split {
@@ -352,18 +362,9 @@ pub async fn compute_with(
     // A day never decoded is being decoded (it was queued above): its track
     // and batteries now, its states when the worker has written them.
     if inputs.get("hsmmDecode").is_none_or(Value::is_null) {
-        return Ok(json!({
-            "points": h.points.iter().map(|p| json!({
-                "ts": p.ts, "lat": p.lat, "lon": p.lon,
-                "speedKmh": p.speed_kmh, "bearing": p.bearing,
-            })).collect::<Vec<_>>(),
-            "rawFixes": h.display_fixes.iter().map(|f| json!({
-                "ts": f.ts, "lat": f.lat, "lon": f.lon, "accuracy": f.accuracy,
-            })).collect::<Vec<_>>(),
-            "segments": [], "states": [], "episodes": [], "journeys": [],
-            "battery": h.battery.iter().map(|(ts, l)| json!({ "ts": ts, "level": l })).collect::<Vec<_>>(),
-            "decoding": true,
-        }));
+        let mut body = day_body(&h, &Value::Null);
+        body["decoding"] = json!(true);
+        return Ok(body);
     }
     let cap = head::capture(&inputs, date, user_id)?;
     mark(&mut timing, "head");
@@ -375,14 +376,9 @@ pub async fn compute_with(
     mirror_source::take_db_nanos();
     crate::rowset_answerer::take_lean_nanos();
     crate::fold::LEDGER.take();
-    let folded = mirror_source::fold_from_mirror(
-        st.pool.clone(),
-        cap,
-        inputs.clone(),
-        now_ms,
-        mirror_source::Misses::Queue,
-    )
-    .await?;
+    let folded =
+        mirror_source::fold_from_mirror(st.pool.clone(), cap, inputs.clone(), now_ms, misses)
+            .await?;
     let mirror_queries = mirror_source::take_queries();
     let db_ms = mirror_source::take_db_nanos() / 1_000_000;
     let lean_ms = crate::rowset_answerer::take_lean_nanos() / 1_000_000;
@@ -421,12 +417,6 @@ pub async fn compute_with(
         }
     }
     timing.append(&mut ledger);
-    let segments = out.get("segs").cloned().unwrap_or_else(|| json!([]));
-
-    // Drawn geometry ships once, in `episodes`: the segment path arrays are
-    // intermediates no frontend reads and would double the response.
-    let segments = strip_paths(segments);
-
     // The watch trace rides alongside rather than inside: a database hiccup
     // should cost the second line on a chart, not the day.
     let watch_battery = crate::watch_battery::load(
@@ -450,7 +440,40 @@ pub async fn compute_with(
         Err(e) => tracing::warn!(date, error = %format!("{e:#}"), "rail fill scan failed"),
     }
 
-    let mut body = json!({
+    let mut body = day_body(&h, &out);
+    body["watchBattery"] = levels(&watch_battery);
+    // The fold's ask count rides here too: how many lookups the day
+    // made and how many were answered, which is what distinguishes a slow
+    // day from a deep one.
+    body["timing"] = timing_with(
+        &timing,
+        folded.asks.len(),
+        folded.answered(),
+        mirror_queries,
+        db_ms,
+        lean_ms,
+    );
+    // A newer decode of this day is on its way (it was queued above): the
+    // reader asks again for it. Only where true, as `decoding` is.
+    if queued {
+        body["refreshing"] = json!(true);
+    }
+    Ok(body)
+}
+
+/// A battery's `(ts, level)` pairs as the chart reads them.
+fn levels(pairs: &[(i64, i64)]) -> Value {
+    pairs
+        .iter()
+        .map(|(ts, level)| json!({ "ts": ts, "level": level }))
+        .collect()
+}
+
+/// The day as the page reads it (`VelocityData` in `health.service.ts`): its track, and
+/// what the fold says of it, nothing for a day still to be decoded.
+pub fn day_body(h: &head::Head, folded: &Value) -> Value {
+    let part = |k: &str| folded.get(k).cloned().unwrap_or_else(|| json!([]));
+    json!({
         "points": h.points.iter().map(|p| json!({
             "ts": p.ts, "lat": p.lat, "lon": p.lon,
             "speedKmh": p.speed_kmh, "bearing": p.bearing,
@@ -461,29 +484,17 @@ pub async fn compute_with(
         "rawFixes": h.display_fixes.iter().map(|f| json!({
             "ts": f.ts, "lat": f.lat, "lon": f.lon, "accuracy": f.accuracy,
         })).collect::<Vec<_>>(),
-        "segments": segments,
-        "states": out.get("states").cloned().unwrap_or_else(|| json!([])),
+        // Drawn geometry ships once, in `episodes`: the segment path arrays are
+        // intermediates no frontend reads and would double the response.
+        "segments": strip_paths(part("segs")),
+        "states": part("states"),
         // Decoded, not forwarded. See `decode_episode_bits` — the fold's
         // bit-string coordinates hung the Android app for a full day.
-        "episodes": decode_episode_bits(out.get("episodes").cloned().unwrap_or_else(|| json!([]))),
+        "episodes": decode_episode_bits(part("episodes")),
         // The timeline's collapsible journeys, assembled server-side.
-        "journeys": out.get("journeys").cloned().unwrap_or_else(|| json!([])),
-        // `Battery` is already `(ts, level)` pairs — the chart's own shape.
-        "battery": h.battery.iter().map(|(ts, l)| json!({ "ts": ts, "level": l })).collect::<Vec<_>>(),
-        "watchBattery": watch_battery.iter().map(|(ts, l)| json!({ "ts": ts, "level": l })).collect::<Vec<_>>(),
-        // The fold's ask count rides here too: how many lookups the day
-        // made and how many were answered, which is what distinguishes a slow
-        // day from a deep one.
-        "timing": timing_with(
-            &timing, folded.asks.len(), folded.answered(), mirror_queries, db_ms, lean_ms,
-        ),
-    });
-    // A newer decode of this day is on its way (it was queued above): the
-    // reader asks again for it. Only where true, as `decoding` is.
-    if queued {
-        body["refreshing"] = json!(true);
-    }
-    Ok(body)
+        "journeys": part("journeys"),
+        "battery": levels(&h.battery),
+    })
 }
 
 /// The phase timings plus the fold's cost; `asks` and `answered` are counts of

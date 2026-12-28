@@ -442,6 +442,47 @@ fn the_chain_still_resolves_without_the_relation_cache() {
     assert_eq!(train["alightStation"], "Echo");
 }
 
+/// The train of [`ride_request`] held at its first stop, and nothing yet that says he got
+/// off: whether the ride goes on is asked of where his rides from Alpha have ended.
+#[test]
+fn a_ride_goes_on_where_his_rides_go_on() {
+    setup();
+    const STOP: i64 = T0 + 30 + 120;
+    const HELD_S: i64 = 9 * 60;
+    let relations = serde_json::json!([{
+        "osmRelationId": 1, "routeType": "subway",
+        "lineRef": "Central", "lineName": line::NAME,
+        "stops": line::NAMES.iter().zip(line::LONS)
+            .map(|(name, lon)| serde_json::json!({ "name": name, "lat": 51.5, "lon": lon }))
+            .collect::<Vec<_>>(),
+    }]);
+    let last = |his_end: &str| {
+        let mut r = ride_request(relations.clone());
+        let ran = r["observation"]["points"].as_array().unwrap().clone();
+        let points: Vec<_> = ran
+            .into_iter()
+            .filter(|p| p["ts"].as_i64().unwrap() < STOP)
+            .chain((0..HELD_S / 15).map(|q| {
+                serde_json::json!({
+                    "ts": STOP + q * 15, "lat": 51.5, "lon": line::LONS[1], "speedKmh": 0.0,
+                })
+            }))
+            .collect();
+        r["observation"]["points"] = serde_json::json!(points);
+        r["observation"]["nowTs"] = serde_json::json!(STOP + HELD_S);
+        r["rideEnds"] = serde_json::json!([["Alpha", his_end, 40]]);
+        let segs = lean::assemble_segments(&r)
+            .expect("assemblesegments")
+            .expect("a viable path");
+        segs.as_array().unwrap().last().unwrap().clone()
+    };
+    let on = last("Echo");
+    assert_eq!(on["mode"], "train", "{on}");
+    assert_eq!(on["boardStation"], "Alpha", "{on}");
+    let off = last("Bravo");
+    assert_eq!(off["mode"], "stationary", "{off}");
+}
+
 /// A day without a fix is where the day before left him, by the same fix the backend
 /// sends (`classification_inputs`' `dayBefore`); on his way at midnight he is nowhere yet.
 #[test]
@@ -468,4 +509,77 @@ fn a_day_begins_where_the_day_before_ended_at_rest() {
     assert_eq!(begun("stationary", 51.5), 7);
     assert_eq!(begun("stationary", 51.6), 8);
     assert_eq!(begun("train", 51.5), begun("train", 51.6));
+}
+
+/// The first minutes after midnight, the phone and the watch silent: all there is of the
+/// day is where he was, and he is there still, at rest. With no memory of that the cheapest
+/// state won, a minute on a bicycle.
+#[test]
+fn a_day_of_one_minute_goes_on_as_the_day_before_ended() {
+    setup();
+    let mut o = observation(serde_json::json!([]));
+    for k in ["points", "reported", "hr", "steps", "sleep"] {
+        o[k] = serde_json::json!([]);
+    }
+    o["nowTs"] = serde_json::json!(T0 + 75);
+    o["dayBefore"] = serde_json::json!({
+        "mode": "stationary", "since": T0 - 7200, "placeId": 7,
+        "fix": { "ts": T0 - 600, "lat": 51.5, "lon": -0.1, "accuracy": 10.0 },
+    });
+    let mut r = request_default_max_d(o);
+    r["places"] = serde_json::json!([
+        { "id": 7, "name": "Flat", "lat": 51.5, "lon": -0.1, "hourProfile": null, "dwell": 3600.0 },
+        { "id": 8, "name": "Desk", "lat": 51.6, "lon": -0.1, "hourProfile": null, "dwell": 7200.0 },
+    ]);
+    let segs = lean::assemble_segments(&r)
+        .expect("assemblesegments")
+        .expect("a viable path");
+    assert_eq!(segs.as_array().map(Vec::len), Some(1), "{segs}");
+    assert_eq!(segs[0]["mode"], "stationary");
+    assert_eq!(segs[0]["placeId"], 7);
+}
+
+/// The first minutes after midnight, a fix every other one and all of them at his bed: he
+/// lies there still. A car or a bicycle is a leg of a journey from the first minute on, and
+/// one that stands still says so by its speed.
+#[test]
+fn a_day_does_not_begin_in_a_vehicle_that_stands_at_his_bed() {
+    setup();
+    let fix = |minute: i64, accuracy: f64| {
+        serde_json::json!({
+            "ts": T0 + minute * 60, "lat": 51.5, "lon": -0.1, "speedKmh": 0.0, "accuracyM": accuracy,
+        })
+    };
+    let begun = |with_pulse: bool| {
+        // A street before the door, the railway beyond it.
+        let b = backend::fold_payload::bits;
+        let near: Vec<_> = (0..7)
+            .map(|m| serde_json::json!([T0 + m * 60, b(30.0), b(400.0)]))
+            .collect();
+        let mut o = observation(serde_json::json!(near));
+        o["points"] = serde_json::json!([fix(0, 12.0), fix(2, 51.0), fix(4, 12.0)]);
+        o["steps"] = serde_json::json!([]);
+        o["hr"] = (0..7)
+            .filter(|_| with_pulse)
+            .map(|m| serde_json::json!({ "ts": T0 + m * 60, "bpm": 70.0 }))
+            .collect();
+        o["nowTs"] = serde_json::json!(T0 + 7 * 60);
+        o["dayBefore"] = serde_json::json!({
+            "mode": "stationary", "since": T0 - 7200, "placeId": 7, "fix": null,
+        });
+        let mut r = request_default_max_d(o);
+        r["places"] = serde_json::json!([
+            { "id": 7, "name": "Flat", "lat": 51.5, "lon": -0.1, "hourProfile": null, "dwell": 3600.0 },
+            { "id": 8, "name": "Desk", "lat": 51.6, "lon": -0.1, "hourProfile": null, "dwell": 7200.0 },
+        ]);
+        lean::assemble_segments(&r)
+            .expect("assemblesegments")
+            .expect("a viable path")
+    };
+    for with_pulse in [false, true] {
+        let segs = begun(with_pulse);
+        assert_eq!(segs.as_array().map(Vec::len), Some(1), "{segs}");
+        assert_eq!(segs[0]["mode"], "stationary", "{segs}");
+        assert_eq!(segs[0]["placeId"], 7, "{segs}");
+    }
 }

@@ -32,6 +32,7 @@ import Verified.Hsmm.Journey
 import Verified.Hsmm.JourneyBuild
 import Verified.Hsmm.JourneyPath
 import Verified.Hsmm.JourneyStations
+import Verified.Hsmm.DarkChange
 import Verified.Hsmm.RideEdges
 import Verified.Hsmm.Ckpt
 import Verified.Hsmm.Packed
@@ -101,6 +102,7 @@ import Verified.Geo.WalkSmooth
 import Verified.Geo.CorridorStall
 import Verified.Geo.DisplayGate
 import Verified.Geo.Retrace
+import Verified.Geo.RailEnds
 import Verified.Geo.RailMatch
 import Verified.Geo.RailSnap
 import Verified.JsNum

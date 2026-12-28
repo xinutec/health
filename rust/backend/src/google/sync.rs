@@ -679,23 +679,39 @@ pub async fn sync_sleep(
             }
         }
 
+        // Google moves a night's start too. Where another row already holds the
+        // new one, that row is the night (`uniq_sleep_user_start`) and this
+        // session's own, at the old start, is superseded: left in place it would
+        // refuse the write below, and the sync with it, every time.
         sqlx::query(
-            // Figures overwrite (Google revises a recent night); tz and
-            // `start_time_utc` are preserved. `date`, `is_main_sleep` and
-            // `end_time_utc` overwrite too: an in-progress session has neither
-            // its true end nor `mainSleep`, and keeping them hid the night from
-            // the dashboard.
+            "DELETE old, st FROM sleep old \
+             JOIN sleep night ON night.user_id = old.user_id AND night.start_time = ? \
+               AND night.log_id <> old.log_id \
+             LEFT JOIN sleep_stages st ON st.user_id = old.user_id AND st.sleep_log_id = old.log_id \
+             WHERE old.user_id = ? AND old.log_id = ?",
+        )
+        .bind(&s.start_time)
+        .bind(user_id)
+        .bind(s.log_id)
+        .execute(pool)
+        .await
+        .with_context(|| format!("dropping the superseded start of {}", s.date))?;
+
+        sqlx::query(
+            // What Google says of the night overwrites: it revises a recent one, its
+            // start and end with it, and an in-progress session has neither its
+            // true end nor `mainSleep`. Only `tz`, which it does not name, stays.
             "INSERT INTO sleep (user_id, log_id, date, start_time, end_time, duration_ms, \
              efficiency, minutes_asleep, minutes_awake, minutes_deep, minutes_light, \
              minutes_rem, minutes_wake, is_main_sleep, tz, start_time_utc, end_time_utc) \
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?) \
-             ON DUPLICATE KEY UPDATE date=VALUES(date), end_time=VALUES(end_time), \
-             is_main_sleep=VALUES(is_main_sleep), \
+             ON DUPLICATE KEY UPDATE date=VALUES(date), start_time=VALUES(start_time), \
+             end_time=VALUES(end_time), is_main_sleep=VALUES(is_main_sleep), \
              duration_ms=VALUES(duration_ms), efficiency=VALUES(efficiency), \
              minutes_asleep=VALUES(minutes_asleep), minutes_awake=VALUES(minutes_awake), \
              minutes_deep=VALUES(minutes_deep), minutes_light=VALUES(minutes_light), \
              minutes_rem=VALUES(minutes_rem), minutes_wake=VALUES(minutes_wake), \
-             start_time_utc=COALESCE(start_time_utc, VALUES(start_time_utc)), \
+             start_time_utc=VALUES(start_time_utc), \
              end_time_utc=VALUES(end_time_utc)",
         )
         .bind(user_id)

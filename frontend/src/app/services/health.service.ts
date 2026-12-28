@@ -3,13 +3,17 @@ import { localDay } from "../chart-theme";
 import type { DayStateMode } from "../modes";
 import { ConnectionStateService } from "./connection-state.service";
 
+// The server's answers, written by hand: `rust/backend/tests/corpus/page.rs` holds them
+// against what it really sends, so a field under another name fails the gate.
+
 export interface ActivityDay {
   date: string;
   steps: number;
   calories_total: number;
   calories_active: number;
-  distance_km: number;
-  minutes_sedentary: number;
+  /** DECIMAL and BIGINT are strings on the wire: exactness, and 64-bit ids. */
+  distance_km: string;
+  minutes_sedentary: number | null;
   minutes_lightly_active: number;
   minutes_fairly_active: number;
   minutes_very_active: number;
@@ -33,7 +37,7 @@ export interface SleepLog {
   /** IANA zone the night was lived in — what turns the instants above back into
    *  the clock he saw. */
   tz?: string | null;
-  duration_ms: number;
+  duration_ms: string;
   efficiency: number;
   minutes_asleep: number;
   minutes_awake: number;
@@ -41,7 +45,8 @@ export interface SleepLog {
   minutes_light: number | null;
   minutes_rem: number | null;
   minutes_wake: number | null;
-  is_main_sleep: boolean;
+  /** 0 or 1. */
+  is_main_sleep: number;
 }
 
 export interface SleepStage {
@@ -49,10 +54,8 @@ export interface SleepStage {
    *  wall clock and the zone, and drops a row it cannot place (#1532). The wall
    *  clock itself is no longer served — it carried a "Z" it had not earned. */
   ts_utc: string;
-  /** IANA zone the night was lived in. The honest way to turn `ts_utc` into the
-   *  clock he saw — it bends where a fixed offset cannot, which matters on a
-   *  night he changed zones. */
-  tz?: string | null;
+  /** How far the clock he saw was ahead of UTC then, in minutes: a BIGINT, so a string. */
+  utc_offset_min: string;
   stage: string;
   duration_seconds: number;
 }
@@ -63,8 +66,8 @@ export interface HeartRatePoint {
    *  nothing but a position in time, so an unplaced one has no chart to be on
    *  (#1532). */
   ts_utc: string;
-  /** IANA zone the reading was taken in, for labelling. */
-  tz?: string | null;
+  /** As a sleep stage's. */
+  utc_offset_min: string;
   bpm: number;
 }
 
@@ -72,7 +75,7 @@ export interface VelocityPoint {
   ts: number;
   lat: number;
   lon: number;
-  speed_kmh: number;
+  speedKmh: number;
   bearing: number;
 }
 
@@ -121,53 +124,35 @@ export function effectiveMode(seg: TrackSegment): string {
   return seg.refinedMode ?? seg.mode;
 }
 
+/** A stretch of the day's track as the speed chart paints it: the timeline reads
+ *  `states`, the map `episodes`. */
 export interface TrackSegment {
   startTs: number;
   endTs: number;
+  /** Read through `effectiveMode()`, never directly. */
   mode: string;
-  /** 0-1 probability of the chosen mode, normalised across modes. */
-  confidence: number;
-  /** Ratio of best mode score to runner-up. > 2 unambiguous, ~1 ambiguous. */
-  confidenceMargin: number;
-  avgSpeed: number;
-  maxSpeed: number;
-  linearity: number;
-  pointCount: number;
-  // OSM enrichment (optional, may not be present if Nominatim/Overpass failed)
-  place?: string;
-  city?: string; // city/town/village (stationary segments) — used to group consecutive same-city entries
-  wayName?: string;
-  refinedMode?: string;
+  refinedMode?: string | null;
   /** Stop-pattern refinement of a road-vehicle leg: "bus" when the leg's
    *  dwells coincide with bus stops, or its endpoints match a bus route.
-   *  The mode stays "driving"; this is what makes it a bus for display.
-   *  Read it through `effectiveMode()` — never off `mode` directly. */
-  vehicleKind?: "bus";
-  refinedReason?: string;
+   *  The mode stays "driving"; this is what makes it a bus for display. */
+  vehicleKind?: "bus" | null;
   /** IANA tz the segment's timestamps should be rendered in.
    *  Derived per-segment from the segment's location (stationary
    *  centroid, moving midpoint). Lets the UI show times "as you
    *  experienced them" — morning in one tz, evening in another
-   *  on a travel day.
-   *
-   *  ⚠ NULLABLE ON THE WIRE, not merely absent. The backend derives it from a
-   *  geo lookup, and it serialises a missing one as `null` — so a reader that
-   *  tests `=== undefined` lets it through. That is not hypothetical: it blanked
-   *  the dashboard on 2026-09-12 when Overpass was unreachable and 42 lookups
-   *  went unanswered (#1153). */
+   *  on a travel day. */
   displayTz?: string | null;
-  // The segment-level path arrays (snappedPath/matchedPath/walkMatchedPath)
-  // are pipeline intermediates; the API strips them — drawn geometry arrives
-  // once, in `episodes`.
 }
 
+/** What the server knows nothing of is `null` on the wire, not absent: a reader that asks
+ *  `=== undefined` lets it through, and `Intl` throws on a zone that is `null`. */
 export interface DayState {
   startTs: number;
   endTs: number;
   mode: DayStateMode;
   /** Human-readable place (stationary / sleeping), or the station a walk
    *  changes trains in, which then has no `wayName`. */
-  place?: string;
+  place?: string | null;
   /** How often a name like this one has been right on the confirmed days
    *  (0–1): by the rule that named it, and for a guessed venue by how
    *  clearly it beat its neighbours (`Verified.Geo.NameConfidence`). `null`
@@ -177,29 +162,26 @@ export interface DayState {
    *  by the backend (`DayState.cityForState`) rather than re-derived here: the
    *  client used to join back to TrackSegment by midpoint, which was the same
    *  rule computed twice (#339). */
-  city?: string;
+  city?: string | null;
   /** Human-readable way (moving — road, line, station-pair). */
-  wayName?: string;
+  wayName?: string | null;
   /** True iff user was asleep during a moving state (sleeping on a
    *  train, etc.). Omitted on mode=sleeping where it'd be redundant. */
-  asleep?: boolean;
+  asleep?: boolean | null;
   /** IANA tz to render this state's timestamps in. Populated from
    *  the underlying segment, or from the sleep window's tz for
    *  synthesized sleeping intervals that have no overlapping
    *  segment.
-   *
-   *  ⚠ NULLABLE ON THE WIRE. Lean's `Option String` renders as `null`, and the
-   *  DEGRADED DAY is exactly when it is missing — which is exactly when the UI
-   *  most needs to still draw. */
+ */
   tz?: string | null;
   /** For sleeping states only: minutes the user was actually asleep
    *  (Fitbit minutes_asleep). Differs from the wall-clock span by
    *  the time spent awake in bed. */
-  minutesAsleep?: number;
+  minutesAsleep?: number | null;
   /** True when this state was inferred from the surrounding days rather
    *  than observed — no data for the day, but it's fully constrained
    *  (same place before and after). The timeline marks it "no data". */
-  inferred?: boolean;
+  inferred?: boolean | null;
 }
 
 /** Display geometry for one episode, 1:1 with a DayState. The map
@@ -220,9 +202,9 @@ export interface EpisodeGeometry {
   /** `inferred`: the edge arriving at this point draws dashed: backed by
    *  neither a mapped path nor a sharp GPS fix, or (`walled`) entering a
    *  building no fix places him in and no mapped walkway crosses. */
-  points: { lat: number; lon: number; ts?: number; inferred?: boolean; walled?: boolean }[];
+  points: { lat: number; lon: number; ts?: number | null; inferred?: boolean; walled?: boolean }[];
   /** Stay label for an `anchor` episode — drives the marker popup. */
-  place?: string;
+  place?: string | null;
 }
 
 /** IANA timezone to render a timestamp in: the covering segment's

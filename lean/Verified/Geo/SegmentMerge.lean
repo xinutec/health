@@ -230,12 +230,29 @@ private def quantile (xs : Array Float) (q : Float) : Float :=
   if ys.isEmpty then 0 else
   ys[min (ys.size - 1) (q * Verified.FloatConst.natToFloat ys.size).toUInt64.toNat]!
 
+/-- So many minutes in a row of so many steps, and he has left: of 550 runs inside stays
+on 266 days one was as long, and none in the 51 walks taken back below. -/
+def LEFT_MIN : Nat := 5
+def LEFT_SPM : Float := 70
+
+/-- Whether he walked off between `lo` and `hi`, by his steps (`(minute, steps)`). -/
+def walkedOff (steps : Array (Int × Float)) (lo hi : Int) : Bool :=
+  let brisk := (steps.filter fun (t, n) => lo ≤ t && t < hi && n ≥ LEFT_SPM).map (·.1)
+  brisk.any fun t => (List.range LEFT_MIN).all fun k => brisk.contains (t + 60 * Int.ofNat k)
+
+/-- A walk the day ends in and that has not left the place of the stay before it by now
+is none: on foot he is out of a building in a few minutes. -/
+def LINGER_S : Int := 600
+
 /-- A run of moving segments between two stays at one place is that stay when it
-never left: it has no fix (a dark stretch labelled by its steps), or every fix
-lies inside the place as the stays' own fixes show it (within `EXTENT_SHARE` of
-their distances from the median, plus each fix's accuracy). Steps and a few
-tens of metres inside a building are moving about in the place. -/
-def absorbMoveInsidePlace (segments : Array Seg) (fixes : Array AccFix) : Array Seg := Id.run do
+never left: it has no fix (a dark stretch labelled by its steps) and no walk's
+steps (`walkedOff`), or every fix lies inside the place as the stays' own fixes
+show it (within `EXTENT_SHARE` of their distances from the median, plus each fix's
+accuracy). Steps and a few tens of metres inside a building are moving about in the
+place. So is a walk the day ends in, or has come to by now, once it has lasted
+(`LINGER_S`): with fixes, all inside, and no walk's steps. -/
+def absorbMoveInsidePlace (segments : Array Seg) (fixes : Array AccFix)
+    (steps : Array (Int × Float) := #[]) : Array Seg := Id.run do
   let mut out := segments
   let mut i := 0
   while i < out.size do
@@ -247,11 +264,15 @@ def absorbMoveInsidePlace (segments : Array Seg) (fixes : Array AccFix) : Array 
     let mut j := i
     while j < out.size && effectiveMode out[j]! != "stationary" do
       j := j + 1
-    let verdict : Option String := match out[i - 1]?, out[j]? with
+    let verdict : Option String := match out[i - 1]?, (out[j]?).orElse fun _ => lingering out i with
       | some prev, some next =>
         if !(i > 0 && effectiveMode prev == "stationary" && samePlace prev next) then none else
         let run := fixes.filter fun f => f.ts ≥ seg.startTs && f.ts < next.startTs
-        if run.isEmpty then some "no fix between two stays at" else
+        let open_ := j == out.size
+        if open_ && (run.isEmpty || walkedOff steps seg.startTs next.startTs) then none else
+        if run.isEmpty then
+          if walkedOff steps seg.startTs next.startTs then none else some "no fix between two stays at"
+        else
         -- Inside the visit as its last hour either side shows it, or as both
         -- whole stays do: a hospital visit spans buildings, and a quiet evening
         -- at home keeps its arrival's fixes.
@@ -286,6 +307,14 @@ def absorbMoveInsidePlace (segments : Array Seg) (fixes : Array AccFix) : Array 
             | none => reason) }
     i := j
   return out
+where
+  /-- The stay before a long walk that ends the day, as it would go on after it. -/
+  lingering (out : Array Seg) (i : Nat) : Option Seg := do
+    let prev ← out[i - 1]?
+    let last ← out.back?
+    guard (prev.place.any (· != "") && last.endTs - prev.endTs ≥ LINGER_S)
+    guard ((out.extract i out.size).all (effectiveMode · == "walking"))
+    return { prev with startTs := last.endTs, endTs := last.endTs }
 
 -- An office morning and afternoon around a three-minute walk: the stays' fixes
 -- within ~10 m of the desk, one in ten at a second spot 40 m off.
@@ -310,6 +339,12 @@ private def runFixes (dLat : Float) : Array AccFix :=
     { ts := 3700, lat := DESK_LAT + dLat, lon := DESK_LON, acc := 10 }]
 -- Dark: the stay.
 #guard effectiveMode (absorbMoveInsidePlace walkOut officeStays)[1]! == "stationary"
+-- Dark with five brisk minutes in a row: he left; with four of them he did not.
+private def briskFor (n : Nat) : Array (Int × Float) := (Array.range n).map fun k => (3600 + 60 * Int.ofNat k, 100)
+private def longWalk : Array Seg :=
+  (walkOut.set! 1 { walkOut[1]! with endTs := 3960 }).set! 2 { walkOut[2]! with startTs := 3960 }
+#guard effectiveMode (absorbMoveInsidePlace longWalk #[] (briskFor 5))[1]! == "walking"
+#guard effectiveMode (absorbMoveInsidePlace longWalk #[] (briskFor 4))[1]! == "stationary"
 -- 30 m from the desk, inside the second spot's reach: the stay.
 #guard effectiveMode (absorbMoveInsidePlace walkOut (officeStays ++ runFixes 0.00027))[1]! == "stationary"
 -- 300 m away: he left; the walk stands.
@@ -317,6 +352,17 @@ private def runFixes (dLat : Float) : Array AccFix :=
 -- Two different places either side: the walk stands, inside or not.
 #guard effectiveMode (absorbMoveInsidePlace (walkOut.set! 2 { walkOut[2]! with place := some "Home" })
   (officeStays ++ runFixes 0.00027))[1]! == "walking"
+
+-- The day ends in the walk, or has come so far: twelve minutes and still at the desk is
+-- no walk; five are too few to say, and a dark one says nothing.
+private def walkOn (minutes : Int) (dLat? : Option Float) (steps : Array (Int × Float) := #[]) : String :=
+  let day := #[walkOut[0]!, { walkOut[1]! with endTs := 3600 + 60 * minutes }]
+  let fixes := (dLat?.map fun d => (Array.range minutes.toNat).map fun k : Nat => (
+    { ts := 3600 + 60 * Int.ofNat k, lat := DESK_LAT + d, lon := DESK_LON, acc := 10 } : AccFix)).getD #[]
+  effectiveMode (absorbMoveInsidePlace day (officeStays.filter (·.ts < 3600) ++ fixes) steps)[1]!
+#guard walkOn 12 (some 0.00027) == "stationary" && walkOn 5 (some 0.00027) == "walking"
+#guard walkOn 12 (some 0.0027) == "walking" && walkOn 12 none == "walking"
+#guard walkOn 12 (some 0.00027) (briskFor 5) == "walking"
 
 /-! ## `mergePausesInWalks` -/
 

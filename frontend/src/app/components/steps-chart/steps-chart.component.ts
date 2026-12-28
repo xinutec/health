@@ -3,7 +3,7 @@ import { MatCardModule } from "@angular/material/card";
 import { BaseChartDirective } from "ng2-charts";
 import type { ChartConfiguration } from "chart.js";
 import type { ActivityDay } from "../../services/health.service";
-import { ChartTheme, GRID, TICK } from "../../chart-theme";
+import { ChartTheme, GRID, TICK, formatDay } from "../../chart-theme";
 
 @Component({
   selector: "app-steps-chart",
@@ -41,8 +41,4 @@ export class StepsChartComponent {
       });
     });
   }
-}
-
-function formatDay(date: string): string {
-  return new Date(date).toLocaleDateString("en", { month: "short", day: "numeric" });
 }

@@ -4,6 +4,8 @@
 use super::mirror::*;
 use anyhow::{Context, Result};
 use backend::db;
+use backend::mirror_source::Misses;
+use backend::routes::velocity::compute;
 
 /// How a run of the miner is measured rather than written: the outputs ride the
 /// production mining path, so what they show is what the cron mines.
@@ -11,7 +13,7 @@ pub(crate) struct MineSinks {
     /// Mine and report, writing nothing.
     pub(crate) dry: bool,
     /// The mined places as they would be written — the id each matched, the
-    /// centroid, the visit count and spread — before the amenity vote; a dry
+    /// centroid, the visit count and spread — before the names; a dry
     /// run with no other sink stops there.
     pub(crate) places_out: Option<String>,
     /// The blob of his habits as it would be written.
@@ -23,7 +25,7 @@ pub(crate) struct MineSinks {
 
 /// Rebuild `focus_places` and `venue_type_priors` from PhoneTrack history: the
 /// IO around `ServeEntry`'s `focus` mode (the geometry) and
-/// `Verified.Geo.FocusMining.mineCluster` (the amenity vote). `radius_m` is
+/// `Verified.Geo.FocusMining.mineCluster` (what each place is called). `radius_m` is
 /// always [`FOCUS_RADIUS_M`].
 pub(crate) async fn refresh_focus_places(
     pool: &sqlx::MySqlPool,
@@ -215,7 +217,7 @@ pub(crate) async fn refresh_focus_places_one(
         }
     }
 
-    // ── 5. the amenity vote, per cluster ────────────────────────────────────
+    // ── 5. what lies near each stay ─────────────────────────────────────────
     // `MirrorSource` may only be touched from a blocking thread, inside a
     // closure that cannot await, so zones are resolved first and plain data
     // crosses.
@@ -231,19 +233,22 @@ pub(crate) async fn refresh_focus_places_one(
         samples: Vec<(u32, u32)>,
     }
     struct PendingCluster {
-        lat: f64,
-        lon: f64,
         stays: Vec<PendingStay>,
-        /// Its stays teach his habits: not where the day names him by intent
-        /// (Home, Work), whose stays never reach the venue picker.
+        /// Its stays teach his habits and are named by them: not where the day names
+        /// him by intent (Home, Work), whose stays never reach the venue picker.
         habits: bool,
+    }
+
+    /// A cluster's stays the mirror could answer for, and whether there were others.
+    struct MinedStays {
+        stays: Vec<backend::lean::MineStay>,
+        habits: bool,
+        missed: bool,
     }
 
     let mut pending: Vec<PendingCluster> = Vec::with_capacity(mined.len());
     let mut residential = 0usize;
     for c in mined {
-        let clat = c.get("lat").and_then(bitsf).context("cluster has no lat")?;
-        let clon = c.get("lon").and_then(bitsf).context("cluster has no lon")?;
         let empty = Vec::new();
         let stays = c.get("stays").and_then(|v| v.as_array()).unwrap_or(&empty);
 
@@ -260,8 +265,6 @@ pub(crate) async fn refresh_focus_places_one(
         if cluster_sleep_h >= RESIDENCE_SLEEP_THRESHOLD_H {
             residential += 1;
             pending.push(PendingCluster {
-                lat: clat,
-                lon: clon,
                 stays: Vec::new(),
                 habits: false,
             });
@@ -307,8 +310,6 @@ pub(crate) async fn refresh_focus_places_one(
             });
         }
         pending.push(PendingCluster {
-            lat: clat,
-            lon: clon,
             stays: ps,
             habits: !intent,
         });
@@ -321,75 +322,45 @@ pub(crate) async fn refresh_focus_places_one(
     } else {
         backend::mirror_source::Misses::Queue
     };
-    let (voted, unanswered, habit_stays) =
-        backend::mirror_source::with_mirror(pool.clone(), now_ms, misses, move |ans| {
-            let mut out: Vec<backend::lean::MinedCluster> = Vec::with_capacity(pending.len());
-            // Every answered stay of every cluster: the habits learn from all
-            // of them at once, not per cluster.
-            let mut habit_stays: Vec<backend::lean::MineStay> = Vec::new();
-            // Per cluster: did the mirror fail to answer for any of its stays?
-            let mut unanswered: Vec<bool> = Vec::with_capacity(pending.len());
-            for c in pending {
-                let mut ms: Vec<backend::lean::MineStay> = Vec::with_capacity(c.stays.len());
-                let mut missed = false;
-                for s in c.stays {
-                    // `None` means the mirror could not answer, not "no
-                    // venues here", so the stay casts no vote rather than a
-                    // vote for nothing.
-                    let Some(shaped) = ans.nearby_landmarks(s.lat, s.lon)? else {
-                        missed = true;
-                        continue;
-                    };
-                    ms.push(backend::lean::MineStay {
-                        start_ts: s.start_ts,
-                        end_ts: s.end_ts,
-                        local_hour: s.local_hour,
-                        duration_sec: s.duration_sec,
-                        samples: s.samples,
-                        landmarks: shaped,
-                    });
-                }
-                let centroid = ans
-                    .nearby_landmarks(c.lat, c.lon)?
-                    .unwrap_or_else(|| serde_json::json!([]));
-                out.push(backend::lean::mine_cluster(&ms, &centroid)?);
-                if c.habits {
-                    habit_stays.extend(ms);
-                }
-                unanswered.push(missed);
+    let near = backend::mirror_source::with_mirror(pool.clone(), now_ms, misses, move |ans| {
+        let mut out: Vec<MinedStays> = Vec::with_capacity(pending.len());
+        for c in pending {
+            let mut stays: Vec<backend::lean::MineStay> = Vec::with_capacity(c.stays.len());
+            let mut missed = false;
+            for s in c.stays {
+                // `None` means the mirror could not answer, not "no venues here", so
+                // the stay is left out rather than taken for one on the street.
+                let Some(landmarks) = ans.nearby_landmarks(s.lat, s.lon)? else {
+                    missed = true;
+                    continue;
+                };
+                stays.push(backend::lean::MineStay {
+                    start_ts: s.start_ts,
+                    end_ts: s.end_ts,
+                    local_hour: s.local_hour,
+                    duration_sec: s.duration_sec,
+                    samples: s.samples,
+                    landmarks,
+                });
             }
-            Ok((out, unanswered, habit_stays))
-        })
-        .await?;
-
-    let mut labels: Vec<(Option<String>, Option<String>)> = Vec::with_capacity(voted.len());
-    let mut mine_ok = 0usize;
-    for m in voted {
-        if m.amenity_label.is_some() {
-            mine_ok += 1;
+            out.push(MinedStays {
+                stays,
+                habits: c.habits,
+                missed,
+            });
         }
-        labels.push((m.amenity_label, m.amenity_kind));
-    }
-    // One label per mined cluster, or the write below pairs a cluster with
-    // another cluster's venue.
-    if labels.len() != mined.len() {
-        anyhow::bail!(
-            "mined {} cluster(s) but got {} label(s)",
-            mined.len(),
-            labels.len()
-        );
-    }
-    eprintln!(
-        "[{user_id}] amenity mining: {mine_ok}/{} clusters labelled, \
-         {residential} skipped as residential, {} the mirror could not fully answer \
-         (an empty vote there keeps the stored label)",
-        mined.len(),
-        unanswered.iter().filter(|&&u| u).count()
-    );
+        Ok(out)
+    })
+    .await?;
 
     // ── 6. his habits ───────────────────────────────────────────────────────
     // Learned from this window's stays; what earlier runs learned of the days
     // before it stays as it was, so a day long past keeps its name.
+    let habit_stays: Vec<backend::lean::MineStay> = near
+        .iter()
+        .filter(|c| c.habits)
+        .flat_map(|c| c.stays.iter().cloned())
+        .collect();
     let mut habits = backend::lean::learn_habits(&habit_stays)?;
     let learned = habits.len();
     let window_start = (anchor - chrono::Duration::days(lookback_days)).timestamp();
@@ -400,6 +371,26 @@ pub(crate) async fn refresh_focus_places_one(
         habit_stays.len(),
         habits.len() - learned
     );
+
+    // ── 7. what each place is called ────────────────────────────────────────
+    // One name per mined cluster, or the write below pairs a cluster with another's.
+    let unanswered: Vec<bool> = near.iter().map(|c| c.missed).collect();
+    let labels = near
+        .iter()
+        .map(|c| {
+            let stays: &[backend::lean::MineStay] = if c.habits { &c.stays } else { &[] };
+            let m = backend::lean::mine_cluster(stays, &habits)?;
+            Ok((m.amenity_label, m.amenity_kind))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    eprintln!(
+        "[{user_id}] {} of {} places named by his stays there, \
+         {residential} skipped as residential, {} the mirror could not fully answer \
+         (none there keeps the stored name)",
+        labels.iter().filter(|(l, _)| l.is_some()).count(),
+        mined.len(),
+        unanswered.iter().filter(|&&u| u).count()
+    );
     let priors = serde_json::json!({ "habits": { "events": habits } });
     if let Some(path) = &sinks.priors_out {
         std::fs::write(path, serde_json::to_string(&priors)?)
@@ -408,6 +399,18 @@ pub(crate) async fn refresh_focus_places_one(
     }
 
     if sinks.dry {
+        for (id, (label, _)) in assignments.iter().zip(&labels) {
+            let Some(id) = id else { continue };
+            let had: Option<String> =
+                sqlx::query_scalar("SELECT amenity_label FROM focus_places WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(pool)
+                    .await
+                    .context("reading a place's stored name")?;
+            if had != *label {
+                eprintln!("[{user_id}] place {id}: {had:?} -> {label:?}");
+            }
+        }
         eprintln!("[{user_id}] --dry: NOT writing venue_type_priors or focus_places");
         return Ok(());
     }
@@ -431,7 +434,7 @@ pub(crate) async fn refresh_focus_places_one(
     .await
     .context("writing venue_type_priors")?;
 
-    // ── 7. the places ───────────────────────────────────────────────────────
+    // ── 8. the places ───────────────────────────────────────────────────────
     if !deleted.is_empty() {
         // `QueryBuilder`, not `format!`: an interpolated SQL string trips the
         // audit lint, and this statement has a variable-length parameter list.
@@ -594,7 +597,8 @@ pub(crate) const FOCUS_DEFAULT_LOOKBACK_DAYS: i64 = 180;
 /// along it carries whole, matched by likelihood (`Verified.Geo.RailMatch`),
 /// else the pooled fixes snapped between its stations (`Verified.Geo.RailSnap`).
 ///
-/// `dry_run` writes nothing to the database; `dump` keeps each route's evidence
+/// `dry_run` writes nothing to the database, no migration and no question for
+/// its queues; `dump` keeps each route's evidence
 /// ([`backend::rail_route::Route::to_json`]) in that directory.
 pub(crate) async fn refresh_rail_routes(
     window_days: i64,
@@ -608,7 +612,12 @@ pub(crate) async fn refresh_rail_routes(
     let pool = db::connect(&cfg.db.url())
         .await
         .context("connecting to the database")?;
-    backend::schema::migrate(&pool).await?;
+    let misses = if dry_run {
+        Misses::Forget
+    } else {
+        backend::schema::migrate(&pool).await?;
+        Misses::Queue
+    };
     let st = backend::state::AppState::new(pool.clone(), cfg, backend::http::client()?);
 
     let users: Vec<String> = sqlx::query_scalar("SELECT user_id FROM nc_tokens")
@@ -649,15 +658,14 @@ pub(crate) async fn refresh_rail_routes(
             // pooled corridor is a union over many days and degrades
             // gracefully.
             days_attempted += 1;
-            let result =
-                match backend::routes::velocity::compute(&st, user_id, &date, Some(&tz)).await {
-                    Ok(r) => r,
-                    Err(e) => {
-                        eprintln!("[{user_id} {date}] velocity failed: {e:#}");
-                        days_failed += 1;
-                        continue;
-                    }
-                };
+            let result = match compute(&st, user_id, &date, Some(&tz), true, misses).await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("[{user_id} {date}] velocity failed: {e:#}");
+                    days_failed += 1;
+                    continue;
+                }
+            };
             let empty = Vec::new();
             let segments = result
                 .get("segments")
@@ -690,6 +698,7 @@ pub(crate) async fn refresh_rail_routes(
                 ) else {
                     continue;
                 };
+                // Kept without a fix too: it is drawn by its stations.
                 let in_win: Vec<backend::head::Fix> = points
                     .iter()
                     .filter_map(|p| {
@@ -704,9 +713,6 @@ pub(crate) async fn refresh_rail_routes(
                         })
                     })
                     .collect();
-                if in_win.is_empty() {
-                    continue;
-                }
                 by_route
                     .entry(way_name.to_string())
                     .and_modify(|a| a.rides.push(in_win.clone()))
@@ -781,9 +787,13 @@ pub(crate) async fn refresh_rail_routes(
         }
         let fixes = route.fixes();
         let sizes: Vec<usize> = route.rides.iter().map(Vec::len).collect();
-        let track = tokio::task::spawn_blocking(move || route.track())
-            .await
-            .context("the rail track task")??;
+        let (track, short) = tokio::task::spawn_blocking(move || {
+            let track = route.track()?;
+            let short = track.geom.as_ref().and_then(|g| route.short_of_m(g));
+            anyhow::Ok((track, short))
+        })
+        .await
+        .context("the rail track task")??;
         for why in &track.refused {
             eprintln!("  not matched: {why}");
         }
@@ -806,6 +816,13 @@ pub(crate) async fn refresh_rail_routes(
                     geom.len(),
                     fixes.len()
                 );
+                // Far from either, it shows less of the ride than he took.
+                if let Some((board, alight)) = short {
+                    eprintln!(
+                        "  it begins {board:.0} m from its first station and ends {alight:.0} m \
+                         from its last"
+                    );
+                }
                 routes.push((key, serde_json::Value::Array(geom)));
             }
             None => {

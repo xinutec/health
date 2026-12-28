@@ -1517,16 +1517,10 @@ pub fn shape_landmarks(
     Ok(serde_json::Value::Array(out))
 }
 
-/// One focus cluster's amenity vote (`Verified.Geo.FocusMining.mineCluster`), in
-/// one call: its gates read each other's leavings and an exact tie keeps the
-/// first name, so a call per gate would move tie-breaks here. `landmarks` are
-/// `shape_landmarks` output plus the raw `openingHours`.
+/// What one learned place is called, and its kind: `Verified.Geo.FocusMining`.
 pub struct MinedCluster {
     pub amenity_label: Option<String>,
     pub amenity_kind: Option<String>,
-    /// Which gate refused, when one did. `None` with no label means no stay
-    /// ever cast a vote — silence, not a refusal.
-    pub refusal: Option<String>,
 }
 
 /// One stay's contribution: its window, its resolved local hour, and the
@@ -1542,11 +1536,6 @@ pub struct MineStay {
     pub samples: Vec<(u32, u32)>,
     pub landmarks: serde_json::Value,
 }
-
-/// The cron's gate-1 constants. They cross as bit patterns: `minFraction` is
-/// compared against a computed ratio.
-pub const MINE_MIN_WEIGHT_SEC: f64 = 60.0 * 30.0;
-pub const MINE_MIN_FRACTION: f64 = 0.5;
 
 /// Mined stays on the wire `mineCluster` and `learnHabits` both read.
 fn mine_stays_json(stays: &[MineStay]) -> Vec<serde_json::Value> {
@@ -1584,7 +1573,9 @@ pub fn learn_habits(stays: &[MineStay]) -> Result<Vec<WirePriorEvent>> {
     Ok(w.value.events)
 }
 
-pub fn mine_cluster(stays: &[MineStay], centroid: &serde_json::Value) -> Result<MinedCluster> {
+/// The name the timeline gives most of his time at a place, by the habits `events` hold
+/// (`Verified.Geo.FocusMining.mineCluster`); none where that is a street.
+pub fn mine_cluster(stays: &[MineStay], events: &[WirePriorEvent]) -> Result<MinedCluster> {
     #[derive(Deserialize)]
     struct Wire {
         value: Inner,
@@ -1595,21 +1586,15 @@ pub fn mine_cluster(stays: &[MineStay], centroid: &serde_json::Value) -> Result<
         amenity_label: Option<String>,
         #[serde(rename = "amenityKind")]
         amenity_kind: Option<String>,
-        refusal: Option<String>,
     }
-
     let w: Wire = call_json(&serde_json::json!({
         "op": "mineCluster",
         "stays": mine_stays_json(stays),
-        "centroidLandmarks": centroid,
-        "minWeightBits": crate::fold_payload::bits(MINE_MIN_WEIGHT_SEC),
-        "minFractionBits": crate::fold_payload::bits(MINE_MIN_FRACTION),
+        "events": events,
     }))?;
-
     Ok(MinedCluster {
         amenity_label: w.value.amenity_label,
         amenity_kind: w.value.amenity_kind,
-        refusal: w.value.refusal,
     })
 }
 
@@ -1832,10 +1817,12 @@ pub struct RailMatch {
 }
 
 /// The track kept under the label `key`: its fullest ride the rail network
-/// carries whole, each ride's fixes in time order.
+/// carries whole, each ride's fixes in time order, drawn from station to
+/// station.
 pub fn rail_match(
     key: &str,
     lines: &[serde_json::Value],
+    stations: &[serde_json::Value],
     rides: &[Vec<crate::head::Fix>],
 ) -> Result<RailMatch> {
     let ride = |r: &Vec<crate::head::Fix>| -> Vec<serde_json::Value> {
@@ -1853,6 +1840,7 @@ pub fn rail_match(
         "mode": "railmatch",
         "key": key,
         "ways": lines,
+        "stations": stations,
         "rides": rides.iter().map(ride).collect::<Vec<_>>(),
     });
     let out = serve(&serde_json::to_string(&req)?)?;

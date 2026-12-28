@@ -10,7 +10,7 @@ Composes the per-cell callbacks from the factors. With
 
 * `emission   = base + geometric + lineProximity`  — `EmissionFull`.
 * `entry      = entryPrior`                                    — `entryLogProbFull`.
-* `initial    = 0`                                              — `Entry.initialStateLogProb`.
+* `initial    = what the day before ended with`                — `Assemble.initAt`.
 * `duration   = trainHopDuration`                              — `durationLogProbFull`.
 * `transition = transition (+ chainContext, −∞ short-circuit)` — `transitionLogProbFull`.
 
@@ -32,9 +32,6 @@ open Verified.Hsmm.Duration (GammaFit)
 def entryLogProbFull (s : State) (hourLocal : Nat) (useHourProfiles : Bool)
     (profile : Option (Array Float)) (nPlaces : Nat) (visitWeight : Option Float) : Float :=
   Entry.entryLogProb s hourLocal useHourProfiles profile nPlaces visitWeight
-
-/-- `initialLogProb`: uniform `0` today. -/
-def initialLogProbFull (s : State) : Float := Entry.initialStateLogProb s
 
 /-- `durationLogProb = durationPrior(s,d,e)`: the train-hop relaxation with its
     `covered`/`fit`/floors resolved by the caller. -/
@@ -68,9 +65,6 @@ private def gf (a b : Float) : GammaFit := ⟨a, b, 10⟩
 #guard entryLogProbFull (stt .stationary (some 5) none) 14 true (some prof) 2 (some 0.3)
   == -0.32850406697203594
 #guard entryLogProbFull (stt .train none (some "Jubilee")) 14 true (some prof) 2 (some 0.3) == 0
-
--- initial = 0
-#guard initialLogProbFull (stt .stationary (some 5) none) == 0
 
 -- duration = trainHopDuration.
 #guard durationLogProbFull (stt .train none (some "Jubilee")) 1 true (gf 4 0.1333) 2 2

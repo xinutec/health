@@ -2,14 +2,20 @@
 //!
 //! ```text
 //!   tests/golden/rail/<route>.json  (its rides, and the rails along them)
-//!        └→ Route::track → how found, length, metres run twice, fixes' distance
+//!        └→ Route::track → how found, length, metres run twice, fixes' distance,
+//!                          metres short of its two stations
 //!                          vs tests/golden/rail-baseline.json
 //! ```
 //!
 //! A track is kept per label and drawn for every ride on it, so one wrong track
 //! is wrong on many days. A route regresses when it loses its match or its
-//! track, covers more ground twice, lies further from its fixes, or changes
-//! length. `RAIL_BLESS=1` rewrites the baseline whole.
+//! track, covers more ground twice, lies further from its fixes, ends further
+//! from a station it names, or changes length. `RAIL_BLESS=1` rewrites the
+//! baseline whole.
+//!
+//! A ride's fixes can begin a station on and end a station short, in a tunnel.
+//! So each route is replayed once more with every ride cut short at both ends,
+//! and its track must still run from station to station.
 //!
 //! The routes are `refresh-rail-routes --dry-run --dump`'s. A missing corpus
 //! announces a skip. It prints metrics and station names, never a coordinate.
@@ -18,7 +24,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Mutex;
 
-use backend::rail_route::{Route, length_and_longest_km, median_distance_m};
+use backend::rail_route::{Route, length_and_longest_km, median_distance_m, stations_of};
 use serde::{Deserialize, Serialize};
 
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/golden/rail");
@@ -48,6 +54,9 @@ struct Score {
     km: f64,
     twice_m: f64,
     off_median_m: f64,
+    /// From the station it boards at to its first point, and from its last to
+    /// the one it alights at. None where the map has no station of that name.
+    short_m: Option<(f64, f64)>,
 }
 
 /// Metres of a track that lie on ground it has already covered: samples 20 m
@@ -125,7 +134,73 @@ fn score(route: &Route) -> Score {
             median_distance_m(&geom, &route.fixes()).unwrap_or(0.0),
             10.0,
         ),
+        short_m: route
+            .short_of_m(&geom)
+            .map(|(board, alight)| (board.round(), alight.round())),
     }
+}
+
+/// How far (m) from both its stations a ride's fixes begin and end when cut.
+const CUT_M: f64 = 400.0;
+/// The longest route (km) whose rides are cut: a longer one is minutes more of
+/// the same search.
+const CUT_KM: f64 = 50.0;
+
+/// How near (m) both its stations a whole track must come for its cut one to be
+/// held to them: a label can name a station its line does not call at.
+const AT_STATION_M: f64 = 100.0;
+
+/// What is wrong with the route's track once every ride's fixes begin and end
+/// [`CUT_M`] from its stations: it must still run from the one to the other.
+/// Nothing, where that leaves no ride with enough fixes to match.
+fn cut_short(mut route: Route, whole: &Score) -> Vec<String> {
+    let Some((board, alight)) = stations_of(&route.key) else {
+        return Vec::new();
+    };
+    let reaches = whole.short_m.is_some_and(|(b, a)| b.max(a) <= AT_STATION_M);
+    if whole.how != How::Matched || whole.km > CUT_KM || !reaches {
+        return Vec::new();
+    }
+    let near = |name: &str, lat: f64, lon: f64| {
+        route
+            .from_station_m(name, (lat, lon))
+            .is_some_and(|d| d < CUT_M)
+    };
+    let rides = route
+        .rides
+        .iter()
+        .map(|r| {
+            let from = r.iter().take_while(|f| near(board, f.lat, f.lon)).count();
+            let rest = &r[from..];
+            let to = rest
+                .iter()
+                .rev()
+                .take_while(|f| near(alight, f.lat, f.lon))
+                .count();
+            rest[..rest.len() - to].to_vec()
+        })
+        .collect();
+    route.rides = rides;
+    let cut = score(&route);
+    if cut.how != How::Matched {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let (Some(was), Some(now)) = (whole.short_m, cut.short_m)
+        && (now.0 > was.0 + 50.0 || now.1 > was.1 + 50.0)
+    {
+        out.push(format!(
+            "its rides cut short, its track begins {} m and ends {} m from its stations",
+            now.0, now.1
+        ));
+    }
+    if (cut.km - whole.km).abs() > 0.02 * whole.km {
+        out.push(format!(
+            "its rides cut short, its track is {} km long, not {}",
+            cut.km, whole.km
+        ));
+    }
+    out
 }
 
 /// What got worse, each beyond what re-reading the same rails could move it.
@@ -152,6 +227,18 @@ fn regressions(was: &Score, now: &Score) -> Vec<String> {
     if (now.km - was.km).abs() > 0.01 * was.km {
         out.push(format!("length {} -> {} km", was.km, now.km));
     }
+    let ends = |s: &Score| {
+        s.short_m
+            .map_or([0.0; 2], |(board, alight)| [board, alight])
+    };
+    for (which, (was, now)) in ["first", "last"]
+        .iter()
+        .zip(ends(was).iter().zip(ends(now)))
+    {
+        if now > was + 20.0 {
+            out.push(format!("{was} -> {now} m from its {which} station"));
+        }
+    }
     out
 }
 
@@ -172,6 +259,7 @@ fn every_golden_route_keeps_its_track() {
 
     let queue = Mutex::new(files.into_iter());
     let scores: Mutex<BTreeMap<String, Score>> = Mutex::new(BTreeMap::new());
+    let failures: Mutex<Vec<String>> = Mutex::new(Vec::new());
     std::thread::scope(|s| {
         for _ in 0..WORKERS {
             s.spawn(|| {
@@ -190,12 +278,19 @@ fn every_golden_route_keeps_its_track() {
                         "{} names no journey and has a track",
                         route.key
                     );
-                    scores.lock().expect("the scores").insert(route.key, score);
+                    let key = route.key.clone();
+                    let wrong = cut_short(route, &score);
+                    failures
+                        .lock()
+                        .expect("the failures")
+                        .extend(wrong.iter().map(|w| format!("{key}: {w}")));
+                    scores.lock().expect("the scores").insert(key, score);
                 }
             });
         }
     });
     let scores = scores.into_inner().expect("the scores");
+    let mut failures = failures.into_inner().expect("the failures");
 
     if std::env::var("RAIL_BLESS").is_ok() {
         let text = serde_json::to_string_pretty(&scores).expect("the scores serialise");
@@ -211,7 +306,6 @@ fn every_golden_route_keeps_its_track() {
         &std::fs::read_to_string(BASELINE).expect("a rail corpus has a baseline: RAIL_BLESS=1"),
     )
     .expect("the baseline parses");
-    let mut failures = Vec::new();
     for (key, now) in &scores {
         match floor.get(key) {
             None => failures.push(format!("{key}: no floor: RAIL_BLESS=1")),

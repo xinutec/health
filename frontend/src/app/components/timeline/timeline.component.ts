@@ -4,7 +4,7 @@ import { MatCardModule } from "@angular/material/card";
 import { MatIconModule } from "@angular/material/icon";
 import { modeStyle } from "../../modes";
 import { todayLocal } from "../../time-utils";
-import type { DayState, ServedJourney, TrackSegment, VelocityData } from "../../services/health.service";
+import type { DayState, ServedJourney, VelocityData } from "../../services/health.service";
 
 interface TimelineEntry {
   /** The state's own start instant — what a served journey's span is matched
@@ -101,15 +101,7 @@ export class TimelineComponent {
 
   readonly rows = computed<TimelineRow[]>(() => {
     const v = this.data();
-    let flat: TimelineRow[];
-    if (v?.states && v.states.length > 0) {
-      flat = this.buildRowsFromStates(v.states);
-    } else if (!v?.segments?.length) {
-      return [];
-    } else {
-      flat = this.buildRowsFromSegments(v.segments);
-    }
-    return this.applyServedJourneys(flat, v?.journeys ?? []);
+    return this.applyServedJourneys(this.buildRowsFromStates(v?.states ?? []), v?.journeys ?? []);
   });
 
   /** How many collapsible journeys the current day has — drives the
@@ -164,8 +156,7 @@ export class TimelineComponent {
    *
    *  ⚠ An absent or empty `journeys` leaves every row flat rather than falling
    *  back to a local rule. That is deliberate — a second rule kept "just for
-   *  the fallback" is the thing this removes — and it is what the
-   *  segments-only path (no states, so no journeys) now renders. */
+   *  the fallback" is the thing this removes. */
   private applyServedJourneys(rows: TimelineRow[], journeys: ServedJourney[]): TimelineRow[] {
     if (journeys.length === 0) return rows;
     const spanOf = (e: TimelineEntry) =>
@@ -265,7 +256,7 @@ export class TimelineComponent {
       // Wall-clock span first, then the Fitbit "actually asleep" time
       // in parentheses. The two diverge by however long the user was
       // awake in bed — useful context that the bare duration hides.
-      if (state.minutesAsleep !== undefined && state.minutesAsleep > 0) {
+      if (state.minutesAsleep) {
         const asleepLabel = this.formatDuration(state.minutesAsleep * 60);
         secondary = `${durationLabel} in bed (${asleepLabel} asleep)`;
       } else {
@@ -318,63 +309,6 @@ export class TimelineComponent {
       certainty,
       secondary,
       inferred: !!state.inferred,
-    };
-  }
-
-  private buildRowsFromSegments(segments: TrackSegment[]): TimelineRow[] {
-    const rows: TimelineRow[] = [];
-    let lastCity: string | null = null;
-    for (const s of segments) {
-      if (s.city && s.city !== lastCity) {
-        rows.push({ kind: "city", city: s.city });
-        lastCity = s.city;
-      }
-      rows.push({ kind: "entry", entry: this.toEntry(s) });
-    }
-    return rows;
-  }
-
-  private toEntry(s: TrackSegment): TimelineEntry {
-    const mode = s.refinedMode ?? s.mode;
-    const icon = modeStyle(mode).icon;
-    const tz = s.displayTz;
-    const startLabel = this.formatTime(s.startTs, tz);
-    const endLabel = this.formatTime(s.endTs, tz);
-    const durationLabel = this.formatDuration(s.endTs - s.startTs);
-
-    let primary: string;
-    let secondary: string | undefined;
-
-    if (mode === "stationary") {
-      primary = s.place ?? "Stopped";
-      secondary = `${durationLabel} stationary`;
-    } else {
-      const verb = modeStyle(mode).verb;
-      primary = `${verb} · ${s.avgSpeed} km/h`;
-      if (s.wayName) {
-        secondary = `On ${s.wayName} · ${durationLabel}`;
-      } else {
-        // ⚠ `refinedReason` IS NOT PRINTED HERE (#339). The backend calls it
-        // display-and-debugging-only, and it reads like
-        // it: "no pass could identify this ride" is a note to whoever is
-        // debugging the classifier, not prose for the person whose day it is.
-        // The speed line below says the same thing in their terms.
-        secondary = `${durationLabel} · max ${s.maxSpeed} km/h`;
-      }
-    }
-
-    return {
-      startTs: s.startTs,
-      startLabel,
-      startDayOffset: "",
-      endLabel,
-      durationLabel,
-      durationSeconds: s.endTs - s.startTs,
-      mode,
-      icon,
-      primary,
-      secondary,
-      inferred: false,
     };
   }
 

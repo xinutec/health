@@ -551,7 +551,7 @@ def legCellParts (tb : Tables) (l d e : Nat) : Float × Float × Float × Float 
   let exp := tb.expectedMin.get! (l * tb.T + e)
   let dur := if exp == negInf || tb.openAt e then generic
     else pairLogPdf (Verified.FloatConst.natToFloat d) exp (tb.expectedVar.get! (l * tb.T + e))
-  (dur, base - generic, stopTerm tb l d e, openTerm tb l e)
+  (dur, base - generic, stopTerm tb l d e, openTerm tb l d e)
 
 /-- The legs of a path from `s0`, each with its terms, and the total with the
     last-leg prior: the debugger's view of a journey, decoded or forced. -/
@@ -720,6 +720,8 @@ private def again : Tables :=
              leadBack := Verified.FloatConst.floats 9 0 }
 #guard (List.range 3).map (again.opens · 0) == [true, false, true] && (List.range 3).map (again.opens · 1) == [false, true, false]
 #guard [(0, 2), (1, 2), (0, 3), (1, 3)].map (fun (a, l) => gapBack again a l 0) == [0, AGAIN, 0, 0]
+-- None leaves a station no fix shows: there he only changed trains.
+#guard !{ again with endDark := #[false, true, false] }.opens 1 1
 -- A walk's two legs: one holds a fix, the other none.
 private def onFootTwice : Tables := { one with walk := #[.lit, .dark], nextLit := #[1, 1, 3] }
 #guard isWalk onFootTwice 0 0 1 && !isWalk onFootTwice 1 0 1

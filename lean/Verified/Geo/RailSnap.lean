@@ -1,6 +1,7 @@
 import Verified.Geo.PathPoint
 import Verified.Geo.WalkableRoute
 import Verified.Geo.Worldline
+import Verified.Hsmm.RouteGraph
 import Verified.JsNum
 import Std.Data.HashMap
 import Verified.FloatConst
@@ -133,43 +134,21 @@ def resolveStation (name : String) (stations : Array OsmStation) : Option Resolv
 
 /-! ## Line memberships -/
 
-private def directionals : List String :=
-  [" Eastbound", " Westbound", " Northbound", " Southbound", " Inner Rail", " Outer Rail"]
-
-/-- Push `s` unless already present: an insertion-ordered set. -/
-private def pushUniq (xs : Array String) (s : String) : Array String :=
-  if xs.contains s then xs else xs.push s
-
-/--
-The rail line names a way's `name` belongs to, where OSM merges lines sharing
-track into one name: strip a trailing directional and `" Line"`/`" Lines"`,
-split on `" and "` then `", "`, and re-add `" Line"`. Other names yield nothing.
--/
-def parseLineMemberships (name : Option String) : Array String := Id.run do
-  match name with
-  | none => return #[]
-  | some raw =>
-    if raw.isEmpty then return #[]
-    let mut cleaned := raw.trimAscii.toString
-    for dir in directionals do
-      if cleaned.endsWith dir then
-        cleaned := (cleaned.dropEnd dir.length).trimAscii.toString
-        break
-    let stripped ←
-      if cleaned.endsWith " Lines" then pure (cleaned.dropEnd " Lines".length).toString
-      else if cleaned.endsWith " Line" then pure (cleaned.dropEnd " Line".length).toString
-      else return #[]
-    let mut out : Array String := #[]
-    for andPart in stripped.splitOn " and " do
-      for commaPart in andPart.splitOn ", " do
-        let trimmed := commaPart.trimAscii.toString
-        if !trimmed.isEmpty then out := pushUniq out (trimmed ++ " Line")
-    return out
-
-/-- True when an OSM way's name places it on `line` — the canonical
-    `"<Name> Line"` form. -/
+/-- Is an OSM way of this name on `line`: by the name's own lines ("Northern Line
+(Bank Branch)"), or because it is the line's ("Métro 4")? -/
 def wayOnLine (osmName : Option String) (line : String) : Bool :=
-  (parseLineMemberships osmName).contains line
+  osmName == some line || (Verified.Hsmm.RouteGraph.parseLineMemberships osmName).contains line
+
+/-- The rails to look for a line's trains on, out of these ways, the surest
+first: those the map names for it, and then with those it gives no name, which
+may be pieces of it or any siding. None where no way here is named for it. -/
+def railsOf (name : α → Option String) (line : Option String) (ways : Array α) : List (Array α) :=
+  match line with
+  | none => []
+  | some l =>
+    let own := ways.filter fun w => wayOnLine (name w) l
+    if own.isEmpty then []
+    else [own, ways.filter fun w => (name w).all (· == "") || wayOnLine (name w) l]
 
 /-! ## The rail graph -/
 
@@ -470,9 +449,8 @@ def snapTrainSegment (seg : TrainSegment) (lines : Array RailWay) (stations : Ar
     | _, _ => return none
 
 /--
-Snap a confident train leg onto its named line: the shortest path over only
-that line's ways (filtered here by {@link wayOnLine}), with no fix cloud, since
-the line itself disambiguates.
+Snap a confident train leg onto its named line: the shortest path over that
+line's rails (`railsOf`), with no fix cloud, since the line itself disambiguates.
 -/
 def snapTrainSegmentOnLine (seg : TrainSegment) (lines : Array RailWay)
     (stations : Array OsmStation) : Option SnapResult := Id.run do
@@ -485,11 +463,10 @@ def snapTrainSegmentOnLine (seg : TrainSegment) (lines : Array RailWay)
       match resolveStation parsed.board stations, resolveStation parsed.alight stations with
       | some board, some alight =>
         if board.name == alight.name then return none
-        let lineLines := lines.filter (fun l => wayOnLine l.name line)
-        if lineLines.isEmpty then return none
         -- An empty fix cloud gives every edge the same uniform penalty, so the
         -- search returns the geometric shortest path.
-        return routeBetweenStations seg lineLines (FixCloud.ofFixes #[]) board alight (some line)
+        return (railsOf (·.name) (some line) lines).findSome? fun rails =>
+          routeBetweenStations seg rails (FixCloud.ofFixes #[]) board alight (some line)
       | _, _ => return none
 
 /-! ## Guards
@@ -561,23 +538,13 @@ private def stations : Array OsmStation :=
 #guard (parseRailWayName (some "Alpha - Beta")).isNone
 #guard (parseRailWayName (some "")).isNone
 
--- parseLineMemberships
-#guard parseLineMemberships (some "Metropolitan Line") == #["Metropolitan Line"]
-#guard parseLineMemberships (some "Hammersmith & City Line") == #["Hammersmith & City Line"]
-#guard parseLineMemberships (some "Circle, Hammersmith & City and Metropolitan Lines")
-  == #["Circle Line", "Hammersmith & City Line", "Metropolitan Line"]
-#guard parseLineMemberships (some "Metropolitan and Piccadilly Line")
-  == #["Metropolitan Line", "Piccadilly Line"]
-#guard parseLineMemberships (some "Jubilee Line Eastbound") == #["Jubilee Line"]
-#guard parseLineMemberships (some "Circle Line Inner Rail") == #["Circle Line"]
-#guard parseLineMemberships (some "Metropolitan Line Westbound Extra") == #[]
-#guard parseLineMemberships (some "District") == #[]
-#guard parseLineMemberships (some "") == #[]
-#guard parseLineMemberships (some " Line") == #[]
-#guard parseLineMemberships (some "A,  B and C Lines") == #["A Line", "B Line", "C Line"]
-#guard parseLineMemberships none == #[]
+-- wayOnLine
 #guard wayOnLine (some "Circle, Hammersmith & City and Metropolitan Lines") "Metropolitan Line"
 #guard !wayOnLine (some "Piccadilly Line") "Metropolitan Line"
+#guard wayOnLine (some "Northern Line (Charing Cross Branch) Southbound") "Northern Line"
+#guard wayOnLine (some "Central Line - Eastbound") "Central Line"
+#guard wayOnLine (some "Métro 4") "Métro 4" && !wayOnLine (some "Métro 5") "Métro 4"
+#guard !wayOnLine none "Metropolitan Line"
 
 -- resolveStation
 #guard (resolveStation "Alpha" stations).map (·.lat) |>.all (approx · 51.520000000000003)
@@ -733,7 +700,18 @@ private def snapPicc :=
 #guard approx (pathLon snapPicc)[0]! (-0.13000000000000000)
 
 #guard (snapTrainSegmentOnLine ⟨1000, 1300, "Alpha → Beta"⟩ allLines stations).isNone
--- No way carries this line, so the `wayOnLine` filter empties the network.
+-- A piece of the line without a name joins its named ones; without one of those
+-- nameless rails are no line.
+private def inPieces : Array RailWay :=
+  #[⟨some "Metropolitan Line", some "rail", #[P 0 0, P 0 250]⟩,
+    ⟨none, some "rail", #[P 0 250, P 0 750]⟩,
+    ⟨some "Metropolitan Line", some "rail", #[P 0 750, P 0 1000]⟩]
+#guard (snapTrainSegmentOnLine ⟨1000, 1300, "Alpha → Beta · Metropolitan Line"⟩ inPieces stations).isSome
+#guard (snapTrainSegmentOnLine ⟨1000, 1300, "Alpha → Beta · Bakerloo Line"⟩ inPieces stations).isNone
+-- Where the line's own rails are whole, a shorter way without a name is not taken.
+#guard (snapTrainSegmentOnLine ⟨1000, 1300, "Alpha → Gamma · Metropolitan Line"⟩
+  #[wayMain, wayConnEnd, ⟨none, some "rail", #[P 0 0, P 300 1000]⟩] stations).any (·.path.size > 2)
+-- No way carries this line, so it has no rails here.
 #guard (snapTrainSegmentOnLine ⟨1000, 1300, "Alpha → Beta · Bakerloo Line"⟩ allLines stations).isNone
 #guard (snapTrainSegmentOnLine ⟨1000, 1300, "Alpha → Alpha · Metropolitan Line"⟩ allLines stations).isNone
 

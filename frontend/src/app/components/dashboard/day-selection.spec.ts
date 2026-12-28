@@ -8,7 +8,7 @@ function activity(date: string, steps = 5000): ActivityDay {
 		steps,
 		calories_total: 2000,
 		calories_active: 500,
-		distance_km: 4,
+		distance_km: "4",
 		minutes_sedentary: 600,
 		minutes_lightly_active: 100,
 		minutes_fairly_active: 20,
@@ -24,7 +24,7 @@ function mainSleep(date: string, minutes = 489): SleepLog {
 		start_time_utc: `${date}T21:00:00Z`,
 		end_time_utc: `${date}T05:00:00Z`,
 		tz: "Europe/London",
-		duration_ms: minutes * 60_000,
+		duration_ms: String(minutes * 60_000),
 		efficiency: 90,
 		minutes_asleep: minutes,
 		minutes_awake: 10,
@@ -32,7 +32,7 @@ function mainSleep(date: string, minutes = 489): SleepLog {
 		minutes_light: 250,
 		minutes_rem: 100,
 		minutes_wake: 30,
-		is_main_sleep: true,
+		is_main_sleep: 1,
 	};
 }
 
@@ -69,8 +69,8 @@ describe("selectDayMainSleep", () => {
 		expect(selectDayMainSleep(window, TODAY)).toBeNull();
 	});
 
-	it("ignores naps (is_main_sleep=false)", () => {
-		const nap = { ...mainSleep(TODAY, 30), log_id: "2", is_main_sleep: false } as SleepLog;
+	it("ignores naps (is_main_sleep 0)", () => {
+		const nap = { ...mainSleep(TODAY, 30), log_id: "2", is_main_sleep: 0 };
 		expect(selectDayMainSleep([nap], TODAY)).toBeNull();
 	});
 

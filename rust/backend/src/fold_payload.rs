@@ -946,8 +946,8 @@ pub fn build_day_request(cap: &Value, inputs: &Value) -> Result<Value> {
     for (k, v) in encode_obs_and_tail(obs, c.get("tail")) {
         env.insert(k, v);
     }
-    // Absent from the days captured before it was loaded.
-    if let Some(d) = i.get("dayBefore").filter(|d| d.is_object()) {
+    // Absent from the days captured before it was loaded; without a fix it names no spot.
+    if let Some(d) = i.get("dayBefore").filter(|d| d["fix"].is_object()) {
         let fix = &fixes4(Some(&json!([d["fix"]])))[0];
         env.insert(
             "dayBefore".into(),

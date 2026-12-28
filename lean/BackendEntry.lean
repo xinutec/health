@@ -60,8 +60,7 @@ private def int? (j : Json) (k : String) : Option Int :=
 /-! ## A mined stay on the wire
 
 `mineCluster` and `learnHabits` read the same stays: landmarks in
-`shapeLandmarks`' shape with raw `openingHours`, resolved over the stay's
-samples. -/
+`shapeLandmarks`' shape with raw `openingHours`. -/
 
 private def minePoiOf (e : Json) : Except String Verified.Geo.BestPlace.Poi := do
   let need (k : String) : Except String String :=
@@ -77,11 +76,7 @@ private def minePoiOf (e : Json) : Except String Verified.Geo.BestPlace.Poi := d
        , enclosing := (e.getObjVal? "enclosing" >>= (·.getBool?)).toOption == some true
        , inside := (e.getObjVal? "inside" >>= (·.getBool?)).toOption == some true }
 
-private def minePoisOf (v : Json) : Except String (List Verified.Geo.BestPlace.Poi) := do
-  (← v.getArr?).toList.mapM minePoiOf
-
-/-- A stay's samples and the stay, its landmarks resolved over them. -/
-private def mineStayOf (e : Json) : Except String (List (Nat × Nat) × Verified.Geo.FocusMining.MinedStay) := do
+private def mineStayOf (e : Json) : Except String Verified.Geo.FocusMining.MinedStay := do
   let sampleOf (x : Json) : Except String (Nat × Nat) := do
     let a ← x.getArr?
     match a[0]?, a[1]? with
@@ -91,12 +86,10 @@ private def mineStayOf (e : Json) : Except String (List (Nat × Nat) × Verified
     match int? e k with
     | some i => pure i
     | none => throw s!"a mined stay has no {k}"
-  let samples ← (← (← e.getObjVal? "samples").getArr?).toList.mapM sampleOf
-  let pois ← minePoisOf (← e.getObjVal? "landmarks")
-  pure (samples, { shape := { startUnix := ← intOf "startTs", endUnix := ← intOf "endTs", localHour := ← intOf "localHour" }
-                 , durationSec := ← intOf "durationSec"
-                 , landmarks := pois.map (Verified.Geo.BestPlace.toLandmark samples true)
-                 , inOpenSpace := pois.any (·.inside) })
+  pure { shape := { startUnix := ← intOf "startTs", endUnix := ← intOf "endTs", localHour := ← intOf "localHour" }
+       , durationSec := ← intOf "durationSec"
+       , samples := ← (← (← e.getObjVal? "samples").getArr?).toList.mapM sampleOf
+       , pois := ← (← (← e.getObjVal? "landmarks").getArr?).toList.mapM minePoiOf }
 
 /-- A required boolean field. -/
 private def bool? (j : Json) (k : String) : Option Bool :=
@@ -584,39 +577,26 @@ private def opBuildWireGraph (j : Json) : Json :=
                 | none => Json.null | some s => Json.str s)
             , ("edgeIds", Json.arr ((n.edgeIds.map Json.str).toArray)) ])) ]
 
--- The focus cron's amenity vote for one cluster. Landmarks come in
--- `shapeLandmarks`' shape with the raw `openingHours`, resolved here per stay;
--- the centroid's with `hasStay := false`, having no interval to be open in.
+-- What one learned place is called (`FocusMining.mineCluster`): its stays, and the
+-- events of his habits.
 private def opMineCluster (j : Json) : Json :=
-  let bitsOf (k : String) : Except String Float :=
-    match str? j k with
-    | some s => pure (Float.ofBits s.toNat!.toUInt64)
-    | none => throw s!"mineCluster: no {k}"
   match (do
-      let stays ← (← (← j.getObjVal? "stays").getArr?).toList.mapM (fun e => do let (_, m) ← mineStayOf e; pure m)
-      let centroid ← minePoisOf (← j.getObjVal? "centroidLandmarks")
-      let minWeight ← bitsOf "minWeightBits"
-      let minFraction ← bitsOf "minFractionBits"
-      pure (Verified.Geo.FocusMining.mineCluster stays
-              (centroid.map (Verified.Geo.BestPlace.toLandmark [] false))
-              minWeight minFraction)) with
+      let stays ← (← (← j.getObjVal? "stays").getArr?).toList.mapM mineStayOf
+      let events ← (← (← j.getObjVal? "events").getArr?).toList.mapM priorEventOf
+      pure (Verified.Geo.FocusMining.mineCluster events stays)) with
   | .error e => err e
-  | .ok m =>
-    Json.mkObj
-      [ ("value", Json.mkObj
-          [ ("amenityLabel", optStr m.label)
-          , ("amenityKind", optStr m.kind)
-          , ("refusal", optStr (m.refusal.map (·.name))) ]) ]
+  | .ok n =>
+    Json.mkObj [("value", Json.mkObj [("amenityLabel", optStr (n.map (·.1))), ("amenityKind", optStr (n.map (·.2)))])]
 
 -- His habits over the stays that teach him (`SoftVenue.learn`): the events, each a
 -- candidate's posterior share of one stay-hour, for `priorsApart`.
 private def opLearnHabits (j : Json) : Json :=
   match (do
       let stays ← (← (← j.getObjVal? "stays").getArr?).toList.mapM mineStayOf
-      pure (Verified.Geo.SoftVenue.learn (stays.filterMap
-        fun (x : List (Nat × Nat) × Verified.Geo.FocusMining.MinedStay) =>
-          if x.2.inOpenSpace then none
-          else Verified.Geo.SoftVenue.lesson x.1 x.2.shape x.2.landmarks))) with
+      -- An afternoon on the grass teaches no habit of the shops round it.
+      pure (Verified.Geo.SoftVenue.learn (stays.filterMap fun (s : Verified.Geo.FocusMining.MinedStay) =>
+        if s.pois.any (·.inside) then none
+        else Verified.Geo.SoftVenue.lesson s.samples s.shape s.landmarks))) with
   | .error e => err e
   | .ok evs =>
     Json.mkObj

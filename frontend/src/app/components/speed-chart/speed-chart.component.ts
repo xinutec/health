@@ -1,8 +1,10 @@
-import { Component, effect, ElementRef, inject, input, type OnDestroy, signal, viewChild, ChangeDetectionStrategy } from "@angular/core";
+import { Component, computed, effect, ElementRef, inject, input, type OnDestroy, signal, viewChild, ChangeDetectionStrategy } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
-import { ChartTheme } from "../../chart-theme";
+import { ChartTheme, drawTimes, TIMES_H } from "../../chart-theme";
 import { modeStyle } from "../../modes";
 import { displayTzAt, effectiveMode, type VelocityData } from "../../services/health.service";
+import { clockTicks, wallClockInZone } from "../../time-utils";
+import { steadySpeeds } from "./speed-chart.logic";
 
 @Component({
 	selector: "app-speed-chart",
@@ -16,8 +18,8 @@ export class SpeedChartComponent implements OnDestroy {
 	private readonly colours = inject(ChartTheme).colours;
 	readonly data = input<VelocityData | null>(null);
 	readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>("canvas");
-	timeLabels = signal<string[]>([]);
-	uniqueModes = signal<string[]>([]);
+	/** The modes the bands are painted in. */
+	readonly uniqueModes = computed(() => [...new Set((this.data()?.segments ?? []).map(effectiveMode))]);
 	/** Bumped by the ResizeObserver to re-run the draw effect when the
 	 *  canvas resizes — including 0→visible after this tab is shown,
 	 *  which is when a day switched on another tab left it blank. */
@@ -43,12 +45,14 @@ export class SpeedChartComponent implements OnDestroy {
 			const points = vel.points;
 			const segments = vel.segments;
 
-			const firstTs = points[0].ts;
-			const lastTs = points[points.length - 1].ts;
+			// The bands reach past the fixes where the phone was silent.
+			const firstTs = Math.min(points[0].ts, segments[0]?.startTs ?? points[0].ts);
+			const lastTs = Math.max(points[points.length - 1].ts, segments[segments.length - 1]?.endTs ?? 0);
 			const totalDuration = lastTs - firstTs || 1;
 
 			// Find max speed for Y scale
-			const maxSpeed = Math.max(20, ...points.map((p) => p.speed_kmh));
+			const speeds = steadySpeeds(points);
+			const maxSpeed = Math.max(20, ...speeds);
 
 			// Set canvas size
 			const dpr = window.devicePixelRatio || 1;
@@ -60,10 +64,9 @@ export class SpeedChartComponent implements OnDestroy {
 			const h = rect.height;
 
 			const padTop = 20;
-			const padBottom = 8;
 			const padLeft = 40;
 			const drawW = w - padLeft;
-			const drawH = h - padTop - padBottom;
+			const drawH = h - padTop - TIMES_H;
 
 			const xPos = (ts: number) => padLeft + ((ts - firstTs) / totalDuration) * drawW;
 			const yPos = (speed: number) => padTop + drawH - (speed / maxSpeed) * drawH;
@@ -72,15 +75,12 @@ export class SpeedChartComponent implements OnDestroy {
 			ctx.clearRect(0, 0, w, h);
 
 			// Draw segment background bands
-			const modesSet = new Set<string>();
 			for (const seg of segments) {
 				const x1 = xPos(seg.startTs);
 				const x2 = xPos(seg.endTs);
 				ctx.fillStyle = modeStyle(effectiveMode(seg)).fill;
 				ctx.fillRect(x1, padTop, x2 - x1, drawH);
-				modesSet.add(seg.mode);
 			}
-			this.uniqueModes.set([...modesSet]);
 
 			// Draw Y-axis grid lines and labels
 			ctx.strokeStyle = c.ink(0.08);
@@ -103,33 +103,16 @@ export class SpeedChartComponent implements OnDestroy {
 			ctx.beginPath();
 			for (let i = 0; i < points.length; i++) {
 				const x = xPos(points[i].ts);
-				const y = yPos(points[i].speed_kmh);
+				const y = yPos(speeds[i]);
 				if (i === 0) ctx.moveTo(x, y);
 				else ctx.lineTo(x, y);
 			}
 			ctx.stroke();
 
-			// Time labels — rendered in each label instant's covering-segment
-			// displayTz ("as experienced", same rule as the timeline), so the
-			// chart and the narrative never disagree on a travel day.
-			const labelCount = 6;
-			const labels: string[] = [];
-			for (let i = 0; i <= labelCount; i++) {
-				const ts = firstTs + (totalDuration * i) / labelCount;
-				const d = new Date(ts * 1000);
-				let label: string;
-				try {
-					label = d.toLocaleTimeString("en-GB", {
-						hour: "2-digit",
-						minute: "2-digit",
-						timeZone: displayTzAt(segments, ts),
-					});
-				} catch {
-					label = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-				}
-				labels.push(label);
-			}
-			this.timeLabels.set(labels);
+			// On the clock of the timeline's own rows, so the two agree on a travel day.
+			const ticks = clockTicks(firstTs * 1000, lastTs * 1000, drawW, (at) => wallClockInZone(at, displayTzAt(segments, at / 1000)));
+			ctx.fillStyle = c.ink(0.4);
+			drawTimes(ctx, ticks, (at) => xPos(at / 1000), w, h);
 		});
 	}
 

@@ -208,6 +208,7 @@ macro_rules! sql_sleep_select {
          FROM sleep"
     };
 }
+pub(crate) use sql_sleep_select;
 days_back_handler!(
     sleep,
     SQL_SLEEP,
@@ -494,9 +495,9 @@ pub(crate) use sql_night;
 
 macro_rules! sql_sleep_stages {
     () => {
-        "SELECT COALESCE(ts_utc, CONVERT_TZ(ts, tz, 'UTC')) AS ts_utc, stage, \
-         duration_seconds, tz FROM sleep_stages \
-         WHERE user_id = ? AND sleep_log_id = ? ORDER BY 1"
+        "SELECT COALESCE(ts_utc, CONVERT_TZ(ts, tz, 'UTC')) AS ts_utc, stage, duration_seconds, \
+         TIMESTAMPDIFF(MINUTE, COALESCE(ts_utc, CONVERT_TZ(ts, tz, 'UTC')), ts) AS utc_offset_min \
+         FROM sleep_stages WHERE user_id = ? AND sleep_log_id = ? ORDER BY 1"
     };
 }
 pub(crate) use sql_sleep_stages;
@@ -520,8 +521,8 @@ async fn sleep_stages_run(st: &AppState, session: &UserSession, p: DateParams) -
     };
     let log_id: SleepLogId = log.try_get("log_id").context("sleep.log_id")?;
 
-    // The wall clock does not ship: `ts` and `tz` give the instant exactly,
-    // through `CONVERT_TZ` where `ts_utc` is missing.
+    // The wall clock does not ship, but the instant and how far it was ahead of UTC
+    // then: Google names no zone, and `tz` is empty in every row it sent.
     //
     // ⚠ `CONVERT_TZ` returns NULL when the server's zone tables are absent; such
     // a row stays NULL, is filtered below and reported. Only rows already
@@ -536,21 +537,21 @@ async fn sleep_stages_run(st: &AppState, session: &UserSession, p: DateParams) -
     Ok(Json(row_json::rows_to_json(&placed)?).into_response())
 }
 
-/// One day of per-minute heart rate, as a zero-arg macro like
-/// [`sql_sleep_stages`]. The window is on the wall clock (`[date, nextDay)`
-/// against `ts`, the user's own day), and the payload is the instant plus `tz`.
-/// A row without `ts_utc` whose zone cannot convert is dropped by
-/// [`placed_rows`] and reported.
+/// One day of heart rate, as a zero-arg macro like [`sql_sleep_stages`]. The window
+/// is on the wall clock (`[date, nextDay)` against `ts`, the user's own day), the order
+/// by the instant: over a zone change the clock strikes an hour twice. A row without
+/// `ts_utc` whose zone cannot convert is dropped by [`placed_rows`] and reported.
 macro_rules! sql_heartrate_intraday {
     () => {
-        "SELECT COALESCE(ts_utc, CONVERT_TZ(ts, tz, 'UTC')) AS ts_utc, bpm, tz \
+        "SELECT COALESCE(ts_utc, CONVERT_TZ(ts, tz, 'UTC')) AS ts_utc, bpm, \
+         TIMESTAMPDIFF(MINUTE, COALESCE(ts_utc, CONVERT_TZ(ts, tz, 'UTC')), ts) AS utc_offset_min \
          FROM heart_rate_intraday \
-         WHERE user_id = ? AND ts >= ? AND ts < ? ORDER BY ts"
+         WHERE user_id = ? AND ts >= ? AND ts < ? ORDER BY 1"
     };
 }
 pub(crate) use sql_heartrate_intraday;
 
-/// `GET /heartrate/intraday?date=` — one day of per-minute heart rate.
+/// `GET /heartrate/intraday?date=` — one day of heart rate.
 pub async fn heartrate_intraday(
     State(st): State<AppState>,
     Extension(session): Extension<UserSession>,

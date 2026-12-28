@@ -95,6 +95,16 @@ fn the_corridor_runs_from_station_to_station() {
         station_to_station(std::slice::from_ref(&ride), &[], &[]),
         [ride]
     );
+
+    // All of it under ground: the two stations, where the names lie closest.
+    assert_eq!(
+        station_to_station(&[Vec::new()], &boards, &alights),
+        [vec![(51.48, -0.09), (51.54, -0.14)]]
+    );
+    assert_eq!(
+        station_to_station(&[Vec::new()], &boards, &[]),
+        [Vec::new()]
+    );
 }
 
 /// Cut as often as a read overflows, a track ends in its stretches, each once:

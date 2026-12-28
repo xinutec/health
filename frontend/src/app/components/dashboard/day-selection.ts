@@ -30,7 +30,7 @@ export function nights(sleep: readonly SleepLog[]): SleepLog[] {
 }
 
 /**
- * The day's main sleep, or `null`. Naps (`is_main_sleep === false`) are
+ * The day's main sleep, or `null`. Naps (`is_main_sleep` 0) are
  * never promoted to the summary card — only the night's main sleep
  * counts, so a day with just a nap logged shows no sleep yet.
  */

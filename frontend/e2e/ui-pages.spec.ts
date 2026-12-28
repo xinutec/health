@@ -58,19 +58,19 @@ const ME = {
 } satisfies UserInfo;
 
 const ACTIVITY = [
-	{ date: day(0), steps: 8421, calories_total: 2310, calories_active: 640, distance_km: 6.2,
+	{ date: day(0), steps: 8421, calories_total: 2310, calories_active: 640, distance_km: "6.2",
 		minutes_sedentary: 620, minutes_lightly_active: 180, minutes_fairly_active: 25, minutes_very_active: 35, resting_heart_rate: 58 },
-	{ date: day(-1), steps: 10233, calories_total: 2455, calories_active: 720, distance_km: 7.4,
+	{ date: day(-1), steps: 10233, calories_total: 2455, calories_active: 720, distance_km: "7.4",
 		minutes_sedentary: 560, minutes_lightly_active: 210, minutes_fairly_active: 30, minutes_very_active: 45, resting_heart_rate: 57 },
 ] satisfies ActivityDay[];
 
 const SLEEP = [
 	{ log_id: "1234567890", date: day(0), start_time_utc: `${day(-1)}T22:10:00Z`, end_time_utc: `${day(0)}T06:05:00Z`, tz: "Europe/London",
-		duration_ms: 28500000, efficiency: 94, minutes_asleep: 445, minutes_awake: 30, minutes_deep: 82,
-		minutes_light: 250, minutes_rem: 113, minutes_wake: 30, is_main_sleep: true },
+		duration_ms: "28500000", efficiency: 94, minutes_asleep: 445, minutes_awake: 30, minutes_deep: 82,
+		minutes_light: 250, minutes_rem: 113, minutes_wake: 30, is_main_sleep: 1 },
 	{ log_id: "1234567891", date: day(-1), start_time_utc: `${day(-2)}T22:30:00Z`, end_time_utc: `${day(-1)}T06:00:00Z`, tz: "Europe/London",
-		duration_ms: 27000000, efficiency: 91, minutes_asleep: 430, minutes_awake: 20, minutes_deep: 75,
-		minutes_light: 240, minutes_rem: 115, minutes_wake: 20, is_main_sleep: true },
+		duration_ms: "27000000", efficiency: 91, minutes_asleep: 430, minutes_awake: 20, minutes_deep: 75,
+		minutes_light: 240, minutes_rem: 115, minutes_wake: 20, is_main_sleep: 1 },
 ] satisfies SleepLog[];
 
 const HRV = [
@@ -114,28 +114,20 @@ const BODY_BEFORE = {
 	bodyFat: { date: day(-36), value: 19.4 },
 } satisfies BodyBefore;
 
-// ⚠ THE INSTANT AND THE ZONE ARE THE WHOLE WIRE now (#1532): the route repairs
-// a missing instant and no longer serves the wall clock. This fixture carried
-// only the wall clock, so the hypnogram fell to a degraded arm and the chart
-// drew while the real path went unexercised.
+// The instant and how far his clock was ahead of UTC then: the wire has no wall clock.
 const STAGES = [
-	{ ts_utc: `${day(-1)}T23:10:00Z`, tz: "Europe/London", stage: "light", duration_seconds: 1800 },
-	{ ts_utc: `${day(-1)}T23:40:00Z`, tz: "Europe/London", stage: "deep", duration_seconds: 2400 },
-	{ ts_utc: `${day(0)}T00:20:00Z`, tz: "Europe/London", stage: "rem", duration_seconds: 1500 },
-	{ ts_utc: `${day(0)}T00:45:00Z`, tz: "Europe/London", stage: "wake", duration_seconds: 300 },
+	{ ts_utc: `${day(-1)}T23:10:00Z`, utc_offset_min: "0", stage: "light", duration_seconds: 1800 },
+	{ ts_utc: `${day(-1)}T23:40:00Z`, utc_offset_min: "0", stage: "deep", duration_seconds: 2400 },
+	{ ts_utc: `${day(0)}T00:20:00Z`, utc_offset_min: "0", stage: "rem", duration_seconds: 1500 },
+	{ ts_utc: `${day(0)}T00:45:00Z`, utc_offset_min: "0", stage: "wake", duration_seconds: 300 },
 ] satisfies SleepStage[];
 
-// Instant + zone, like STAGES above and for the same reason: a fixture carrying
-// the wall clock exercises a path the API no longer has (#1532).
-//
-// ⚠ SIXTEEN POINTS, NOT THREE. The chart keeps every fifth sample, so a
-// three-point fixture drew a single dot with one axis label — the #1551 shape,
-// where the card renders and the code under it is never run. Sixteen gives four
-// plotted points and four labels, one of which crosses the hour.
-const INTRADAY = Array.from({ length: 16 }, (_, i): HeartRatePoint => {
-	const at = new Date(Date.parse(`${day(0)}T07:50:00Z`) + i * 60_000);
-	return { ts_utc: at.toISOString(), tz: "Europe/London", bpm: 60 + (i % 7) };
-});
+// A sample a minute from six to six, the watch off from one to three: the axis has its
+// hours to name and the line its break.
+const INTRADAY = Array.from({ length: 720 }, (_, i): HeartRatePoint => {
+	const at = new Date(Date.parse(`${day(0)}T06:00:00Z`) + i * 60_000);
+	return { ts_utc: at.toISOString(), utc_offset_min: "0", bpm: 60 + (i % 7) };
+}).filter((_, i) => i < 420 || i >= 540);
 
 /** Mock every backend call the dashboard makes on load. Catch-all FIRST —
  *  Playwright runs handlers last-registered-first, so specifics below win. The
@@ -369,11 +361,11 @@ test("dashboard Trends tab — no text overlaps @ phone width", async ({ page },
 /** A day with a track, which the speed and battery charts are drawn from. */
 const TRACK = {
 	...VELOCITY,
-	points: [0, 4, 5, 0, 22, 61, 35, 0, 5, 18, 30, 0].map((speed_kmh, i) => ({
+	points: [0, 4, 5, 0, 22, 61, 35, 0, 5, 18, 30, 0].map((speedKmh, i) => ({
 		ts: DAY0 + 7 * 3600 + i * 600,
 		lat: 51.5,
 		lon: -0.12,
-		speed_kmh,
+		speedKmh,
 		bearing: 0,
 	})),
 	battery: Array.from({ length: 24 }, (_, i) => ({ ts: DAY0 + i * 3600, level: 100 - i * 3 })),

@@ -86,6 +86,17 @@ legs sharing the base states' emissions, `Verified/Hsmm/Journey.lean`):
   leg of its own (`Way`), worth 46 nats more, and what tells that line from another
   between two stations both serve. Lines on one track read alike to the last nat,
   and the first known one is taken.
+- **A change no fix shows** (`DarkChange`). Underground the phone may stay silent from
+  the station he boarded at to the one he came up at, and where he changed trains then
+  is no station he came near. Where a line that calls by the last fix calls nowhere by
+  the next, a ride of it may end in the dark where that line meets one that does; of
+  several such stations, the one the minutes suit best: enough of them for the ride
+  there, and the change and the ride on by their own laws. It leads to the next train and
+  nothing else, and a ride or a wait may begin there in the dark minutes after it.
+  Without it such a stretch read as a car, or as one ride and a long walk.
+- **No train goes from one branch of a line to another** (`Served.apart`). A line that
+  calls at two stations, and none of whose services calls at both, has no ride between
+  them: from Angel nobody comes to Warren Street without a change.
 - **A walk is a leg for each thing its ends say** (`Walk`). A dark minute pays its
   share of the way between the fixes either side of its gap; across a gap that
   holds a ride that way is the train's, and a walk beside it was charged a
@@ -97,6 +108,15 @@ legs sharing the base states' emissions, `Verified/Hsmm/Journey.lean`):
   no other train, and one with a fix (`left`) seldom to a known line's: 5 of 350 did,
   so it pays three nats (`AGAIN`). The change of trains is a leg of its own, held to
   its steps and minutes; as such a walk it had slipped both.
+- **The walker makes the way** (`Assemble.stayGapAt`, `besideDark`). A stay that shows a
+  fix was at its place then, so it owes nothing for the dark before its first one or after
+  its last: who comes or goes there makes that way. A walk with a fix pays for all of it
+  in its own minutes, any other leg for the stay's part. No walk pays more than the stay
+  would for all of it: the jump is explained once, by the walker or by the phone, and a
+  stop without a fix has a walk either side. A walk that spends more minutes than the way
+  asks for pays too (`tooLong`): m minutes from a stay it is 51 (m − 1.3) metres off,
+  spread by 17.5 a minute, and after ten only two in a hundred are still within 60 m.
+  Without that a quarter of an hour about the desk counted as setting off.
 - **Steps aboard** (`trainSteps`). A train's step prior was a walk's reverse: a
   hundred steps in one minute cost 46 nats, and cut rides in two. Carried through
   a minute, by the speed into it and out of it, his steps are a passenger's (none

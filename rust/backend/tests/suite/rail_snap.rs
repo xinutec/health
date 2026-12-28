@@ -139,10 +139,12 @@ fn rail_snap_routes_a_leg_and_refuses_the_two_ways_it_should() {
     assert!(same.is_none(), "board and alight are the same station");
 
     // ── 5. `railmatch`: a route's rides, each in time order, matched on the line
+    // The fixes begin 330 m on from the one station and end 330 m before the
+    // other, as in a tunnel; the track does not.
     let ride: Vec<backend::head::Fix> = (0..6)
         .map(|i| backend::head::Fix {
             ts: 1_000 + 30 * i64::from(i),
-            lat: f64::from(i) * 0.002,
+            lat: 0.003 + f64::from(i) * 0.0008,
             lon: 0.00015,
             accuracy: None,
         })
@@ -150,11 +152,12 @@ fn rail_snap_routes_a_leg_and_refuses_the_two_ways_it_should() {
     let short = ride[..2].to_vec();
     let rides = [short, ride];
     let key = "Alpha Halt → Beta Halt";
-    let on_line = backend::lean::rail_match(key, &lines, &rides).expect("an answer");
+    let on_line = backend::lean::rail_match(key, &lines, &stations(), &rides).expect("an answer");
     let (which, path) = on_line.matched.expect("a ride along the line is matched");
     assert_eq!(which, 1, "the fullest ride comes first");
     assert!(on_line.refused.is_empty());
-    assert!(path.len() >= 2);
+    let end = |p: Option<&serde_json::Value>| p.and_then(|p| p["lat"].as_f64()).expect("a point");
+    assert_eq!((end(path.first()), end(path.last())), (0.0, 0.010));
     assert!(
         path.iter()
             .all(|p| p["lon"].as_f64().is_some_and(|lo| lo.abs() < 1e-6)),
@@ -162,7 +165,7 @@ fn rail_snap_routes_a_leg_and_refuses_the_two_ways_it_should() {
     );
     // A tram line is not a train's track, and each ride's refusal says so.
     let tram = vec![json!({ "name": "Test Line", "subtype": "tram", "coords": corridor() })];
-    let on_tram = backend::lean::rail_match(key, &tram, &rides).expect("an answer");
+    let on_tram = backend::lean::rail_match(key, &tram, &stations(), &rides).expect("an answer");
     assert!(on_tram.matched.is_none());
     assert_eq!(
         on_tram.refused,
@@ -173,7 +176,8 @@ fn rail_snap_routes_a_leg_and_refuses_the_two_ways_it_should() {
     );
     // The decoder's placeholder is many journeys: no one ride's track is kept
     // under it.
-    let unnamed = backend::lean::rail_match("unknown_rail", &lines, &rides).expect("an answer");
+    let unnamed =
+        backend::lean::rail_match("unknown_rail", &lines, &stations(), &rides).expect("an answer");
     assert!(unnamed.matched.is_none());
     assert_eq!(unnamed.refused, ["the label names no journey"]);
 }

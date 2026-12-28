@@ -27,38 +27,65 @@ export function todayLocal(): string {
   return formatDateInTz(new Date(), browserTimezone());
 }
 
-/** `HH:MM` of an instant once an offset has put it back on the lived clock.
- *  Private: the only caller left is the degraded arm of [[wallClockInZone]],
- *  and an offset a caller supplies by hand is the thing that stopped being
- *  expressible when the wall clock left the wire (#1532). */
-function wallClockAt(instantMs: number, offsetMs: number): string {
-  const d = new Date(instantMs + offsetMs);
+/** The clock on his wall at an instant, `offsetMin` ahead of UTC there and then. A row
+ *  brings its own offset: the watch tells the clock it showed, and names no zone. */
+export function wallClockAt(instantMs: number, offsetMin: number): string {
+  const d = new Date(instantMs + offsetMin * 60_000);
   const hh = d.getUTCHours().toString().padStart(2, "0");
   const mm = d.getUTCMinutes().toString().padStart(2, "0");
   return `${hh}:${mm}`;
 }
 
-/**
- * The wall clock an instant showed IN A NAMED ZONE.
- *
- * The honest form of [[wallClockAt]]: that one takes a single offset measured
- * from one row, which is right for an ordinary night and approximate for one
- * where the zone changed — a fixed offset cannot bend. A zone can, so this
- * asks `Intl` to apply it at the instant in question.
- *
- * ⚠ `tz` ABSENT IS A DEGRADATION, not a default. Reading the instant as UTC
- * reproduces the old geometry exactly on a night lived in UTC and is wrong by
- * the offset anywhere else. Every `sleep_stages` row in production carries a
- * zone; this arm is for a payload that predates the column.
- */
-export function wallClockInZone(instantMs: number, tz: string | null | undefined): string {
-	if (!tz) return wallClockAt(instantMs, 0);
-	const parts = new Intl.DateTimeFormat("en-GB", {
-		timeZone: tz,
-		hour: "2-digit",
-		minute: "2-digit",
-		hour12: false,
-	}).format(new Date(instantMs));
-	// `en-GB` renders "24:05" at midnight in some runtimes; normalise the hour.
-	return parts.startsWith("24:") ? `00:${parts.slice(3)}` : parts;
+/** The clock of a zone at an instant, the browser's own where none is named. */
+export function wallClockInZone(instantMs: number, tz: string | undefined): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(
+    new Date(instantMs),
+  );
+}
+
+/** One of the watch's rows, in time. */
+export interface Clocked {
+  ts_utc: string;
+  utc_offset_min: string;
+}
+
+/** His clock at an instant, by the row before it. */
+export function clockAt(rows: readonly Clocked[], at: number): string {
+  let lo = 0;
+  let hi = rows.length;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (Date.parse(rows[mid].ts_utc) <= at) lo = mid;
+    else hi = mid;
+  }
+  return rows.length === 0 ? "" : wallClockAt(at, Number(rows[lo].utc_offset_min));
+}
+
+const MINUTE_MS = 60_000;
+/** What a time axis may count in, in minutes. Every zone's clock strikes the quarters
+ *  when UTC's does. */
+const STEPS = [15, 30, 60, 120, 180, 240, 360];
+/** The room one label takes along an axis (px). */
+const LABEL_PX = 40;
+
+export interface Tick {
+  at: number;
+  label: string;
+}
+
+/** The round times a clock shows between two instants, as close together as an axis of
+ *  so many pixels has room for. One less than a pixel before the first is on it; where
+ *  the clock went back and says a time twice, the first stands. */
+export function clockTicks(first: number, last: number, widthPx: number, clock: (at: number) => string): Tick[] {
+  const pixel = (last - first) / widthPx;
+  const step = STEPS.find((m) => m * MINUTE_MS >= LABEL_PX * pixel) ?? 720;
+  const quarter = STEPS[0] * MINUTE_MS;
+  const ticks: Tick[] = [];
+  for (let at = Math.ceil((first - pixel) / quarter) * quarter; at <= last; at += quarter) {
+    const label = clock(at);
+    const [hour, minute] = label.split(":").map(Number);
+    const near = ticks.length > 0 && at - ticks[ticks.length - 1].at < LABEL_PX * pixel;
+    if ((hour * 60 + minute) % step === 0 && !near) ticks.push({ at: Math.max(at, first), label });
+  }
+  return ticks;
 }

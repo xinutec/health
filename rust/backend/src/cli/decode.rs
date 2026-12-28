@@ -308,6 +308,12 @@ pub(crate) async fn decode_one(
         "placeNearLine": osm.place_near_line,
         "railStopRelations": inputs.get("railStopsCache").cloned().unwrap_or(serde_json::Value::Null),
         "continuity": continuity,
+        // Only a ride still under way is asked where his rides end.
+        "rideEnds": if loaded_at < bounds.end_utc {
+            backend::classification_inputs::ride_ends(pool, user_id, date).await?
+        } else {
+            serde_json::Value::Null
+        },
         // `maxD` is absent on purpose: it is the trellis depth, and
         // `Verified.Hsmm.Assemble.DEFAULT_MAX_DURATION` holds it. The decoder
         // parameters (`DECODER_PARAMS`, below) carry their own.

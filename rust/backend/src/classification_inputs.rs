@@ -416,23 +416,61 @@ pub async fn hsmm_decode(pool: &MySqlPool, user_id: &str, date: &str) -> Result<
     serde_json::from_str(&raw).context("decoded_days.segments_json is not JSON")
 }
 
-/// How the day before ended, `{mode, since, fix}`: the last segment of its decode and
-/// the last usable fix before midnight, of which Lean makes where this day begins
-/// (`Observation.atMidnight`). `null` without a decode or a fix.
+/// How the day before ended, `{mode, since, placeId, fix}`: the last segment of its
+/// decode and the evening's last usable fix, `null` where the phone was silent. Lean
+/// makes of them what this day begins in the midst of (`Assemble.initAt`), and where
+/// (`Observation.atMidnight`). `null` without a decode.
 async fn day_before(pool: &MySqlPool, user_id: &str, date: &str, fixes: &Value) -> Result<Value> {
     let decode = hsmm_decode(pool, user_id, &shift_day(date, -1)?).await?;
     let last = decode.as_array().and_then(|d| d.last());
-    let fix = crate::head::last_usable(fixes.as_array().map_or(&[], Vec::as_slice))?;
-    let (Some(last), Some(fix)) = (last, fix) else {
+    let Some(last) = last else {
         return Ok(Value::Null);
     };
-    let fix = &crate::head::accuracy_rows(&[fix])[0];
-    Ok(json!({ "mode": last["mode"], "since": last["startTs"], "fix": fix }))
+    let fix = crate::head::last_usable(fixes.as_array().map_or(&[], Vec::as_slice))?
+        .map(|f| crate::head::accuracy_rows(&[f])[0].clone());
+    Ok(json!({
+        "mode": last["mode"], "since": last["startTs"], "placeId": last["placeId"], "fix": fix,
+    }))
+}
+
+/// How many days of rides [`ride_ends`] counts: the half year his habits are read over.
+const RIDE_ENDS_DAYS: i64 = 182;
+
+/// How often his rides ended where, `[board, alight, rides]`, by the decodes of the half
+/// year before the day: what a ride still under way is likely to be on its way to
+/// (`Verified.Hsmm.RideAhead`).
+pub async fn ride_ends(pool: &MySqlPool, user_id: &str, date: &str) -> Result<Value> {
+    let rows = sqlx::query(
+        "SELECT r.board, r.alight, COUNT(*) AS rides \
+         FROM decoded_days d, JSON_TABLE(d.segments_json, '$[*]' COLUMNS ( \
+             mode VARCHAR(16) PATH '$.mode', \
+             board VARCHAR(128) PATH '$.boardStation', \
+             alight VARCHAR(128) PATH '$.alightStation')) r \
+         WHERE d.user_id = ? AND d.date >= ? AND d.date < ? AND r.mode = 'train' \
+           AND r.board IS NOT NULL AND r.alight IS NOT NULL \
+         GROUP BY r.board, r.alight ORDER BY r.board, r.alight",
+    )
+    .bind(user_id)
+    .bind(shift_day(date, -RIDE_ENDS_DAYS)?)
+    .bind(date)
+    .fetch_all(pool)
+    .await
+    .with_context(|| format!("reading the rides before {date}"))?;
+    rows.iter()
+        .map(|r| {
+            Ok(json!([
+                r.try_get::<String, _>("board").context("board")?,
+                r.try_get::<String, _>("alight").context("alight")?,
+                r.try_get::<i64, _>("rides").context("rides")?,
+            ]))
+        })
+        .collect::<Result<_>>()
+        .map(Value::Array)
 }
 
 /// The classifier version, declared once. Bumped when a typical day's output
 /// would change: a stored decode of another version is stale and re-decoded.
-pub const CLASSIFIER_VERSION: i32 = 26;
+pub const CLASSIFIER_VERSION: i32 = 27;
 
 /// The main-sleep windows bracketing this day: this morning's (filed under
 /// today) and tonight's (filed under tomorrow). Every main sleep of each date
@@ -483,11 +521,17 @@ pub fn next_date_string(date: &str) -> Result<String> {
         .to_string())
 }
 
+/// Whether a span covers any of a window. A sleep stage that begins before midnight covers
+/// the first minutes of the next day.
+pub fn overlaps((start, end): (i64, i64), (from, to): (i64, i64)) -> bool {
+    start < to && end > from
+}
+
 /// The day's watch streams: per-minute heart rate, sleep stages, stepped
-/// minutes. Each is read on `ts_utc` (half-open), plus a fallback for rows with
-/// only a wall clock in `row.tz`, `home_tz` or the caller's zone (closed; for
-/// sleep, an overlap test). Heart rate is `ROUND(AVG(bpm))`, cast to CHAR as
-/// `AVG` gives a DECIMAL.
+/// minutes. Each is read on `ts_utc` (half-open; a sleep stage where it
+/// [`overlaps`] the day), plus a fallback for rows with only a wall clock in
+/// `row.tz`, `home_tz` or the caller's zone (closed). Heart rate is
+/// `ROUND(AVG(bpm))`, cast to CHAR as `AVG` gives a DECIMAL.
 pub async fn biometrics(
     pool: &MySqlPool,
     user_id: &str,
@@ -563,7 +607,7 @@ pub async fn biometrics(
          WHERE user_id = ? AND ts_utc >= ? AND ts_utc < ?",
     )
     .bind(user_id)
-    .bind(&start_dt)
+    .bind(&day_before)
     .bind(&end_dt)
     .fetch_all(pool)
     .await
@@ -577,8 +621,10 @@ pub async fn biometrics(
             continue;
         };
         let start = ts_utc.and_utc().timestamp();
-        let dur = num(r, "duration_seconds")? as i64;
-        sleep.push((start, start + dur, r.try_get("stage").context("stage")?));
+        let end = start + num(r, "duration_seconds")? as i64;
+        if overlaps((start, end), (start_utc, end_utc)) {
+            sleep.push((start, end, r.try_get("stage").context("stage")?));
+        }
     }
     let rows = sqlx::query(
         "SELECT ts, stage, duration_seconds, tz FROM sleep_stages \
@@ -598,12 +644,9 @@ pub async fn biometrics(
             continue;
         };
         let end = start + num(r, "duration_seconds")? as i64;
-        // An overlap test, not containment: a stage beginning before
-        // the window still covers time inside it.
-        if end < start_utc || start > end_utc {
-            continue;
+        if overlaps((start, end), (start_utc, end_utc)) {
+            sleep.push((start, end, r.try_get("stage").context("stage")?));
         }
-        sleep.push((start, end, r.try_get("stage").context("stage")?));
     }
     sleep.sort_by_key(|&(start, _, _)| start);
 

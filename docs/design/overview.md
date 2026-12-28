@@ -327,9 +327,10 @@ rebuilds.
   fix and the raw tail per user, ten seconds each.
 
 - **`focus_places`** (per-user) — clusters of overnight + frequent
-  presence, computed offline by `backend refresh-focus-places` (the rule in
-  `Verified/Geo/FocusMining.lean`; full
-  DELETE+recompute over a rolling window; **median** stay centroids).
+  presence, computed offline by `backend refresh-focus-places` (the geometry in
+  `Verified/Geo/FocusPlaces.lean`; full DELETE+recompute over a rolling window;
+  **median** stay centroids). Its name for other apps is the one the timeline gives
+  more than half of the time there (`Verified/Geo/FocusMining.lean`).
   Used by `place-snap` to pull noisy GPS to a stable centroid, and by
   velocity to short-circuit OSM lookups for Home/Work. Carries an
   `hour_profile` (24-bucket dwell-by-hour-of-day histogram) plus

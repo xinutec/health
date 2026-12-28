@@ -199,11 +199,12 @@ def findRunBoardingFix (points : Array Fix) (startTs : Int) : Option Fix :=
       lastWhere fun p => p.ts ≤ startTs
 
 /-- The fixes a ride's end is read off: those between it and the next ride on that
-side, or all of them where none lies between. One beyond says where that ride
-began or ended. -/
+side. Where none lies between, he changed trains where the last one before puts him:
+one beyond says where the other ride began or ended. -/
 def besideRide (points : Array Fix) (from_ to : Int) : Array Fix :=
   let own := points.filter fun p => p.ts ≥ from_ && p.ts ≤ to
-  if own.isEmpty then points else own
+  if !own.isEmpty then own else
+    ((points.filter (·.ts < from_)).back?.map ({ · with ts := from_ })).toArray
 
 /-! ## Guards -/
 
@@ -219,6 +220,14 @@ private def north (n : Float) : Float × Float := (lat0 + n * mlat, lon0)
 
 private def fx (ts : Int) (speedKmh : Float) (metresNorth : Float := 0) : Fix :=
   { ts, lat := (north metresNorth).1, lon := (north metresNorth).2, speedKmh }
+
+-- Between two rides: the fixes there; without one, where the first of them ended, and not
+-- the platform it left from.
+private def ridden : Array Fix := #[fx 0 0, fx 600 90 20000, fx 1150 12 40000, fx 2000 90 60000]
+#guard (besideRide (ridden.push (fx 1200 3 40100)) 1200 1400).map (·.ts) == #[1200]
+#guard (besideRide ridden 1200 1400).map (·.ts) == #[1200]
+#guard (findRunBoardingFix (besideRide ridden 1200 1400) 1400).map (·.lat) == some (north 40000).1
+#guard (findRunAlightFix (besideRide ridden 1200 1400) 1199).map (·.lat) == some (north 40000).1
 
 -- A plain singular name comes back as itself.
 #guard expandTubeLineNames "Metropolitan Line" == ["Metropolitan Line"]

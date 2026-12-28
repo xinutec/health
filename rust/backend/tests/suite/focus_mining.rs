@@ -1,8 +1,7 @@
-//! `mineCluster` answers, and answers the gates the cron depends on. A new
-//! `BackendEntry` arm can link against a stale archive and reply "unknown op" at
-//! runtime, so a test expecting `None` must not pass without the arm.
+//! What a learned place is called, over the wire: a new `BackendEntry` arm can link
+//! against a stale archive and reply "unknown op" at runtime.
 
-use backend::lean::{MineStay, mine_cluster};
+use backend::lean::{MineStay, WirePriorEvent, mine_cluster};
 
 /// One landmark as `lean::shape_landmarks` returns it: `distanceM` as a bit
 /// string (the Rust wrapper renames Lean's `distanceMBits`, which `parsePoi`
@@ -18,80 +17,65 @@ fn lm(name: &str, ty: &str, subtype: &str, dist: f64) -> serde_json::Value {
     })
 }
 
-fn stay(duration_sec: i64, landmarks: Vec<serde_json::Value>) -> MineStay {
+const FIRST: i64 = 1_700_000_000;
+const DAY: i64 = 86_400;
+
+fn stay(day: i64, duration_sec: i64, landmarks: Vec<serde_json::Value>) -> MineStay {
     MineStay {
-        start_ts: 1_700_000_000,
-        end_ts: 1_700_000_000 + duration_sec,
-        local_hour: 13,
+        start_ts: FIRST + day * DAY,
+        end_ts: FIRST + day * DAY + duration_sec,
+        local_hour: 10,
         duration_sec,
-        // One sample; the venues here carry no `openingHours`, so the fraction
-        // is `none` either way and the ranking falls back to distance.
-        samples: vec![(0, 780)],
+        samples: vec![(0, 600), (0, 630)],
         landmarks: serde_json::Value::Array(landmarks),
     }
+}
+
+/// So many mornings in cafés, a day each, before the first stay.
+fn mornings(n: i64) -> Vec<WirePriorEvent> {
+    (1..=n)
+        .map(|k| WirePriorEvent {
+            subtype: "cafe".into(),
+            start_unix: FIRST - k * DAY,
+            dwell: 2,
+            hour: 10,
+            weight_bits: backend::fold_payload::bits(1.0),
+        })
+        .collect()
 }
 
 fn init() {
     backend::lean::init().expect("Lean runtime");
 }
 
+/// The old vote took the nearest shop; the timeline goes by the kinds of place he visits.
 #[test]
-fn a_long_stay_on_one_venue_takes_the_label() {
+fn a_place_is_called_what_the_timeline_calls_his_stays_there() {
     init();
-    let cafe = lm("Cafe", "amenity", "cafe", 10.0);
+    let near = || {
+        vec![
+            lm("Corner Bakery", "shop", "bakery", 12.0),
+            lm("Corner Cafe", "amenity", "cafe", 14.0),
+        ]
+    };
     let out = mine_cluster(
-        &[stay(3600, vec![cafe.clone()])],
-        &serde_json::json!([cafe]),
+        &[stay(0, 3600, near()), stay(1, 3600, near())],
+        &mornings(40),
     )
     .expect("mineCluster answers");
-    assert_eq!(out.amenity_label.as_deref(), Some("Cafe"));
+    assert_eq!(out.amenity_label.as_deref(), Some("Corner Cafe"));
     assert_eq!(out.amenity_kind.as_deref(), Some("cafe"));
-    assert_eq!(out.refusal, None);
 }
 
 #[test]
-fn the_near_field_exemption_survives_the_ffi() {
+fn no_name_for_a_place_he_mostly_spends_on_the_street() {
     init();
-    // 10 minutes against a 30-minute floor, but seen from 10 m — inside the
-    // 12 m near field. Pinned here so the wire carries it too, not
-    // only the Lean guard.
-    let cafe = lm("Cafe", "amenity", "cafe", 10.0);
-    let out = mine_cluster(&[stay(600, vec![cafe.clone()])], &serde_json::json!([cafe]))
-        .expect("mineCluster answers");
-    assert_eq!(out.amenity_label.as_deref(), Some("Cafe"));
-
-    // The same short stay from 40 m is not exempt, and gate 1 refuses it by
-    // weight. Naming the gate is the check: a refusal that reported the wrong
-    // reason would still produce a null label and look identical.
-    let far = lm("Far", "amenity", "cafe", 40.0);
-    let out = mine_cluster(&[stay(600, vec![far.clone()])], &serde_json::json!([far]))
-        .expect("mineCluster answers");
-    assert_eq!(out.amenity_label, None);
-    assert_eq!(out.refusal.as_deref(), Some("1-weight"));
-}
-
-#[test]
-fn the_centroid_gate_refuses_a_venue_that_is_not_at_the_cluster() {
-    init();
-    let cafe = lm("Cafe", "amenity", "cafe", 10.0);
-    let out = mine_cluster(&[stay(3600, vec![cafe])], &serde_json::json!([]))
-        .expect("mineCluster answers");
-    assert_eq!(out.amenity_label, None);
-    assert_eq!(out.refusal.as_deref(), Some("3-centroid"));
-}
-
-#[test]
-fn a_park_is_not_label_worthy_however_long_the_stay() {
-    init();
-    let park = lm("Park", "leisure", "park", 5.0);
+    let cafe = lm("Corner Cafe", "amenity", "cafe", 10.0);
     let out = mine_cluster(
-        &[stay(7200, vec![park.clone()])],
-        &serde_json::json!([park]),
+        &[stay(0, 3600, vec![cafe]), stay(1, 3600, vec![])],
+        &mornings(40),
     )
     .expect("mineCluster answers");
     assert_eq!(out.amenity_label, None);
-    // No vote was ever cast, so there is nothing to refuse. A `1-weight`
-    // here would mean the gate-2 filter had let it through and gate 1 caught
-    // it instead, which is a different pipeline.
-    assert_eq!(out.refusal, None);
+    assert_eq!(out.amenity_kind, None);
 }

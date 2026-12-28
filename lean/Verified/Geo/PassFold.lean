@@ -86,8 +86,8 @@ structure Env where
   /-- Shell: the IANA zone at a coordinate (tzdata). Total, so any fallback to
   `homeTz` belongs to the supplier. -/
   tzAt : Float → Float → String
-  /-- The user's home zone: what `displayTz` writes for a segment no fix
-  covers, and the fallback when the zone lookup fails. -/
+  /-- The user's home zone: what `displayTz` writes where the day has no spot to
+  ask about, and the fallback when the zone lookup fails. -/
   homeTz : String := "Europe/London"
   /-- `osm.stationsOnLine(line)` — every station the line serves, with the
   coordinate of its canonical node. The richest of the three shapes the passes
@@ -196,18 +196,24 @@ private def centroidOf (e : Env) (s : Seg) : Option (Float × Float) :=
 /-- The zone the frontend renders this segment's clock in, so a travel day reads
 as lived. Stationary takes the centroid, moving the midpoint of the path, since
 a ride's average position may be across a border. `mode`, not `effectiveMode`:
-a leg refined to walking keeps the stationary branch. -/
+a leg refined to walking keeps the stationary branch. A segment no fix falls in
+takes the zone of the spot it is named after, else of the segment nearest in time
+that has one: nobody is home for an hour in the midst of a day abroad. -/
 def displayTz (e : Env) (segs : Array Seg) : Array Seg :=
-  segs.map fun s =>
+  let known := segs.map fun s =>
     let pts := inWindow e s
-    -- No fixes, no midpoint: the home zone.
-    match pts[pts.size / 2]? with
-    | none => { s with displayTz := some e.homeTz }
-    | some mid =>
-      let (lat, lon) :=
-        if s.mode == "stationary" then (centroidOf e s).getD (mid.lat, mid.lon)
-        else (mid.lat, mid.lon)
-      { s with displayTz := some (e.tzAt lat lon) }
+    let at_ := match pts[pts.size / 2]? with
+      | some mid => if s.mode == "stationary" then centroidOf e s else some (mid.lat, mid.lon)
+      | none => s.placeSource.bind (·.askedAt)
+    at_.map fun (lat, lon) => e.tzAt lat lon
+  segs.mapIdx fun i s =>
+    let gap := fun (g : Seg) => max 0 (max (g.startTs - s.endTs) (s.startTs - g.endTs))
+    let nearest := (segs.zip known).foldl (init := (none : Option (Int × String))) fun best (g, tz?) =>
+      match tz?, best with
+      | some tz, some (d, _) => if gap g < d then some (gap g, tz) else best
+      | some tz, none => some (gap g, tz)
+      | none, _ => best
+    { s with displayTz := some ((known[i]?.bind id).getD ((nearest.map (·.2)).getD e.homeTz)) }
 
 /-- Name a train-bracketed stay after its station. Runs last, once the rail
 passes and `repairHandoff` have settled the train adjacency. The centroid is
@@ -689,15 +695,22 @@ private def stood (rule : String) (alight : String := "S") : Array Seg :=
 
 Written here, so pinned here: the coordinate it reads and the fallback. -/
 
--- A segment no fix covers takes `homeTz`, not a looked-up zone.
+/-- A zone by latitude, so the coordinate it is asked at shows. -/
+private def byLat : Env :=
+  { MIX with tzAt := fun lat _ => if lat < lat0 + 7000 * mlat then "south" else "north" }
+-- A segment no fix covers takes `homeTz` where nothing else is known of the day…
 #guard (displayTz MIX #[wk 100000 200000])[0]!.displayTz == some "Europe/London"
+-- …the zone of the segment nearest it where one is, and before that of the spot it is
+-- named after.
+#guard ((displayTz MIX #[wk 0 3000, wk 100000 200000]).map (·.displayTz)) == #[some "Europe/Amsterdam", some "Europe/Amsterdam"]
+#guard ((displayTz byLat #[{ startTs := 0, endTs := 6000, mode := "walking" },
+    { startTs := 100000, endTs := 200000, mode := "stationary", placeSource := some ⟨"Inn", "lodging", some (lat0 + 9000 * mlat, 0)⟩ }]).map
+  (·.displayTz)) == #[some "south", some "north"]
 -- One a fix covers takes the lookup's answer.
 #guard (displayTz MIX #[wk 0 3000])[0]!.displayTz == some "Europe/Amsterdam"
 -- Stationary reads the centroid, moving the midpoint. Across 0-6000 the ride
 -- pulls the mean far ahead of the middle sample (11.9 km against 3.3 km), and
 -- the lookup answers by latitude, so the choice is visible.
-private def byLat : Env :=
-  { MIX with tzAt := fun lat _ => if lat < lat0 + 7000 * mlat then "south" else "north" }
 #guard (displayTz byLat #[{ startTs := 0, endTs := 6000, mode := "stationary" }])[0]!.displayTz
   == some "north"
 #guard (displayTz byLat #[{ startTs := 0, endTs := 6000, mode := "walking" }])[0]!.displayTz

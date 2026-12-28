@@ -109,7 +109,7 @@ async fn open(st: &AppState, user_id: &str) -> Result<PhoneTrack, NcError> {
 
 /// The marker, or `null`. Hand-built for the same reason as [`wire_point`]:
 /// a derived `Serialize` writes `17.0` where JavaScript writes `17`.
-fn fix_json(fix: Option<&LatestFix>) -> Value {
+pub fn fix_json(fix: Option<&LatestFix>) -> Value {
     match fix {
         None => Value::Null,
         Some(f) => json!({

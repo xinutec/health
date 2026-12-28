@@ -3,7 +3,7 @@ import Verified.Geo.TubeHop
 /-!
 # Transit continuity for place-naming
 
-The venue scorer knows nothing of trains, so a station forecourt resolves to
+The venue naming knows nothing of trains, so a station forecourt resolves to
 whatever café is mapped in the concourse. Four rules supply the context:
 
 * `stationAtTrainAlight`: a stay directly after a train, within range, is at

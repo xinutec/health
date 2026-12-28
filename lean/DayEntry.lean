@@ -96,13 +96,14 @@ private def parsePedFix (j : Json) : Except String Verified.Geo.WalkAnnotate.Ped
   return ⟨← (← nth a 0).getInt?, ← jBits (← nth a 1), ← jBits (← nth a 2), acc⟩
 
 /-- Where he was as the day began (`Observation.atMidnight`), from the env's
-`dayBefore`: `{mode, since, fix}`, the fix a row as in `displayFixes`. -/
+`dayBefore`: `{mode, since, fix}`, the fix a row as in `displayFixes`. Absent without one. -/
 private def parseMidnight (j : Json) : Except String (Array Verified.Geo.WalkAnnotate.PedFix) := do
   let .ok d := j.getObjVal? "dayBefore" | return #[]
   if d.isNull then return #[]
   let f ← parsePedFix (← d.getObjVal? "fix")
   let before : Verified.Hsmm.Observation.DayBefore :=
-    ⟨← (← d.getObjVal? "mode").getStr?, ← (← d.getObjVal? "since").getInt?, ⟨f.ts, f.lat, f.lon, f.accuracy⟩⟩
+    { mode := ← (← d.getObjVal? "mode").getStr?, since := ← (← d.getObjVal? "since").getInt?
+      fix := some ⟨f.ts, f.lat, f.lon, f.accuracy⟩ }
   let start ← (← j.getObjVal? "dayStartTs").getInt?
   return ((Verified.Hsmm.Observation.atMidnight start before).map fun p =>
     { ts := p.ts, lat := p.lat, lon := p.lon, accuracy := p.accuracyM }).toArray
@@ -219,7 +220,7 @@ private def parseBusRoute (j : Json) : Except String Verified.Geo.Bus.BusRoute :
 
 private def parseStation (j : Json) : Except String Verified.Geo.TubeHop.NearbyStation := do
   return {
-    name := ← (← j.getObjVal? "name").getStr?
+    name := Verified.Geo.TubeHop.withoutTrack (← (← j.getObjVal? "name").getStr?)
     subtype := ← (← j.getObjVal? "subtype").getStr?
     distanceM := ← jBits (← j.getObjVal? "distanceM")
     lat := ← optBits j "lat"
@@ -1079,7 +1080,7 @@ def dayResult (j : Json) : Json :=
         { hr := env.hr.map fun h => ⟨h.ts, h.bpm⟩
           steps := (env.steps.map fun s => ⟨s.ts, s.steps⟩).toList
           sleeps }
-        places (if known then env.displayFixes else midnight) none seg
+        places (if known then env.displayFixes else midnight) none seg midnight
     let env := { env with nameStay := nameStay enrichPlaces }
     -- Under the head, the train legs the decoder's chain named nothing on (a
     -- mainline or foreign ride) take the cascade's rail-run label, one leg at a
@@ -1132,7 +1133,8 @@ def dayResult (j : Json) : Json :=
     -- that stay (`absorbMoveInsidePlace`). After the decoder's places land, since
     -- a dark stay is named by `hsmmOverride`.
     let darkMove : Verified.Geo.PassFold.Pass := ("moveInsidePlace", fun segs =>
-      Verified.Geo.SegmentMerge.absorbMoveInsidePlace segs accFixes)
+      Verified.Geo.SegmentMerge.absorbMoveInsidePlace segs accFixes
+        (env.steps.map fun s => (s.ts - s.ts % 60, s.steps)))
     -- A stop carved out of a walk at Home or Work is that stay's beginning or end,
     -- absorbed above. Where he walks on from it the decoder, which knows those two,
     -- read no stay there: it is named without them.
@@ -1160,7 +1162,8 @@ def dayResult (j : Json) : Json :=
     let (states, episodes) := DayEntry.Host.timed "dayChain" fun _ => Verified.Geo.DayChain.dayChain chain
     let states := Verified.Geo.ServedJourneys.withoutSharedLines Verified.Hsmm.Assemble.KNOWN_LINES
       env.railStops states
-    let states := if rideUnderWay then Verified.Geo.ServedJourneys.markUnderWay states else states
+    let states := if !rideUnderWay then states else
+      Verified.Geo.ServedJourneys.markUnderWay states ((env.hmmDecode.back?).bind (·.boardStation))
     let base := [
       -- The decoder's segments as the fold received them, before the tail.
       ("segsSplit", Json.arr (segs.map segJson)),

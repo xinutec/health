@@ -143,6 +143,37 @@ fn a_sleep_point_parses_into_the_row_the_table_wants() {
     assert_eq!(s.stages[1].stage, "wake", "STAGES AWAKE is Fitbit's `wake`");
 }
 
+/// With the watch put on late Google begins the night hours before its first stage and
+/// calls them awake. Nobody measured them: the night is its stages.
+#[test]
+fn a_night_begins_with_its_first_stage() {
+    let pt = json!({
+        "name": "users/123/dataTypes/sleep/dataPoints/43",
+        "sleep": {
+            "type": "STAGES",
+            "metadata": {"mainSleep": true},
+            "interval": {
+                "startTime": "2026-01-01T22:00:00Z", "startUtcOffset": "3600s",
+                "endTime": "2026-01-02T08:00:00Z", "endUtcOffset": "3600s"
+            },
+            "stages": [
+                {"startTime": "2026-01-02T00:30:00Z", "startUtcOffset": "3600s",
+                 "endTime": "2026-01-02T00:45:00Z", "endUtcOffset": "3600s", "type": "AWAKE"},
+                {"startTime": "2026-01-02T00:45:00Z", "startUtcOffset": "3600s",
+                 "endTime": "2026-01-02T08:00:00Z", "endUtcOffset": "3600s", "type": "LIGHT"}
+            ],
+            "summary": {"minutesAsleep": "435", "minutesAwake": "165",
+                         "minutesInSleepPeriod": "600"}
+        }
+    });
+    let s = parse_sleep_point(&pt).expect("parses");
+    assert_eq!(s.start_time, "2026-01-02 01:30:00");
+    assert_eq!(s.start_time_utc, "2026-01-02 00:30:00");
+    assert_eq!(s.duration_ms, 450 * 60 * 1000);
+    assert_eq!((s.minutes_asleep, s.minutes_awake), (435, 15));
+    assert_eq!(s.efficiency, 97);
+}
+
 /// A classic session keeps Fitbit's classic vocabulary — `awake` stays `awake`.
 #[test]
 fn a_classic_sleep_keeps_awake_unmapped() {

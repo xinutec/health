@@ -100,7 +100,7 @@ const BASELINE: &str = concat!(
 ///
 /// The two shops 49 m apart decode as one stay at the mined place beside them
 /// (`stayMove`); the user ruled the merge a lesser defect than one-minute stays.
-const KNOWN_UNHELD: [(&str, i64, &str); 13] = [
+const KNOWN_UNHELD: [(&str, i64, &str); 12] = [
     (
         "2026-05-14",
         1_778_783_220,
@@ -115,11 +115,6 @@ const KNOWN_UNHELD: [(&str, i64, &str); 13] = [
         "2026-06-09",
         1_781_027_880,
         "Olivomare shown as its street (its point is 38 m off, a pub at 24, none half sure)",
-    ),
-    (
-        "2026-06-09",
-        1_781_033_160,
-        "the Victoria line shown as a vehicle (no fix for twenty minutes, and none at the change)",
     ),
     (
         "2026-06-15",
@@ -235,6 +230,8 @@ pub struct Truth {
     /// Per date, each confirmed stay edge's error in seconds (served − truth).
     edges: BTreeMap<String, Vec<i64>>,
     failures: Vec<String>,
+    /// Days whose name-confidence counts are not the blessed ones: red, and graded all the same.
+    moved: Vec<String>,
     tally_v: usize,
     tally_r: usize,
     tally_k: usize,
@@ -268,6 +265,7 @@ impl Truth {
             rows_out: std::env::var("TRUTH_ROWS_OUT").ok(),
             edges: BTreeMap::new(),
             failures: Vec::new(),
+            moved: Vec::new(),
             tally_v: 0,
             tally_r: 0,
             tally_k: 0,
@@ -375,7 +373,7 @@ impl Truth {
         } else {
             let blessed = self.name_confidence.get(date).cloned().unwrap_or_default();
             if counts != blessed {
-                self.failures.push(format!(
+                self.moved.push(format!(
                     "{name}: name-confidence counts moved — now {counts:?}, blessed {blessed:?}; \
                      if the naming change is intended, re-bless with NAME_CONFIDENCE_BLESS=1 \
                      (after removing tests/golden/name-confidence.jsonl) and update \
@@ -538,6 +536,9 @@ impl Truth {
                 self.failures.join("\n")
             ));
             return out;
+        }
+        if !self.moved.is_empty() {
+            out.push(format!("truth: FAIL —\n{}", self.moved.join("\n")));
         }
         if self.tally_v == 0 {
             out.push(

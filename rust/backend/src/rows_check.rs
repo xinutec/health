@@ -16,7 +16,9 @@ use anyhow::{Context, Result};
 use sqlx::{MySqlPool, Row};
 
 use crate::google::health::SleepLogId;
-use crate::routes::tables::{sql_heartrate_intraday, sql_night, sql_sleep_stages};
+use crate::routes::tables::{
+    sql_heartrate_intraday, sql_night, sql_sleep_select, sql_sleep_stages,
+};
 use crate::{lean, row_json};
 
 /// Print one line per endpoint: `<name>\t<rows as compact JSON>`.
@@ -32,7 +34,10 @@ pub async fn run(pool: &MySqlPool, user: &str, since: &str, date: &str) -> Resul
         ),
         (
             "sleep",
-            "SELECT * FROM sleep WHERE user_id = ? AND date >= ? ORDER BY date",
+            concat!(
+                sql_sleep_select!(),
+                " WHERE user_id = ? AND date >= ? ORDER BY date"
+            ),
         ),
         (
             "heartrate/zones",

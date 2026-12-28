@@ -213,16 +213,20 @@ def reachOn (g : ChainGraph) (line : String) (n : ChainNode) : Reach :=
   let foot := stationFootprintNodes g n
   { foot, dist := ssspMap (lineSssp g line (foot.toList.map (fun id => (id, (0 : Float)))).toArray) }
 
-/-- Shortest along-line path (m) from one station's footprint to another's, or
-    `none` when unreachable. Doubles as the pair-connectivity constraint. -/
-def Reach.pathTo (a b : Reach) : Option Float :=
-  if a.foot.any (b.foot.contains ·) then some 0
-  else b.foot.fold (fun acc id =>
+/-- The least way (m) along the line to one of a station's nodes, or `none` when it
+    reaches none. -/
+def Reach.wayTo (a : Reach) (foot : Std.HashSet String) : Option Float :=
+  foot.fold (fun acc id =>
     match a.dist.get? id with
     | none => acc
     | some d => match acc with
       | none => some d
       | some bd => if d < bd then some d else acc) none
+
+/-- Shortest along-line path (m) from one station's footprint to another's, or
+    `none` when unreachable. Doubles as the pair-connectivity constraint. -/
+def Reach.pathTo (a b : Reach) : Option Float :=
+  if a.foot.any (b.foot.contains ·) then some 0 else a.wayTo b.foot
 
 /-- `Reach.pathTo` between two stations of a line. -/
 def linePathMeters (g : ChainGraph) (line : String) (a b : ChainNode) : Option Float :=
@@ -1040,10 +1044,13 @@ private def buildLegOn (g : ChainGraph) (obs : Array ObsRow) (served : Option (S
   let moving : Array (Option (Float × Float × Float)) :=
     (List.range (lastIdx + 1 - firstIdx)).foldl (fun acc k =>
       acc.push ((obs[firstIdx + k]?).bind fun o => o.gps.map fun gp => (gp.lat, gp.lon, gp.speedKmh))) #[]
+  -- The journey's own stations are always weighed, however far off or many the anchor's are.
+  let journeys := fun (name? : Option String) =>
+    ((name?.bind fun n => g.nodesNamed.get? n).getD #[]).filter (nodeOnLine g line ·)
   let boards := sideCandidates g line bAnchor
-    (trajectoryAdmits g line trackFixes seg.startTs seg.endTs .board)
+    (trajectoryAdmits g line trackFixes seg.startTs seg.endTs .board ++ journeys seg.journeyBoard)
   let alights := sideCandidates g line aAnchor
-    (trajectoryAdmits g line trackFixes seg.startTs seg.endTs .alight)
+    (trajectoryAdmits g line trackFixes seg.startTs seg.endTs .alight ++ journeys seg.journeyAlight)
   let ev := evalSide served stoodFixes trackFixes seg.startTs seg.endTs
   let evals := fun (cs : Array SideCandidate) (side : Side) => cs.map fun c =>
     let reach := reachOn g line c.node
@@ -1668,5 +1675,10 @@ private def strollObs : Array ObsRow :=
 #guard pairsOf (run #[tseg 2 9, { tseg 9 14 with mode := "walking", lineName := none }] strollObs)
   == [(some "Alpha", some "Echo")]
 #guard pairsOf (run #[tseg 2 9] strollObs) == [(some "Alpha", none)]
+
+-- 15. The journey's pair is Bravo to Delta. The last fix, at Alpha as the ride begins, admits
+--     no station a kilometre and a half on; Bravo is weighed all the same, and it stands.
+#guard pairsOf (run #[{ tseg 2 11 with journeyBoard := some "Bravo", journeyAlight := some "Delta" }] (cleanObs.extract 0 2 ++ dark 2 9 ++ cleanObs.extract 10 12))
+  == [(some "Bravo", some "Delta")]
 
 end Verified.Hsmm.StationChain

@@ -52,16 +52,21 @@ def centreOf (fixes : Array PedFix) : Option (Float × Float) :=
 
 /-- Name one stay from its own fixes (Home and Work outright, a residence at its
 place, the rest where he was), with its `focusPlaceId`. A window with no fixes is
-named at the centre the decoder gave it, and without one comes back unchanged. -/
+named at the centre the decoder gave it, and without one comes back unchanged. A
+night the phone was silent was spent where the day began (`midnight`), and the stay
+that holds it was there: its first fix may be from the way out. -/
 def nameStay (reads : Reads) (biom : Verified.Geo.StayEnrich.Biom)
     (places : List Verified.Geo.StayEnrich.NamedPlace)
-    (fixes : Array PedFix) (prev : Option Seg) (seg : Seg) : Seg :=
+    (fixes : Array PedFix) (prev : Option Seg) (seg : Seg) (midnight : Array PedFix := #[]) : Seg :=
   let given := if seg.pointCount != 0 then none else seg.centroidLat.bind fun la => seg.centroidLon.map (la, ·)
-  match (centreOf (fixes.filter fun p => p.ts ≥ seg.startTs && p.ts ≤ seg.endTs)).or given with
+  let over := fun (ps : Array PedFix) (a b : Int) => centreOf (ps.filter fun p => p.ts ≥ a && p.ts ≤ b)
+  let silent := biom.sleeps.findSome? fun (a, b) =>
+    if a < seg.endTs && b > seg.startTs && (over fixes a b).isNone then over midnight a b else none
+  match (silent.or (over fixes seg.startTs seg.endTs)).or given with
   | none => seg
   | some (cLat, cLon) =>
   let nights := biom.sleeps.filter fun (a, b) => Verified.Geo.StayEnrich.hasOvernightPresence a b cLon
-  let beds := nights.filterMap fun (a, b) => centreOf (fixes.filter fun p => p.ts ≥ a && p.ts ≤ b)
+  let beds := nights.filterMap fun (a, b) => (over fixes a b).or (over midnight a b)
   Verified.Geo.StayEnrich.enrichStay
     { stations := reads.stations
       -- The window and the zone are the segment's, so they are bound here
@@ -80,5 +85,20 @@ private def fx (ts : Int) (lat : Float) (acc : Float) : PedFix := ⟨ts, lat, -0
 #guard (centreOf #[fx 0 51.5 5, fx 60 51.501 100]).any fun (la, _) => la < 51.50001
 -- …and two alike share the middle.
 #guard (centreOf #[fx 0 51.5 20, fx 60 51.501 20]).any fun (la, _) => (la - 51.5005).abs < 1e-9
+
+-- A night without a fix was where the day began: the evening back there is at that bed,
+-- whatever stands below it. One elsewhere is not, nor any where the day before is not known.
+private def asked (midnight : Array PedFix) (lat : Float) (since : Int := 57600) : Option String :=
+  let reads : Reads :=
+    { ways := fun _ _ => #[], geocode := fun _ _ _ => none, stations := fun _ _ _ => #[], tzAt := fun _ _ => "UTC"
+      place := fun la _ slept _ => some { label := (if slept then "bed " else "shop ") ++ toString (decide (la > 51.501)), city := none } }
+  (nameStay reads { sleeps := [(-7200, 28800)] } [] #[fx 60000 lat 10] none
+    { startTs := since, endTs := 86400, mode := "stationary", pointCount := 1 } midnight).place
+#guard asked #[fx 0 51.5 10] 51.5001 == some "bed false"
+#guard asked #[fx 0 51.5 10] 51.502 == some "shop true"
+#guard asked #[] 51.5001 == some "shop false"
+-- A stay that holds that night was there, not where its one fix from the way out lies.
+#guard asked #[fx 0 51.5 10] 51.502 0 == some "bed false"
+#guard asked #[] 51.502 0 == some "bed true"
 
 end Verified.Geo.EnrichFold

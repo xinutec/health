@@ -258,7 +258,12 @@ impl Drop for MirrorSource {
 impl MirrorSource {
     /// ⚠ Call from a blocking thread only ([`with_mirror`]): a query
     /// reached from a runtime worker aborts the process.
-    pub fn new(pool: MySqlPool, handle: tokio::runtime::Handle, now_ms: i64) -> Self {
+    pub fn new(
+        pool: MySqlPool,
+        handle: tokio::runtime::Handle,
+        now_ms: i64,
+        misses: Misses,
+    ) -> Self {
         Self {
             rail_names: None,
             rail_stations: None,
@@ -268,7 +273,7 @@ impl MirrorSource {
             coverage: HashMap::new(),
             decided: HashMap::new(),
             tiles: TileCache::default(),
-            misses: Misses::Queue,
+            misses,
             notes: Vec::new(),
         }
     }
@@ -1050,8 +1055,7 @@ where
 {
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
-        let mut source = MirrorSource::new(pool, handle, now_ms);
-        source.misses = misses;
+        let source = MirrorSource::new(pool, handle, now_ms, misses);
         f(&mut crate::rowset_answerer::OsmAnswerer::with_source(
             source,
         ))
@@ -1072,8 +1076,7 @@ pub async fn fold_from_mirror_recording(
 ) -> Result<(crate::fold::Folded, Value, Value, Option<Value>)> {
     let handle = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
-        let mut source = MirrorSource::new(pool, handle, now_ms);
-        source.misses = Misses::Forget;
+        let source = MirrorSource::new(pool, handle, now_ms, Misses::Forget);
         let (recording, rec) = crate::rowset_capture::RecordingSource::new(source);
         let mut answerer = crate::osm_trace::RecordingAnswerer::new(
             crate::rowset_answerer::OsmAnswerer::with_source(recording),
@@ -1135,7 +1138,10 @@ pub async fn rerecord_walkable(
         let rows = crate::rowset_answerer::RowSetAnswerer::new(row_set)?;
         let live = crate::osm_trace::RecordingAnswerer::new(WalkableOnly(
             crate::rowset_answerer::OsmAnswerer::with_source(MirrorSource::new(
-                pool, handle, now_ms,
+                pool,
+                handle,
+                now_ms,
+                Misses::Forget,
             )),
         ));
         let cap = crate::head::capture(inputs, &date, &user)?;
@@ -1183,8 +1189,12 @@ pub async fn rerecord_unanswered(
         )
         .map_err(|e| anyhow::anyhow!(e))?;
         let rows = crate::rowset_answerer::RowSetAnswerer::new(row_set)?;
-        let (recording, rec) =
-            crate::rowset_capture::RecordingSource::new(MirrorSource::new(pool, handle, now_ms));
+        let (recording, rec) = crate::rowset_capture::RecordingSource::new(MirrorSource::new(
+            pool,
+            handle,
+            now_ms,
+            Misses::Forget,
+        ));
         let live = crate::osm_trace::RecordingAnswerer::new(
             crate::rowset_answerer::OsmAnswerer::with_source(recording),
         );

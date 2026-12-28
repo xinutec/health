@@ -1,8 +1,8 @@
 import Verified.Hsmm.Emissions
 /-!
-# Entry / initial priors
+# The entry prior
 
-`initialLogProb` is uniform `0`. `entryLogProb` fires once per segment: for
+`entryLogProb` fires once per segment: for
 `stationary @ knownPlace`, the hour-of-day arrival rate
 `log(24 · hourProfile[hourLocal])` (floored) plus the visit weight
 `log(nPlaces · weight)` (fallback `1/(10·nPlaces)`). The caller resolves the
@@ -22,9 +22,6 @@ private def ZERO : Float := 0
 private def ONE : Float := 1
 private def TEN : Float := 10
 private def HOURS : Float := 24
-
-/-- `buildInitialStatePrior`: uniform `0` today. -/
-def initialStateLogProb (_s : State) : Float := 0.0
 
 /-- The per-segment-entry log-prior. `profile` is `s.placeId`'s hour profile
     (`none` if absent or off); `visitWeight` its raw weight (`none` → the
@@ -60,6 +57,5 @@ private def stt (m : Mode) (pid : Option Int) : State := ⟨m, pid, none⟩
 #guard entryLogProb (stt .stationary (some 5)) 3 true (some prof) 2 (some 0.3) == -4.240527072400182
 #guard entryLogProb (stt .walking none) 14 true (some prof) 2 none == 0
 #guard entryLogProb (stt .stationary (some 9)) 14 true none 2 none == -2.3025850929940455
-#guard initialStateLogProb (stt .stationary (some 5)) == 0
 
 end Verified.Hsmm.Entry

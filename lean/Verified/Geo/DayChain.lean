@@ -346,14 +346,62 @@ private def fx (t : Int) : Verified.Geo.EpisodeGeometry.Fix := ⟨t, 51.52, -0.1
 #guard (markUnseenArrivals (homeHosp.set! 2 { homeHosp[2]! with place := some "Home" }) #[]) ==
   homeHosp.set! 2 { homeHosp[2]! with place := some "Home" }
 
+/-- Of a day without a fix: he is where the day before left him until he goes. Where he
+stopped after that nobody knows, save for the rest at its end if the next morning finds
+him at that bed (`bedOf`). All of it says that it had no data. -/
+def placesUnseen (states : Array DayState) (bedOf : DayState → Option String) : Array DayState :=
+  let still := fun (s : DayState) => s.mode == "stationary" || s.mode == "sleeping"
+  let leaves := (states.findIdx? fun s => !still s).getD states.size
+  let back := states.size - (states.toList.reverse.takeWhile still).length
+  let bed := (states.toList.drop back).findSome? bedOf
+  states.mapIdx fun i s =>
+    if !still s then s else
+    let known := i < leaves || (i ≥ back && bed.isSome && s.place == bed)
+    let s := if known then s else
+      { s with place := none, placeSource := none, placeAt := none, placeShare := none }
+    if s.mode == "stationary" then { s with inferred := some true } else s
+
+-- Home, out to somewhere for the day, a way back, a night. With the next morning at home
+-- the end is known; without it, or in the midst of the day, only the beginning is.
+private def silent : Array DayState :=
+  #[(0, 100, "stationary"), (100, 110, "walking"), (110, 500, "stationary"), (500, 510, "walking"),
+    (510, 700, "stationary"), (700, 900, "sleeping")].map fun (a, b, m) =>
+      { startTs := a, endTs := b, mode := m, place := if m == "walking" then none else some "Home" }
+#guard (placesUnseen silent fun s => if s.mode == "sleeping" then some "Home" else none).map (·.place)
+  == #[some "Home", none, none, none, some "Home", some "Home"]
+#guard (placesUnseen silent fun _ => none).map (·.place) == #[some "Home", none, none, none, none, none]
+#guard (placesUnseen (silent.take 3) fun _ => none).map (fun s => (s.place, s.inferred))
+  == #[(some "Home", some true), (none, none), (none, some true)]
+-- At home all day he never left.
+#guard (placesUnseen (silent.take 1) fun _ => none).map (·.place) == #[some "Home"]
+
+/-- Two stays in a row at one place, neither with data of its own, are one: the rule that
+lets a stay go on past the last sign of him begins a new one. -/
+def joinInferred (states : Array DayState) : Array DayState :=
+  states.foldl (init := #[]) fun out s =>
+    match out.back? with
+    | some p =>
+      if [p, s].all (fun x => x.mode == "stationary" && x.inferred == some true)
+          && p.place.isSome && p.place == s.place && p.endTs == s.startTs then
+        out.pop.push { p with endTs := s.endTs }
+      else out.push s
+    | none => out.push s
+
+private def rest_ (a b : Int) (place : String) (inferred : Bool) : DayState :=
+  { startTs := a, endTs := b, mode := "stationary", place := some place, inferred := some inferred }
+#guard joinInferred #[rest_ 0 10 "Home" true, rest_ 10 30 "Home" true] == #[rest_ 0 30 "Home" true]
+-- What was seen stands apart from what was not, and a hole between them stays one.
+#guard (joinInferred #[rest_ 0 10 "Home" false, rest_ 10 30 "Home" true]).size == 2
+#guard (joinInferred #[rest_ 0 10 "Home" true, rest_ 12 30 "Home" true]).size == 2
+
 /-- The served timeline and its geometry, together because the episodes are
 1:1 with the final states. -/
 def dayChain (e : Env) :
     Array DayState × Array Verified.Geo.EpisodeGeometry.Episode :=
+  let around := e.prevEveningFixes ++ e.points.toList.map (fun p => { ts := p.ts, lat := p.lat, lon := p.lon })
+    ++ e.morningFixes
   let windows := enrichSleepWindows (distinctSleepWindows (sleepsOfDay e.sleep e.dayStartTs e.dayEndTs)) (sleepCandidates e)
-    (fun ws we => bracketPlaceForSleep ws we
-      (e.prevEveningFixes ++ e.points.toList.map (fun p => { ts := p.ts, lat := p.lat, lon := p.lon })
-        ++ e.morningFixes) e.stayPlaces)
+    (fun ws we => bracketPlaceForSleep ws we around e.stayPlaces)
   let states := (segmentsToDayStates (e.segments.map stateSeg).toList windows).toArray
   -- The empty-day arm, tested on `states` (a day with sleep windows is
   -- observed), after the states and before the dwell continuation.
@@ -365,9 +413,10 @@ def dayChain (e : Env) :
   let continued := markUnseenArrivals (bridgeSamePlaceHoles
     (Verified.Geo.DwellContinuation.applyDwellContinuation
       states e.segments e.dwellPlaces e.dayEndTs) e.points e.dayEndTs) e.points
-  -- Of a day without a fix the decoder knows where he was by the days around it.
-  let continued := if !e.points.isEmpty then continued else continued.map fun s =>
-    if s.mode == "stationary" && s.place.isSome then { s with inferred := some true } else s
+  -- Of a day without a fix the days around it are all that says where he was.
+  let continued := if !e.points.isEmpty then continued else placesUnseen continued fun s =>
+    if s.mode == "sleeping" then (bracketPlaceForSleep s.startTs s.endTs around e.stayPlaces).map (·.1) else none
+  let continued := joinInferred continued
   -- City is stamped last, over the final states, so an inferred stay the dwell
   -- continuation creates also gets its header row.
   let segs := (e.segments.map stateSeg).toList

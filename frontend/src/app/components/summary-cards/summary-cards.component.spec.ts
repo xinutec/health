@@ -24,7 +24,7 @@ describe("SummaryCardsComponent", () => {
 			steps: 8500,
 			calories_total: 2200,
 			calories_active: 600,
-			distance_km: 5,
+			distance_km: "5",
 			minutes_sedentary: 600,
 			minutes_lightly_active: 100,
 			minutes_fairly_active: 25,
@@ -51,7 +51,7 @@ describe("SummaryCardsComponent", () => {
 			date: "2026-05-10",
 			start_time_utc: null,
 			end_time_utc: null,
-			duration_ms: 489 * 60_000,
+			duration_ms: String(489 * 60_000),
 			efficiency: 92,
 			minutes_asleep: 489, // 8h 9m
 			minutes_awake: 10,
@@ -59,7 +59,7 @@ describe("SummaryCardsComponent", () => {
 			minutes_light: null,
 			minutes_rem: null,
 			minutes_wake: null,
-			is_main_sleep: true,
+			is_main_sleep: 1,
 		});
 		fixture.detectChanges();
 
@@ -75,7 +75,7 @@ describe("SummaryCardsComponent", () => {
 			steps: 100,
 			calories_total: 1000,
 			calories_active: 100,
-			distance_km: 1,
+			distance_km: "1",
 			minutes_sedentary: 100,
 			minutes_lightly_active: 10,
 			minutes_fairly_active: 0,

@@ -10,6 +10,7 @@ use backend::rowset_answerer::RowSetAnswerer;
 pub mod day;
 pub mod feasibility;
 pub mod journey;
+pub mod page;
 pub mod truth;
 pub mod walk;
 

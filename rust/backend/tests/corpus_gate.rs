@@ -118,6 +118,9 @@ fn run(shard: usize, of: usize) {
     }
     let mut feasibility = corpus::feasibility::Feasibility::new();
 
+    let page = corpus::page::Page::read();
+    let mut misread = std::collections::BTreeSet::new();
+
     let mut failures: Vec<String> = Vec::new();
     let mut replayed = 0usize;
 
@@ -170,7 +173,19 @@ fn run(shard: usize, of: usize) {
             j.grade(name, &rep);
         }
         feasibility.grade(name, &rep);
+        match backend::head::run(&rep.fx["inputs"], &name[..10]) {
+            Ok(h) => {
+                let body = backend::routes::velocity::day_body(&h, &rep.out);
+                page.wrong("VelocityData", &body, "day", &mut misread);
+            }
+            Err(e) => failures.push(format!("{name}: head: {e:#}")),
+        }
     }
+    failures.extend(
+        misread
+            .iter()
+            .map(|w| format!("the page misreads the day: {w}")),
+    );
 
     eprintln!(
         "corpus: shard {shard}/{of} replayed {replayed} of {} day(s)",
@@ -192,6 +207,110 @@ fn run(shard: usize, of: usize) {
     }
     failures.extend(feasibility.finish());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The page's other hand-written types against the server's own answers: the graded
+/// days hold `VelocityData`, the tables' rows are `backend rows-check`'s.
+#[test]
+fn the_page_reads_what_the_server_answers() {
+    use backend::battery_forecast::{Both, Forecast};
+    use backend::location_cache::LatestFix;
+    use backend::routes::{locations, me, share, tables};
+    use serde_json::to_value;
+
+    let account = |window| me::MeResponse {
+        user_id: "u".into(),
+        display_name: "U".into(),
+        nextcloud_linked: true,
+        connections: me::Connections {
+            nextcloud: me::ConnectionState {
+                status: "active".into(),
+            },
+        },
+        share_window: window,
+    };
+    let window = me::ShareWindow {
+        from: "2026-01-01".into(),
+        to: "2026-01-07".into(),
+        location: true,
+    };
+    let forecast = |empty_at: Option<i64>| Forecast {
+        level: 50.0,
+        at_ts: 0,
+        state: "draining".into(),
+        empty_at,
+        low: empty_at,
+        high: empty_at,
+        basis: empty_at.map(|_| "pace".into()),
+        days: 28,
+    };
+    let link = |active: bool| share::ShareStatus {
+        active,
+        token: active.then(|| "t".into()),
+        url: active.then(|| "https://example/s/t".into()),
+        days_back: active.then_some(7),
+        share_location: active.then_some(true),
+        created_at: active.then(|| "2026-01-01T00:00:00.000Z".into()),
+        last_accessed_at: active.then_some(None),
+    };
+    let fix = |accuracy| LatestFix {
+        lat: 51.5,
+        lon: 0.0,
+        ts: 0,
+        accuracy,
+    };
+    let reading = || {
+        Some(tables::Reading {
+            date: "2026-01-01".into(),
+            value: 74.2,
+        })
+    };
+    let tail = locations::TailPointOut {
+        lat: backend::row_json::JsNumber(51.5),
+        lon: backend::row_json::JsNumber(0.0),
+        ts: 0,
+    };
+    let answers = [
+        ("UserInfo", to_value(account(None))),
+        ("UserInfo", to_value(account(Some(window)))),
+        (
+            "BatteryForecasts",
+            to_value(Both {
+                phone: Some(forecast(Some(9))),
+                watch: Some(forecast(None)),
+            }),
+        ),
+        ("ShareStatus", to_value(link(false))),
+        ("ShareStatus", to_value(link(true))),
+        ("LatestFix", Ok(locations::fix_json(Some(&fix(Some(12.0)))))),
+        ("LatestFix", Ok(locations::fix_json(Some(&fix(None))))),
+        ("TrackTailPoint", to_value(tail)),
+        (
+            "BodyBefore",
+            to_value(tables::BodyBefore {
+                since: "2026-01-01".into(),
+                weight: reading(),
+                body_fat: None,
+            }),
+        ),
+    ];
+    let page = corpus::page::Page::read();
+    let mut wrong = std::collections::BTreeSet::new();
+    for (ty, answer) in answers {
+        page.wrong(ty, &answer.expect("an answer serialises"), ty, &mut wrong);
+    }
+    assert!(wrong.is_empty(), "the page misreads: {wrong:#?}");
+
+    // And the check can see: another name, a null, a number in a string's place.
+    let mut seen = std::collections::BTreeSet::new();
+    let bad = serde_json::json!({ "lat": "51.5", "lng": 0, "ts": null });
+    page.wrong("TrackTailPoint", &bad, "tail", &mut seen);
+    let want = [
+        "tail.lat is not number: a string",
+        "tail.lon is not sent",
+        "tail.ts is not number: null",
+    ];
+    assert!(seen.iter().eq(want.iter()), "{seen:?}");
 }
 
 /// The name-confidence table the app shows (`Verified.Geo.NameConfidence.COUNTS`)

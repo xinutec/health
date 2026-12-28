@@ -1,8 +1,8 @@
 /**
  * Pure presentation logic for the battery chart, extracted from the canvas
  * component so it can be unit-tested without a DOM/canvas. The component does
- * only the drawing; everything that can be *wrong* (the x-axis span, the
- * bottom time labels, which reading the "NN%" marker shows) lives here.
+ * only the drawing; everything that can be *wrong* (the x-axis span, which
+ * reading the "NN%" marker shows) lives here.
  */
 import type { BatteryForecast, BatterySample } from "../../services/health.service";
 
@@ -32,29 +32,6 @@ export function batteryXRangeMulti(series: readonly (readonly BatterySample[])[]
 	}
 	if (!Number.isFinite(firstTs)) return null;
 	return { firstTs, lastTs, totalDuration: lastTs - firstTs || 1 };
-}
-
-/**
- * `count + 1` evenly-spaced HH:MM labels across `[firstTs, lastTs]`, rendered in
- * `tz`. Used for the timeline along the bottom of the chart. Rendering through
- * `Intl` with an explicit `timeZone` (rather than the host's local time) keeps
- * the labels correct and deterministically testable; `h23` forces midnight to
- * read `00:00`, not `24:00`.
- */
-export function batteryTimeLabels(firstTs: number, lastTs: number, count: number, tz: string): string[] {
-	const fmt = new Intl.DateTimeFormat("en-GB", {
-		timeZone: tz,
-		hour: "2-digit",
-		minute: "2-digit",
-		hourCycle: "h23",
-	});
-	const total = lastTs - firstTs || 1;
-	const labels: string[] = [];
-	for (let i = 0; i <= count; i++) {
-		const ts = firstTs + (total * i) / count;
-		labels.push(fmt.format(new Date(ts * 1000)));
-	}
-	return labels;
 }
 
 /** The reading the end-of-line dot + "NN%" label marks: the last sample (the

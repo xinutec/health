@@ -453,11 +453,12 @@ git history.
    anticipated happened, and what it changed was the WIRE rather than the
    reader. `selectAll()` is gone from `sleep`, `sleep/stages` and
    `heartrate/intraday`: each names its columns and serves the repaired
-   instant, `COALESCE(<col>_utc, CONVERT_TZ(<col>, tz, 'UTC'))`, plus `tz`.
-   The wall clock does not ship at all, because the JSON renderer stamps every
-   DATETIME with a `Z` and cannot tell which have earned it. So the dashboard
-   does read the row's tz and not the browser's — but by deriving the label
-   from instant + zone, not by converting a wall clock it no longer receives.
+   instant, `COALESCE(<col>_utc, CONVERT_TZ(<col>, tz, 'UTC'))`. The wall clock
+   does not ship at all, because the JSON renderer stamps every DATETIME with a
+   `Z` and cannot tell which have earned it. The stages and the heart rate bring
+   how far it was ahead of UTC then (`utc_offset_min`, `<col>` less the
+   instant), and the dashboard labels by that: Google's rows have no `tz`, since
+   an offset names no zone.
    ⚠ TIER 1 IS UNAFFECTED: `ts` is still stored, still immutable, still the
    recompute source. It stopped being a RESPONSE, not a column.
 

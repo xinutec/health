@@ -223,6 +223,9 @@ structure Tables where
   /-- The station a ride ends at, counted from 1 (0 for none), and the lines
       that train may itself have been, bit by bit. -/
   endKeys : Array (Nat × Nat) := #[(0, 0)]
+  /-- Per way a ride ends, whether no fix shows its station: a change of trains, or
+      nothing. Empty: none. -/
+  endDark : Array Bool := #[]
   /-- `across[s * lines + (n - 1)]`: the lines whose trains stand at the platform of
       line `n`'s at station `s`, bit by bit. -/
   across : Array Nat := #[]
@@ -262,6 +265,10 @@ structure Tables where
   openEnd : Bool := false
   /-- `durOpenF[slot * maxJ + (d - 1)]`: that prior, for the debugger's parts. -/
   durOpenF : FloatArray := FloatArray.empty
+  /-- `ahead[l * maxJ + (d - 1)]`: what a ride still under way after `d` minutes is worth by
+      the stations ahead of it, in place of that prior (`RideAhead`); 0 for any other leg.
+      Empty: no term. -/
+  ahead : FloatArray := FloatArray.empty
   /-- `changeDur[row * maxJ + (d - 1)]`: the duration prior of a change of trains
       (`Walk.at`), in place of a walk's; empty: it is a dark walk like the others. -/
   changeDur : FloatArray := FloatArray.empty
@@ -311,13 +318,15 @@ def pairLogPdf (d expected var : Float) : Float :=
     in progress. -/
 @[inline] def Tables.openAt (tb : Tables) (e : Nat) : Bool := tb.openEnd && e + 1 == tb.T
 
-/-- What a leg still under way takes back: the last-leg prior its journey's
-    cell adds, as a journey under way has no last leg yet. A leg no journey
-    ends in keeps its `−∞`. -/
-@[inline] def openTerm (tb : Tables) (l e : Nat) : Float :=
+/-- What a leg of `d` minutes still under way takes back: the last-leg prior its
+    journey's cell adds, as a journey under way has no last leg yet, and a ride's
+    generic prior for the stations ahead of it (`Tables.ahead`). A leg no journey ends
+    in keeps its `−∞`. -/
+@[inline] def openTerm (tb : Tables) (l d e : Nat) : Float :=
   if tb.openAt e then
     let p := tb.last[l]!
-    if p == negInf then ZERO else ZERO - p
+    (if p == negInf then ZERO else ZERO - p)
+      + (if tb.ahead.size == 0 then ZERO else tb.ahead.get! (l * tb.maxJ + (d - 1)))
   else ZERO
 
 /-- What a change pays for its steps over the minutes from `a` up to `b`, the last
@@ -354,7 +363,7 @@ def Tables.change (tb : Tables) (to : Leads) (d a b : Nat) : Float :=
     else if tb.changes l then
       base - tb.durBaseF.get! (slot * tb.maxJ + (d - 1)) + tb.change (tb.changeTo.getD l .another) d (e - d) (e + 2)
     else base
-  cell + stopTerm tb l d e + openTerm tb l e
+  cell + stopTerm tb l d e + openTerm tb l d e
 
 /-- What a wait over `[start, e]` pays for where its fixes lie: by how much less
     likely that makes their centre than one anywhere within reach of the station,
@@ -511,8 +520,7 @@ structure Pre where
   let n := tb.lineOf.getD l 0
   match tb.walk.getD l .none with
   | .lit | .dark => x == 0
-  | .left => x != 0
-  | .off => x != 0
+  | .left | .off => x != 0 && !tb.endDark.getD k false
   | .to => k == 0
   | .at => k != 0 && x == y && same &&& tb.changeFrom.getD l same != 0
   | .none => k == 0 || (y != 0 && n != 0 && (x == 0 || x == y) && !same.testBit (n - 1)

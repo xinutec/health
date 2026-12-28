@@ -64,21 +64,25 @@ def withoutSharedLines (lines : List String)
     | _ => s
 
 /-- The label of a ride still under way: its board station and its line. The
-alight the decoder names there is the last station passed. -/
-def underWayLabel (wayName : Option String) : Option String :=
-  (parseRailWayName wayName).map fun r =>
-    let pair := s!"{r.board}{Verified.Geo.RailAbsorbers.RAIL_STATION_SEP}{Verified.Geo.RailAbsorbers.RAIL_UNDER_WAY}"
-    match r.line with
+alight the decoder names there is the last station passed; before the first it names
+none, and the label is the line alone, to which `board` is the station he got on at. -/
+def underWayLabel (wayName : Option String) (board : Option String := none) : Option String :=
+  let on := fun (from_ : String) (line : Option String) =>
+    let pair := s!"{from_}{Verified.Geo.RailAbsorbers.RAIL_STATION_SEP}{Verified.Geo.RailAbsorbers.RAIL_UNDER_WAY}"
+    match line with
     | some l => s!"{pair}{Verified.Geo.RailAbsorbers.RAIL_LINE_SEP}{l}"
     | none => pair
+  match parseRailWayName wayName with
+  | some r => some (on r.board r.line)
+  | none => board.map (on · wayName)
 
 /-- A day in progress whose last state is a ride: nobody has left it yet, so
 its label names no alight. The states before it are untouched. -/
-def markUnderWay (states : Array DayState) : Array DayState :=
+def markUnderWay (states : Array DayState) (board : Option String := none) : Array DayState :=
   match states.back? with
   | some last =>
     if last.mode == "train" || last.mode == "bus" then
-      match underWayLabel last.wayName with
+      match underWayLabel last.wayName board with
       | some l => states.pop.push { last with wayName := some l }
       | none => states
     else states
@@ -141,6 +145,12 @@ private def TRAIN_LABEL : String := "Euston Square → King's Cross St Pancras �
   == #[some TRAIN_LABEL, none]
 #guard (markUnderWay #[st 0 60 "train" (some "Metropolitan Line")]).map (·.wayName)
   == #[some "Metropolitan Line"]
+-- No station passed yet: the decoder's board station goes before the line.
+#guard (markUnderWay #[st 0 60 "train" (some "Metropolitan Line")] (some "Wembley Park")).map (·.wayName)
+  == #[some "Wembley Park → … · Metropolitan Line"]
+#guard (markUnderWay #[st 0 60 "train"] (some "Wembley Park")).map (·.wayName) == #[some "Wembley Park → …"]
+#guard (markUnderWay #[st 0 60 "train" (some TRAIN_LABEL)] (some "Wembley Park")).map (·.wayName)
+  == #[some "Euston Square → … · Circle Line"]
 #guard (legOfState (st 0 60 "train" (some "Euston Square → … · Circle Line"))).alight == none
 #guard (legOfState (st 0 60 "train" (some "Euston Square → … · Circle Line"))).board == some "Euston Square"
 #guard (legOfState (st 0 60 "train" (some TRAIN_LABEL))).alight == some "King's Cross St Pancras"

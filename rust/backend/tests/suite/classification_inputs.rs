@@ -2,7 +2,9 @@
 //! with a blob it cannot read. The queries themselves are checked by
 //! `backend check` against production.
 
-use backend::classification_inputs::{js_num, next_date_string, parse_hour_profile, parse_stops};
+use backend::classification_inputs::{
+    js_num, next_date_string, overlaps, parse_hour_profile, parse_stops,
+};
 use serde_json::Value;
 
 #[test]
@@ -154,4 +156,16 @@ fn a_value_outside_i64_is_left_alone_rather_than_saturated() {
     assert!(js_num(f64::NAN).is_null() || js_num(f64::NAN) == "null");
     // serde and JavaScript agree on the exponent form here: both write `1e+30`.
     assert_eq!(js_num(1e30).to_string(), "1e+30");
+}
+
+#[test]
+fn a_sleep_stage_over_midnight_belongs_to_both_days() {
+    let day = (86_400, 172_800);
+    let stage = (84_600, 87_600);
+    assert!(overlaps(stage, day));
+    assert!(overlaps(stage, (0, 86_400)));
+    // One that ends as the day begins is the day before's, one that begins as it
+    // ends the next one's.
+    assert!(!overlaps((84_600, 86_400), day));
+    assert!(!overlaps((172_800, 174_000), day));
 }

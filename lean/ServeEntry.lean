@@ -555,10 +555,18 @@ private def parseReportedFix (j : Json) : Except String Verified.Hsmm.Observatio
          , lon := ← jFloatField j "lon"
          , accuracyM := ((j.getObjVal? "accuracy") >>= (·.getNum?)).toOption.map (·.toFloat) }
 
-/-- `{mode, since, fix}`: `Observation.DayBefore`. -/
+/-- `{mode, since, placeId?, fix}`: `Observation.DayBefore`; without a fix it is null. -/
 def parseDayBefore (j : Json) : Except String Verified.Hsmm.Observation.DayBefore := do
-  return ⟨← (← j.getObjVal? "mode").getStr?, ← (← j.getObjVal? "since").getInt?,
-    ← parseReportedFix (← j.getObjVal? "fix")⟩
+  let fix ← j.getObjVal? "fix"
+  return { mode := ← (← j.getObjVal? "mode").getStr?, since := ← (← j.getObjVal? "since").getInt?
+         , fix := ← if fix.isNull then pure none else some <$> parseReportedFix fix
+         , place := (j.getObjValAs? Int "placeId").toOption }
+
+/-- An observation's `dayBefore`, where it is known. -/
+private def dayBeforeOf (v : Json) : Except String (Option Verified.Hsmm.Observation.DayBefore) :=
+  match v.getObjVal? "dayBefore" with
+  | .ok d => if d.isNull then pure none else some <$> parseDayBefore d
+  | .error _ => pure none
 
 private def parseHrPoint (j : Json) : Except String Verified.Hsmm.Observation.HrPoint := do
   return { ts := ← (← j.getObjVal? "ts").getInt?, bpm := ← jFloatField j "bpm" }
@@ -597,10 +605,7 @@ private def parseObservationInput (v : Json)
   let reported ← match v.getObjVal? "reported" with
     | .ok rs => (← rs.getArr?).mapM parseReportedFix
     | .error _ => pure (points.map fun p => ⟨p.ts, p.lat, p.lon, p.accuracyM⟩)
-  let midnight ← match v.getObjVal? "dayBefore" with
-    | .ok d => if d.isNull then pure none
-               else pure (Verified.Hsmm.Observation.atMidnight startUtc (← parseDayBefore d))
-    | .error _ => pure none
+  let midnight := (← dayBeforeOf v).bind (Verified.Hsmm.Observation.atMidnight startUtc)
   let points := (midnight.map fun f => ⟨f.ts, f.lat, f.lon, 0, f.accuracyM⟩).toArray ++ points
   let reported := midnight.toArray ++ reported
   let hr ← (← (← v.getObjVal? "hr").getArr?).mapM parseHrPoint
@@ -995,7 +1000,17 @@ private def parseAssemble (j : Json) : Except String (Verified.Hsmm.Assemble.Mod
   let lineProxBest := Verified.Hsmm.Assemble.lineProxBestTable ctx
   let (pairPref, pairBoundary, pairOff, pairLeaving) := Verified.Hsmm.Assemble.pairTables ctx
   let stayMoveCorr := Verified.Hsmm.Assemble.stayMoveTable ctx maxD
-  return ({ ctx with lineProxBest, pairPref, pairBoundary, pairOff, pairLeaving, stayMoveCorr
+  let stayGaps := Verified.Hsmm.Assemble.stayGapsOf ctx
+  let before ← match j.getObjVal? "observation" with
+    | .ok v => dayBeforeOf v
+    | .error _ => pure none
+  let rideEnds ← match (j.getObjVal? "rideEnds").toOption.filter (!·.isNull) with
+    | some v => (← v.getArr?).mapM fun x => do
+        match ← x.getArr? with
+        | #[b, a, n] => return (← b.getStr?, ← a.getStr?, (← n.getNum?).toFloat)
+        | _ => throw "rideEnds: not [board, alight, rides]"
+    | none => pure #[]
+  return ({ ctx with lineProxBest, pairPref, pairBoundary, pairOff, pairLeaving, stayMoveCorr, stayGaps, before, rideEnds
                      openEnd := (observedThroughOf j obs.size).isSome }, maxD)
 
 
@@ -1398,6 +1413,7 @@ structure Pre where
   halfOB : Nat
   emit : Array Nat
   entry : Array Nat
+  init : Array Nat
   transBase : Array Nat
   transIdx : Array Nat
   transFlat : Array Nat
@@ -1419,8 +1435,11 @@ private def buildPre (c : Verified.Hsmm.Assemble.ModelContext) (maxD : Nat)
   let (transBase, transIdx, transFlat, nRows, legTrans) ← buildTransitions c T S
   let (durClass, durBase, _, tb) ←
     buildDurations c T S maxD halfOB legTrans g? rels? (tablesOnly := true)
+  let begun := fun (s : Nat) =>
+    encScore pOB (Verified.Hsmm.Quantize.quantize (Verified.Hsmm.Assemble.initAt c s))
+  let init ← if c.before.isNone then pure #[] else (Array.range S).mapM begun
   let pre : Pre :=
-    { T := T, S := S, halfOB := halfOB, emit := emit, entry := entry,
+    { T := T, S := S, halfOB := halfOB, emit := emit, entry := entry, init,
       transBase := transBase, transIdx := transIdx, transFlat := transFlat, nRows := nRows,
       legTrans := legTrans, durClass := durClass, durBase := durBase, tb := tb }
   return pre
@@ -1429,7 +1448,7 @@ private def buildPre (c : Verified.Hsmm.Assemble.ModelContext) (maxD : Nat)
     `todayFrontier` compares. -/
 private def Pre.toPData (pre : Pre) (maxD : Nat) : PData :=
   { T := pre.T, S := pre.S, maxD, halfOB := pre.halfOB, emit := pre.emit, entry := pre.entry
-    init := #[], transBase := pre.transBase, nTB := 1, transIdx := pre.transIdx
+    init := pre.init, transBase := pre.transBase, nTB := 1, transIdx := pre.transIdx
     transFlat := pre.transFlat, nRows := pre.nRows, durBase := pre.durBase
     durClass := pre.durClass, durDelta := #[], hasOv := #[], durOv := {} }
 
@@ -1444,7 +1463,7 @@ private def buildPDataFrom (c : Verified.Hsmm.Assemble.ModelContext) (maxD : Nat
     buildDurations c pre.T pre.S maxD pre.halfOB pre.legTrans g? rels? inc (preTb := pre.tb)
   return ({
     T := pre.T, S := pre.S, maxD, halfOB := pre.halfOB, emit := pre.emit, entry := pre.entry
-    init := #[], transBase := pre.transBase, nTB := 1, transIdx := pre.transIdx
+    init := pre.init, transBase := pre.transBase, nTB := 1, transIdx := pre.transIdx
     transFlat := pre.transFlat, nRows := pre.nRows
     durBase, durClass, durDelta, hasOv := #[], durOv := {} }, journey)
 
@@ -2354,7 +2373,10 @@ private def journeyChecks (a b : Verified.Hsmm.Journey.Tables) :
     , ("journey.expectedVar", fun n => rowDiffF n a.expectedVar i T b.expectedVar j T')
     , ("journey.boardAt", fun n => if a.boardAt.size == 0 then none else rowDiffF n a.boardAt i T b.boardAt j T')
     , ("journey.endAt", fun n => if a.endAt.size == 0 then none else rowDiffF n a.endAt i T b.endAt j T')
-    , ("journey.endKey", fun n => rowDiffBy (fun x y => (keyTo[x]?).join == some y) n a.endKey i T b.endKey j T') ]
+    , ("journey.endKey", fun n => rowDiffBy (fun x y => (keyTo[x]?).join == some y) n a.endKey i T b.endKey j T')
+    -- Read in the last minute alone, which is new wherever the days end apart.
+    , ("journey.ahead", fun n => if T != T' || a.ahead.size == 0 || b.ahead.size == 0
+        || (rowDiffF a.maxJ a.ahead i a.maxJ b.ahead j a.maxJ).isNone then none else some (min n (T - 1))) ]
   -- A leg of one run alone can have been in a journey from its first start on.
   let alone := fun (tb : Verified.Hsmm.Journey.Tables) (to : Array (Option Nat)) =>
     to.zipIdx.foldl (fun acc (o, l) => if o.isSome then acc else minOpt acc (some (firstStart tb l))) none
@@ -3273,7 +3295,7 @@ private def railSnapResult (j : Json) : Json :=
 /-- `railmatch`: the track kept under a route's label, from the fullest of its
 rides the rail network carries whole (`RailMatch.matchRoute`).
 
-  { "key": string, "ways": [ <railsnap way> ],
+  { "key": string, "ways": [ <railsnap way> ], "stations": [ <railsnap station> ],
     "rides": [ [ [latBits, lonBits, tsBits], … ], … ] }
  → { "path": [[latBits, lonBits, tsBits], …], "ride": n, "refused": [ why, … ] }
  | { "path": null, "refused": [ why, … ] } -/
@@ -3285,12 +3307,13 @@ private def railMatchResult (j : Json) : Json :=
       (← r.getArr?).mapM fun f => do
         let a ← f.getArr?
         return (← jBits (← nth a 0), ← jBits (← nth a 1), ← jBits (← nth a 2))
-    let r := Verified.Geo.RailMatch.matchRoute key rides ways
+    let stations ← (← optArr j "stations").mapM parseOsmStation
+    let r := Verified.Geo.RailMatch.matchRoute key rides ways stations
     let refused := ("refused", Json.arr (r.refused.toArray.map Json.str))
     return match r.matched with
       | none => Json.mkObj [("path", Json.null), refused]
-      | some (ride, path) => Json.mkObj [("path", Json.arr (path.map fun (la, lo, ts) =>
-          Json.arr #[fBits la, fBits lo, fBits ts])), ("ride", Json.num ride), refused]
+      | some (ride, path) => Json.mkObj [("path", Json.arr ((Verified.Geo.RailMatch.floats path).map
+          fun (la, lo, ts) => Json.arr #[fBits la, fBits lo, fBits ts])), ("ride", Json.num ride), refused]
   match parsed with
   | .error e => Json.mkObj [("error", Json.str e)]
   | .ok out => out

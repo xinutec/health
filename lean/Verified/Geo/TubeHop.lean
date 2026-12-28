@@ -52,6 +52,15 @@ def isTrackName (name : String) : Bool :=
 #guard isTrackName "Spoor 11" && isTrackName "Platform 9b" && isTrackName "Platform 10 4 car stop"
 #guard !isTrackName "Métro 4" && !isTrackName "Line 11" && !isTrackName "Quai de la Gare"
 
+/-- A station's name without the platform its node stands for, "Paris Gare du Nord - Voie 3". -/
+def withoutTrack (name : String) : String :=
+  match (name.splitOn " - ").reverse with
+  | last :: station :: rest => if isTrackName last then " - ".intercalate (station :: rest).reverse else name
+  | _ => name
+
+#guard withoutTrack "Paris Gare du Nord - Voie 3" == "Paris Gare du Nord"
+#guard ["Bruxelles-Central - Brussel-Centraal", "Voie 3", "Baker Street"].all fun n => withoutTrack n == n
+
 def isEntranceLike (s : NearbyStation) : Bool :=
   s.subtype == "subway_entrance" || isEntranceCode s.name
 

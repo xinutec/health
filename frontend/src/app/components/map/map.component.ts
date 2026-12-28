@@ -17,8 +17,9 @@ import { MatCheckboxModule } from "@angular/material/checkbox";
 import * as L from "leaflet";
 import { modeStyle } from "../../modes";
 import { displayTzAt, type EpisodeGeometry, type LatestFix, type VelocityData } from "../../services/health.service";
-import { INFERRED_NOTE, WALLED_NOTE, sourceLabel } from "./map.labels";
-import { lineRuns } from "./map.lines";
+import { todayLocal } from "../../time-utils";
+import { INFERRED_NOTE, WALLED_NOTE, seenAt, sourceLabel, type When, whenThere } from "./map.labels";
+import { goesOn, lineRuns } from "./map.lines";
 
 /** Longest gap (m) between two episodes' drawn ends that still joins the next
  *  episode's own polyline. Sized to cosmetic stitching: a station platform →
@@ -95,19 +96,13 @@ export class MapComponent implements OnDestroy {
 	 *  toggle — the raw fixes are always in the response, no refetch. */
 	readonly showFixes = signal(false);
 
-	/** Wall-clock time of the current position — the live fix if
-	 *  polling, else the last fix of the displayed day. Rendered in the
-	 *  covering segment's displayTz ("as experienced", like the timeline),
-	 *  not the browser tz — the two must not disagree on travel days. */
+	/** When he was at the current position — the live fix if polling, which a phone gone
+	 *  silent leaves on an earlier day, else the last fix of the displayed day. Rendered in
+	 *  the covering segment's displayTz ("as experienced", like the timeline), not the
+	 *  browser tz — the two must not disagree on travel days. */
 	readonly lastSeen = computed(() => {
 		const ts = this.liveFix()?.ts ?? this.data()?.points?.at(-1)?.ts;
-		if (ts === undefined) return "";
-		const timeZone = displayTzAt(this.data()?.segments, ts);
-		try {
-			return new Date(ts * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone });
-		} catch {
-			return new Date(ts * 1000).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-		}
+		return ts === undefined ? "" : seenAt(ts, displayTzAt(this.data()?.segments, ts), todayLocal());
 	});
 
 	private readonly zone = inject(NgZone);
@@ -128,10 +123,10 @@ export class MapComponent implements OnDestroy {
 	private inspectPoints: {
 		lat: number;
 		lon: number;
-		ts?: number;
+		when: When;
 		mode: string;
 		kind: EpisodeGeometry["kind"] | "live";
-		place?: string;
+		place?: string | null;
 		inferred?: boolean;
 		walled?: boolean;
 	}[] = [];
@@ -220,7 +215,7 @@ export class MapComponent implements OnDestroy {
 				this.inspectPoints.push({
 					lat: p.lat,
 					lon: p.lon,
-					ts: p.ts,
+					when: p.ts ?? [ep.startTs, ep.endTs],
 					mode: ep.mode,
 					kind: ep.kind,
 					place: ep.place,
@@ -322,10 +317,10 @@ export class MapComponent implements OnDestroy {
 		// straight line. Dashed + purple to read as provisional/not-yet-classified.
 		// Falls back to a straight connector when no tail points are loaded yet.
 		const tail = this.liveTail();
-		if (fix && lastDrawn) {
+		if (fix && lastDrawn && goesOn(fix.ts, data)) {
 			const tailCoords = tail.map((p) => [p.lat, p.lon] as L.LatLngTuple);
 			const path: L.LatLngTuple[] = [[lastDrawn.lat, lastDrawn.lon], ...tailCoords, [fix.lat, fix.lon]];
-			for (const t of tail) this.inspectPoints.push({ lat: t.lat, lon: t.lon, ts: t.ts, mode: "live", kind: "raw" });
+			for (const t of tail) this.inspectPoints.push({ lat: t.lat, lon: t.lon, when: t.ts, mode: "live", kind: "raw" });
 			L.polyline(path, { color: "#7c3aed", weight: 3, opacity: 0.7, dashArray: "4 6" }).addTo(layer);
 			for (const c of tailCoords) allCoords.push(c);
 		}
@@ -335,7 +330,7 @@ export class MapComponent implements OnDestroy {
 		// now" marker the tab exists for.
 		const pos = fix ?? lastDrawn ?? null;
 		if (fix) {
-			this.inspectPoints.push({ lat: fix.lat, lon: fix.lon, ts: fix.ts, mode: "live", kind: "live" });
+			this.inspectPoints.push({ lat: fix.lat, lon: fix.lon, when: fix.ts, mode: "live", kind: "live" });
 		}
 		if (pos) {
 			L.circleMarker([pos.lat, pos.lon], {
@@ -406,24 +401,7 @@ export class MapComponent implements OnDestroy {
 		if (!best) return;
 		const coord = `${best.lat.toFixed(6)}, ${best.lon.toFixed(6)}`;
 		// Same tz rule as the timeline: the covering segment's displayTz.
-		const opts: Intl.DateTimeFormatOptions = {
-			day: "2-digit",
-			month: "short",
-			hour: "2-digit",
-			minute: "2-digit",
-			second: "2-digit",
-		};
-		let when = "—";
-		if (best.ts !== undefined) {
-			try {
-				when = new Date(best.ts * 1000).toLocaleString("en-GB", {
-					...opts,
-					timeZone: displayTzAt(this.data()?.segments, best.ts),
-				});
-			} catch {
-				when = new Date(best.ts * 1000).toLocaleString("en-GB", opts);
-			}
-		}
+		const when = whenThere(best.when, (ts) => displayTzAt(this.data()?.segments, ts));
 		// The fallback survives the typing: `kind` comes off the wire as JSON,
 		// so a backend that ships a kind this build has never heard of lands
 		// here at runtime even though the compiler thinks the lookup is total.

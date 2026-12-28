@@ -133,7 +133,8 @@ pub fn stations_of(key: &str) -> Option<(&str, &str)> {
 /// start well after the one and end well before the other (two fixes on a tube
 /// ride), and its rails run from station to station. Of the places a station's
 /// name has, the one nearest that end of the ride; a name the mirror lacks adds
-/// nothing.
+/// nothing. A ride without a fix, all of it under ground, is its two stations,
+/// where their names lie closest together.
 #[must_use]
 pub fn station_to_station(
     rides: &[Vec<(f64, f64)>],
@@ -147,9 +148,18 @@ pub fn station_to_station(
             .copied()
             .min_by(|a, b| meters(*a, end).total_cmp(&meters(*b, end)))
     };
+    let closest = || {
+        boards
+            .iter()
+            .flat_map(|b| alights.iter().map(|a| (*b, *a)))
+            .min_by(|x, y| meters(x.0, x.1).total_cmp(&meters(y.0, y.1)))
+    };
     rides
         .iter()
         .map(|r| {
+            if r.is_empty() {
+                return closest().map_or_else(Vec::new, |(b, a)| vec![b, a]);
+            }
             nearest(boards, r.first())
                 .into_iter()
                 .chain(r.iter().copied())
@@ -185,7 +195,8 @@ fn box_wkt(lat: f64, lon: f64, h: f64) -> String {
 /// ways (Lean's `snapTrainSegmentOnLine` filters the same list). The network is
 /// read along each ride's corridor ([`corridor_boxes`]), not one box round all
 /// of them: on a long ride that box held half a country and its row cap kept an
-/// arbitrary part of it. `None` leaves it raw.
+/// arbitrary part of it. A ride may be without a fix: its line's rails are
+/// enough. `None` leaves it raw.
 pub async fn geometry(
     pool: &MySqlPool,
     key: &str,
@@ -194,9 +205,6 @@ pub async fn geometry(
     rides: &[Vec<(f64, f64)>],
 ) -> Result<Option<Vec<Value>>> {
     let fixes: Vec<(f64, f64)> = rides.iter().flatten().copied().collect();
-    if fixes.is_empty() {
-        return Ok(None);
-    }
     let net = network(pool, key, rides).await?;
     crate::fetch_queue::record_all(pool, &net.wanted()).await;
     // The snap is seconds of Lean on a blocking pipe: off the async threads.
@@ -424,12 +432,13 @@ impl Route {
             .collect()
     }
 
-    /// The route's track: its fullest ride the network carries whole, matched
-    /// by likelihood (each fix weighs where the track goes), else the pooled
-    /// fixes snapped between its two stations. Seconds of Lean on a blocking
-    /// pipe: call it off the async threads.
+    /// The route's track, from station to station: its fullest ride the network
+    /// carries whole, matched by likelihood (each fix weighs where the track
+    /// goes), else the pooled fixes snapped between its two stations. Seconds of
+    /// Lean on a blocking pipe: call it off the async threads.
     pub fn track(&self) -> Result<Track> {
-        let m = crate::lean::rail_match(&self.key, &self.net.lines, &self.rides)?;
+        let m =
+            crate::lean::rail_match(&self.key, &self.net.lines, &self.net.stations, &self.rides)?;
         let (ride, geom) = match m.matched {
             Some((ride, geom)) => (Some(ride), Some(geom)),
             None => (
@@ -448,6 +457,35 @@ impl Route {
             ride,
             refused: m.refused,
         })
+    }
+
+    /// How far (m) a point is from the station of this name, by its nearest
+    /// stop, entrance or building; `None` where the map has none.
+    #[must_use]
+    pub fn from_station_m(&self, name: &str, at: (f64, f64)) -> Option<f64> {
+        let coord =
+            |x: Option<&Value>| -> Option<f64> { Some(f64::from_bits(x?.as_str()?.parse().ok()?)) };
+        self.net
+            .stations
+            .iter()
+            .filter(|s| s.get("name").and_then(Value::as_str) == Some(name))
+            .filter_map(|s| Some((coord(s.get("latBits"))?, coord(s.get("lonBits"))?)))
+            .map(|s| meters(s, at))
+            .min_by(f64::total_cmp)
+    }
+
+    /// How far (m) a track's two ends lie from the stations the label names. One
+    /// that falls short of a station shows less than he rode.
+    #[must_use]
+    pub fn short_of_m(&self, track: &[Value]) -> Option<(f64, f64)> {
+        let (board, alight) = stations_of(&self.key)?;
+        let at = |p: Option<&Value>| -> Option<(f64, f64)> {
+            Some((p?.get("lat")?.as_f64()?, p?.get("lon")?.as_f64()?))
+        };
+        Some((
+            self.from_station_m(board, at(track.first())?)?,
+            self.from_station_m(alight, at(track.last())?)?,
+        ))
     }
 
     /// ⚠ Real location data: for the golden repo or scratch, never this repo.
@@ -534,7 +572,8 @@ pub fn length_and_longest_km(path: &[Value]) -> (f64, f64) {
 
 /// The median over `fixes` of each one's distance (m) to the polyline `path`
 /// (`{lat, lon}` points, as the cache stores them): how well a line explains
-/// a ride. Read only for the rail job's log.
+/// a ride. A fix past either end of the line is one at a station, and counts
+/// only where none lies alongside. Read only for the rail job's log and test.
 #[must_use]
 pub fn median_distance_m(path: &[Value], fixes: &[(f64, f64)]) -> Option<f64> {
     let pts: Vec<(f64, f64)> = path
@@ -544,6 +583,7 @@ pub fn median_distance_m(path: &[Value], fixes: &[(f64, f64)]) -> Option<f64> {
     if pts.len() < 2 || fixes.is_empty() {
         return None;
     }
+    // How far, and where on the segment.
     let seg = |p: (f64, f64), a: (f64, f64), b: (f64, f64)| {
         let k = p.0.to_radians().cos();
         let xy = |q: (f64, f64)| ((q.1 - p.1) * 111_320.0 * k, (q.0 - p.0) * 111_320.0);
@@ -556,18 +596,28 @@ pub fn median_distance_m(path: &[Value], fixes: &[(f64, f64)]) -> Option<f64> {
         } else {
             (-(ax * dx + ay * dy) / l).clamp(0.0, 1.0)
         };
-        (ax + t * dx).hypot(ay + t * dy)
+        ((ax + t * dx).hypot(ay + t * dy), t)
     };
-    let mut ds: Vec<f64> = fixes
+    let last = pts.len() - 2;
+    let near: Vec<(f64, bool)> = fixes
         .iter()
-        .map(|f| {
-            pts.windows(2)
+        .filter_map(|f| {
+            let (i, (d, t)) = pts
+                .windows(2)
                 .map(|w| seg(*f, w[0], w[1]))
-                .fold(f64::INFINITY, f64::min)
+                .enumerate()
+                .min_by(|a, b| a.1.0.total_cmp(&b.1.0))?;
+            Some((d, (i == 0 && t == 0.0) || (i == last && t == 1.0)))
         })
         .collect();
+    let past_all = near.iter().all(|&(_, past)| past);
+    let mut ds: Vec<f64> = near
+        .iter()
+        .filter(|&&(_, past)| past_all || !past)
+        .map(|&(d, _)| d)
+        .collect();
     ds.sort_by(f64::total_cmp);
-    Some(ds[ds.len() / 2])
+    ds.get(ds.len() / 2).copied()
 }
 
 /// Which offered labels the fill takes: not one already queued or being

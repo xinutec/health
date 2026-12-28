@@ -166,8 +166,15 @@ pub(crate) async fn velocity(
     let st = backend::state::AppState::new(pool.clone(), cfg, backend::http::client()?);
 
     let started = std::time::Instant::now();
-    let body =
-        backend::routes::velocity::compute_with(&st, user, date, display_tz, walk_match).await?;
+    let body = backend::routes::velocity::compute(
+        &st,
+        user,
+        date,
+        display_tz,
+        walk_match,
+        backend::mirror_source::Misses::Queue,
+    )
+    .await?;
     let compute_ms = started.elapsed().as_millis();
 
     // The per-request clip, so this prints what a caller sees: today's last

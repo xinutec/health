@@ -1,58 +1,79 @@
 import { describe, expect, it } from "vitest";
-import { wallClockInZone } from "./time-utils";
+import { clockAt, type Clocked, clockTicks, wallClockAt, wallClockInZone } from "./time-utils";
 
-// The API used to serve every Fitbit DATETIME twice: a wall clock stamped with a
-// "Z" that was not true of it (#340), and an `_utc` sibling. Every reader then
-// had to know which of the two it wanted, and the ones that guessed wrong were
-// the bugs. The wall clock is no longer served at all (#1532) — the instant is
-// repaired at the route — so these pin what is left: one instant, one zone, and
-// labels derived rather than read.
-describe("one instant, one zone (#1532)", () => {
-	// ⚠ THE CASE A WALL-CLOCK DIFFERENCE GETS WRONG, now unwritable. Across a
-	// zone change that difference counts the clock shift as elapsed time — a
-	// real night stored an 86-minute "wake" that was 26. With only instants on
-	// the wire, the subtraction is the right one by construction.
-	it("measures a duration across a zone change as the instants", () => {
-		// Woke at 02:00 in Berlin (CEST, UTC+2), next stage at 02:00 having moved
-		// to London (BST, UTC+1) — one hour later by the world, no time at all by
-		// the clock on the wall.
-		const a = Date.parse("2026-06-01T00:00:00.000Z");
-		const b = Date.parse("2026-06-01T01:00:00.000Z");
-		expect(b - a).toBe(60 * 60 * 1000);
+const HOUR = 3_600_000;
 
-		// And each end still LABELS as the clock it was lived on — the reason the
-		// wall clock was ever on the wire, now derived from the zone instead.
-		expect(wallClockInZone(a, "Europe/Berlin")).toBe("02:00");
-		expect(wallClockInZone(b, "Europe/London")).toBe("02:00");
+describe("wallClockAt", () => {
+	// 23:10 UTC on a summer night: the clock he saw read 00:10 at home, 01:10 in
+	// Amsterdam.
+	it("reads an instant by the offset its row brings", () => {
+		const at = Date.parse("2026-06-15T23:10:00Z");
+		expect(wallClockAt(at, 60)).toBe("00:10");
+		expect(wallClockAt(at, 120)).toBe("01:10");
+		expect(wallClockAt(at, 0)).toBe("23:10");
+		expect(wallClockAt(at, -300)).toBe("18:10");
+		expect(wallClockAt(at, 330)).toBe("04:40");
 	});
 });
 
 describe("wallClockInZone", () => {
-	// The instant is 23:10 UTC. London in summer is BST, so the clock he saw
-	// read 00:10 the next day — the hour a fixed offset of zero would have lost.
-	it("renders an instant in the sleeper's zone, not the viewer's", () => {
-		const at = Date.parse("2026-06-15T23:10:00Z");
-		expect(wallClockInZone(at, "Europe/London")).toBe("00:10");
-		expect(wallClockInZone(at, "Europe/Amsterdam")).toBe("01:10");
-		expect(wallClockInZone(at, "UTC")).toBe("23:10");
+	it("follows the zone over the change to summer time", () => {
+		expect(wallClockInZone(Date.parse("2026-06-15T23:10:00Z"), "Europe/London")).toBe("00:10");
+		expect(wallClockInZone(Date.parse("2026-01-15T23:10:00Z"), "Europe/London")).toBe("23:10");
+	});
+});
+
+describe("clockAt", () => {
+	const row = (ts_utc: string, offset: number): Clocked => ({ ts_utc, utc_offset_min: String(offset) });
+
+	// Woke at 02:00 in Berlin; an hour on, in London, the clock says 02:00 again.
+	it("reads an instant on the clock of the row before it", () => {
+		const night = [row("2026-06-01T00:00:00Z", 120), row("2026-06-01T00:30:00Z", 120), row("2026-06-01T01:00:00Z", 60)];
+		expect(clockAt(night, Date.parse("2026-06-01T00:00:00Z"))).toBe("02:00");
+		expect(clockAt(night, Date.parse("2026-06-01T00:59:00Z"))).toBe("02:59");
+		expect(clockAt(night, Date.parse("2026-06-01T01:00:00Z"))).toBe("02:00");
+		expect(clockAt([], 0)).toBe("");
+	});
+});
+
+describe("clockTicks", () => {
+	const t0 = Date.parse("2026-02-10T06:00:00Z");
+	const read = (hours: number, widthPx: number, offsetMin: number) =>
+		clockTicks(t0, t0 + hours * HOUR, widthPx, (at) => wallClockAt(at, offsetMin));
+
+	it("names the full hours of the clock he saw, where they lie", () => {
+		const day = read(13, 280, 60);
+		expect(day.map((t) => t.label)).toEqual(["08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00"]);
+		expect(day[0].at).toBe(t0 + HOUR);
 	});
 
-	// ⚠ The same instant in WINTER is 23:10 in London. A single stored offset
-	// cannot be right in both seasons; a zone is.
-	it("follows the zone across the summer-time boundary", () => {
-		const winter = Date.parse("2026-01-15T23:10:00Z");
-		expect(wallClockInZone(winter, "Europe/London")).toBe("23:10");
+	it("keeps a phone's width from crowding, and says something of the first minutes", () => {
+		expect(read(24, 300, 0).map((t) => t.label)).toEqual(["08:00", "12:00", "16:00", "20:00", "00:00", "04:00"]);
+		expect(read(0.5, 300, 0).map((t) => t.label)).toEqual(["06:00", "06:15", "06:30"]);
 	});
 
-	// An absent zone degrades to reading the instant as UTC, which is what the
-	// old offset-of-zero path did. It is a fallback, not a default.
-	it("degrades to UTC when no zone is given", () => {
-		const at = Date.parse("2026-06-15T23:10:00Z");
-		expect(wallClockInZone(at, null)).toBe("23:10");
-		expect(wallClockInZone(at, undefined)).toBe("23:10");
+	it("follows him into another zone, leaving out the time that would touch the one before", () => {
+		// At 10:00 UTC his clock goes from 11:00 to 12:00.
+		const clock = (at: number) => wallClockAt(at, at < t0 + 4 * HOUR ? 60 : 120);
+		const day = clockTicks(t0, t0 + 13 * HOUR, 280, clock);
+		expect(day.map((t) => t.label)).toEqual(["08:00", "10:00", "14:00", "16:00", "18:00", "20:00"]);
+		expect(day[2].at).toBe(t0 + 6 * HOUR);
 	});
 
-	it("renders midnight as 00:xx rather than 24:xx", () => {
-		expect(wallClockInZone(Date.parse("2026-01-15T00:05:00Z"), "UTC")).toBe("00:05");
+	it("writes a time once where the clock goes back over it", () => {
+		// At 13:00 UTC, his 15:00, the clock goes back to 14:00.
+		const clock = (at: number) => wallClockAt(at, at < t0 + 7 * HOUR ? 120 : 60);
+		const day = clockTicks(t0, t0 + 13 * HOUR, 280, clock);
+		expect(day.map((t) => t.label)).toEqual(["08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "20:00"]);
+	});
+
+	it("names the midnight a day's first sample comes seconds after", () => {
+		const midnight = Date.parse("2026-02-11T00:00:00Z");
+		const day = clockTicks(midnight + 4_000, midnight + 24 * HOUR - 2_000, 300, (at) => wallClockAt(at, 0));
+		expect(day[0]).toEqual({ at: midnight + 4_000, label: "00:00" });
+	});
+
+	it("strikes the hours of a zone half an hour off", () => {
+		expect(read(3, 300, 330).map((t) => t.label)).toEqual(["11:30", "12:00", "12:30", "13:00", "13:30", "14:00", "14:30"]);
 	});
 });

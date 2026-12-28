@@ -600,10 +600,22 @@ pub fn parse_sleep_point(pt: &serde_json::Value) -> Option<GoogleSleepSession> {
         .and_then(|id| id.parse().ok())
         .map(SleepLogId)?;
     let iv = sl.get("interval")?;
-    let (start_p, start_off) = (
-        iv.get("startTime")?.as_str()?,
-        iv.get("startUtcOffset")?.as_str()?,
-    );
+    let begins = |v: &serde_json::Value| {
+        let at = v.get("startTime")?.as_str()?.to_string();
+        let instant = chrono::DateTime::parse_from_rfc3339(&at).ok()?;
+        Some((instant, at, v.get("startUtcOffset")?.as_str()?.to_string()))
+    };
+    // A night begins with its first stage. With the watch put on late Google guesses
+    // the hours before, and counts them as awake.
+    let in_bed = begins(iv)?;
+    let first = sl
+        .get("stages")
+        .and_then(|v| v.as_array()?.iter().filter_map(begins).min());
+    let guessed = first
+        .as_ref()
+        .map_or(0, |f| (f.0 - in_bed.0).num_minutes().max(0));
+    let (_, start_p, start_off) = first.filter(|_| guessed > 0).unwrap_or(in_bed);
+    let (start_p, start_off) = (start_p.as_str(), start_off.as_str());
     let (end_p, end_off) = (
         iv.get("endTime")?.as_str()?,
         iv.get("endUtcOffset")?.as_str()?,
@@ -619,8 +631,8 @@ pub fn parse_sleep_point(pt: &serde_json::Value) -> Option<GoogleSleepSession> {
     let summary = sl.get("summary")?;
     let mins = |k: &str| summary.get(k).and_then(numeric).map(|v| v.round() as i64);
     let minutes_asleep = mins("minutesAsleep")?;
-    let minutes_awake = mins("minutesAwake")?;
-    let in_period = mins("minutesInSleepPeriod")?;
+    let minutes_awake = (mins("minutesAwake")? - guessed).max(0);
+    let in_period = mins("minutesInSleepPeriod")? - guessed;
     // Integer percent, like Fitbit stores. A zero-length period cannot divide;
     // 0 is the honest readout for a record that slept no minutes of none.
     let efficiency = if in_period > 0 {

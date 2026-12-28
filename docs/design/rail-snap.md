@@ -39,6 +39,14 @@ The rail profile differs from the road one where a train does:
 - **No turning round.** A noisy fix behind the last one has the match run back to
   it and out again. `Retrace.unwind` takes every such out-and-back out of the
   path (`unwind_forward`: no move of the result runs back over the one before).
+- **On its own line.** Two lines side by side lie nearer to each other than a fix
+  to either, so a ride is matched on the rails of the line its label names, and on
+  any only where those do not carry it.
+- **From station to station.** A ride's fixes begin when its train is out of the
+  tunnel, and end before it is in the next. `RailEnds.atStations` joins the track
+  on to its stations over the line's own rails, and cuts it where it runs past
+  them: OSM has a platform's stop as a node of its track. A track no rails lead to
+  both its stations is refused, for it would be drawn short on every ride.
 
 The fixes are the cleaned raw ones (`rawFixes`), not the Kalman `points`: its
 constant-velocity model overshoots a curve at 300 km/h, a median 43–94 m off the
@@ -91,7 +99,8 @@ request path. So the geometry is computed offline:
   can take minutes.
 - **Corridor** (`rail_route::network`) — the rails are read from the
   label's boarding station, through the ride's fixes, to its alighting
-  one: on a two-fix tube ride no fix comes near either. Between two
+  one: on a two-fix tube ride no fix comes near either, and one all under
+  ground has none, and is drawn by its stations and its line. Between two
   fixes the read reaches half their distance to either side, as far as a
   line that turns a right angle between them can run. An area the mirror
   does not hold is a hole in the network that is not on the ground: it is
@@ -99,7 +108,8 @@ request path. So the geometry is computed offline:
 - **Request path** — `annotateSnappedPaths` in the velocity pipeline
   does one indexed lookup into `rail_route_cache` and interpolates the
   segment's time window onto the cached geometry. A route not yet
-  cached simply draws raw until the next cron run.
+  cached draws raw until the fill behind it (`rail_route::offer`) has
+  snapped it from the day's own fixes.
 
 Because the cache key is the full `wayName` string, the *label* is
 load-bearing for geometry: a run that loses its `· <line>` suffix keys
@@ -128,7 +138,9 @@ certification failure is an honest `none`.
 `rust/backend/tests/rail_gate.rs` replays the nightly job's routes
 (`tests/golden/rail/`: real rides and the rails along them, never in this repo)
 and grades each track against `rail-baseline.json`: how it was found, its
-length, the metres it covers twice, and how far its fixes lie from it.
+length, the metres it covers twice, how far its fixes lie from it, and how far it
+ends from its stations. Each route is replayed once more with its rides cut
+short at both ends, as a tunnel does.
 `refresh-rail-routes --dry-run --dump <dir>` writes the routes; `RAIL_BLESS=1`
 rewrites the baseline.
 

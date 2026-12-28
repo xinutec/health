@@ -446,7 +446,7 @@ symbol survives a move and a line number does not (#919, #1205):
 
 | the document says | today |
 | --- | --- |
-| `rankVenues`, the venue scorer | `lean/Verified/Geo/VenuePrior.lean` — `rankVenues`, which only labels the mined places; a stay is named by `SoftVenue` |
+| `rankVenues`, the venue scorer | gone: a stay is named by `SoftVenue`, a mined place by what his stays there are named (`FocusMining`) |
 | the naming cascade / `velocity.ts` early return | `lean/Verified/Geo/StayEnrich.lean` (module header states the five steps) and `Verified/Geo/BestPlace.lean` — `bestPlaceScored`, `resolve` |
 | `attributeStayVenue`, the training gate | gone: every mined stay teaches (`SoftVenue.lesson`; `backend refresh-focus-places … --dry --priors-out` to inspect) |
 | `scripts/score-venues.sh` — the V0 referee | gone; see the correction above |

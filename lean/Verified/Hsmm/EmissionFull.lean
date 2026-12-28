@@ -53,6 +53,10 @@ structure TermWeights where
 
 private def REST_ZERO : Float := 0
 
+/-- A minute's share of the gap it lies in (`Geometric.gapTerm`). -/
+def gapOf (s : State) (o : ObsRow) (priors : Mode → Emissions.ModePrior := modePriors) : Float :=
+  Geometric.gapTerm s o.gps.isSome (o.prevGpsFix.map toGeoFix) (o.nextGpsFix.map toGeoFix) priors o.gapAcc2
+
 /-- Every term of `emissionLogProbFullWith` but the base: what a minute pays
     beside its base emission, whichever form that base takes. -/
 def emissionRestWith
@@ -67,9 +71,7 @@ def emissionRestWith
   (if w.geometric == REST_ZERO then REST_ZERO else
     w.geometric * Geometric.geometricFeasibility s (Verified.FloatConst.natToFloat o.ts.toNat)
         (o.prevGpsFix.map toGeoFix) (o.nextGpsFix.map toGeoFix) placeCoord priors)
-    + (if w.gap == REST_ZERO then REST_ZERO else
-      w.gap * Geometric.gapTerm s o.gps.isSome
-        (o.prevGpsFix.map toGeoFix) (o.nextGpsFix.map toGeoFix) priors o.gapAcc2)
+    + (if w.gap == REST_ZERO then REST_ZERO else w.gap * gapOf s o priors)
     -- The kernel's `isCovered` gate, held open (see above).
     + w.lineProximity * RouteModel.lineProximityFactorWith modeledLines minute s o false
     + w.continuity * Continuity.continuityLogLikelihood s o.gps.isSome

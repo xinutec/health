@@ -1,8 +1,8 @@
 import { Component, effect, ElementRef, inject, input, type OnDestroy, signal, viewChild, ChangeDetectionStrategy } from "@angular/core";
 import { MatCardModule } from "@angular/material/card";
-import { type ChartColours, ChartTheme, GRID } from "../../chart-theme";
+import { type ChartColours, ChartTheme, drawTimes, GRID, TICK, TIMES_H } from "../../chart-theme";
 import type { SleepStage } from "../../services/health.service";
-import { wallClockInZone } from "../../time-utils";
+import { clockAt, clockTicks } from "../../time-utils";
 
 // Y positions: Awake at top, Deep at bottom
 const STAGE_Y: Record<string, number> = {
@@ -33,8 +33,6 @@ export class HypnogramComponent implements OnDestroy {
   private readonly colours = inject(ChartTheme).colours;
   readonly stages = input<SleepStage[]>([]);
   readonly canvasRef = viewChild<ElementRef<HTMLCanvasElement>>("canvas");
-  readonly stageLabels = STAGE_LABELS;
-  timeLabels = signal<string[]>([]);
   /** Bumped by the ResizeObserver to re-run the draw effect when the
    *  canvas resizes — including 0→visible after this tab is shown,
    *  which is when a day switched on another tab left it blank. */
@@ -57,21 +55,8 @@ export class HypnogramComponent implements OnDestroy {
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
 
-      // GEOMETRY IN TRUE INSTANTS, LABELS IN WALL CLOCK (#340).
-      //
-      // `ts` is the watch's wall clock wearing a "Z" the API puts on every
-      // DATETIME; `ts_utc` beside it is the real instant. Doing the arithmetic
-      // on `ts` used to need a repair here — strip the Z, rebuild a Date, and
-      // distrust duration_seconds, because a clock shift mid-night inflates a
-      // wall-clock difference (one travel night stored an 86-min "wake" where
-      // only 26 was real). On instants that distortion cannot arise, so the
-      // repair is gone and the stage ends are simply the next stage's start.
-      //
-      // ⚠ The fallback is a DEGRADATION, not a default: without `ts_utc` the
-      // wall clock is read as though it were UTC, which reproduces the old
-      // geometry exactly — correct on an ordinary night, wrong by the shift on
-      // a night he changed zones. Measured 2026-09-11: 0 of 37718 stage rows
-      // in production lack `ts_utc`, so this is for old payloads only.
+      // Geometry in instants, labels on his clock: over a zone change the clock's own
+      // difference counts the shift as time asleep.
       const instant = (s: SleepStage): number => Date.parse(s.ts_utc);
 
       const firstTime = instant(data[0]);
@@ -89,25 +74,30 @@ export class HypnogramComponent implements OnDestroy {
       const w = rect.width;
       const h = rect.height;
 
-      // Drawing area
       const padTop = 8;
-      const padBottom = 8;
-      const drawH = h - padTop - padBottom;
-      const laneH = drawH / 4; // 4 stages
+      const padLeft = 48;
+      const laneH = (h - padTop - TIMES_H) / STAGE_LABELS.length;
+      const xPos = (at: number): number => padLeft + ((at - firstTime) / totalMs) * (w - padLeft);
 
       // Clear
       ctx.clearRect(0, 0, w, h);
 
-      // Draw grid lines
+      // The lanes, each with its name.
       ctx.strokeStyle = c.ink(GRID);
+      ctx.fillStyle = c.ink(TICK);
+      ctx.font = "12px sans-serif";
+      ctx.textAlign = "right";
       ctx.lineWidth = 1;
-      for (let i = 0; i < 4; i++) {
+      STAGE_LABELS.forEach((label, i) => {
         const y = padTop + i * laneH + laneH / 2;
         ctx.beginPath();
-        ctx.moveTo(0, y);
+        ctx.moveTo(padLeft, y);
         ctx.lineTo(w, y);
         ctx.stroke();
-      }
+        ctx.fillText(label, padLeft - 8, y + 4);
+      });
+      ctx.font = "11px sans-serif";
+      drawTimes(ctx, clockTicks(firstTime, firstTime + totalMs, w - padLeft, (at) => clockAt(data, at)), xPos, w, h);
 
       // Draw each stage as a filled rectangle in its lane
       for (let i = 0; i < data.length; i++) {
@@ -115,8 +105,8 @@ export class HypnogramComponent implements OnDestroy {
         const stageStart = instant(stage);
         const stageEnd = stageEnds[i];
 
-        const x1 = ((stageStart - firstTime) / totalMs) * w;
-        const x2 = ((stageEnd - firstTime) / totalMs) * w;
+        const x1 = xPos(stageStart);
+        const x2 = xPos(stageEnd);
         const level = STAGE_Y[stage.stage] ?? 2;
         const color = c.stages[STAGE_COLORS[stage.stage] ?? "light"];
 
@@ -137,7 +127,7 @@ export class HypnogramComponent implements OnDestroy {
         const currLevel = STAGE_Y[curr.stage] ?? 2;
         if (prevLevel !== currLevel) {
           const prevEnd = stageEnds[i - 1];
-          const x = ((prevEnd - firstTime) / totalMs) * w;
+          const x = xPos(prevEnd);
           const y1 = padTop + prevLevel * laneH + laneH / 2;
           const y2 = padTop + currLevel * laneH + laneH / 2;
           ctx.beginPath();
@@ -146,21 +136,6 @@ export class HypnogramComponent implements OnDestroy {
           ctx.stroke();
         }
       }
-
-      // Time labels — the wall clock of the stage each tick lands in, so a
-      // night that crossed a zone reads the way it was lived rather than the
-      // way one end of it was. The ZONE does the work: asking Intl to render the
-      // instant in the sleeper's zone cannot pick up the VIEWER's, and unlike a
-      // fixed offset it stays right across a night he changed zones.
-      const labelCount = 6;
-      const labels: string[] = [];
-      for (let i = 0; i <= labelCount; i++) {
-        const at = firstTime + (totalMs * i) / labelCount;
-        let k = 0;
-        while (k < data.length - 1 && stageEnds[k] <= at) k++;
-        labels.push(wallClockInZone(at, data[k].tz));
-      }
-      this.timeLabels.set(labels);
     });
   }
 

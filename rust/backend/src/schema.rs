@@ -51,7 +51,7 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
     // A fn-local literal array, not a const: `DL-SQLX-SCHEMA-TRUTH` replays it
     // as the schema and type-checks the crate's queries against it. Oldest
     // first; the index is the version. Append only.
-    let migrations: [&str; 109] = [
+    let migrations: [&str; 111] = [
         r#"CREATE TABLE IF NOT EXISTS tokens (
     user_id VARCHAR(64) PRIMARY KEY,
     access_token TEXT NOT NULL,
@@ -720,6 +720,25 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
         // minutes asleep than it is long.
         r#"UPDATE sleep SET end_time_utc = start_time_utc + INTERVAL TIMESTAMPDIFF(SECOND, start_time, end_time) SECOND
      WHERE TIMESTAMPDIFF(MINUTE, start_time_utc, end_time_utc) < minutes_asleep"#,
+        // The start Google moved later on stayed as first written: such a night
+        // begins with the first of its stages, which make up its whole length.
+        r#"UPDATE sleep s JOIN (
+     SELECT user_id, sleep_log_id, MIN(ts) AS ts, MIN(ts_utc) AS ts_utc, SUM(duration_seconds) AS seconds
+     FROM sleep_stages GROUP BY user_id, sleep_log_id
+   ) night ON night.user_id = s.user_id AND night.sleep_log_id = s.log_id
+   SET s.start_time = night.ts, s.start_time_utc = night.ts_utc
+   WHERE night.ts < s.start_time AND night.seconds * 1000 = s.duration_ms"#,
+        // And a night whose watch was put on late began with its first stage, not in the
+        // hours Google guessed before it (`parse_sleep_point`).
+        r#"UPDATE sleep s JOIN (
+     SELECT g.user_id, g.log_id, MIN(st.ts) AS ts, MIN(st.ts_utc) AS ts_utc, SUM(st.duration_seconds) AS seconds,
+       g.minutes_awake - TIMESTAMPDIFF(MINUTE, g.start_time, MIN(st.ts)) AS awake
+     FROM sleep g JOIN sleep_stages st ON st.user_id = g.user_id AND st.sleep_log_id = g.log_id
+     GROUP BY g.user_id, g.log_id HAVING MIN(st.ts) > MIN(g.start_time) AND SUM(st.duration_seconds) * 1000 < MIN(g.duration_ms)
+   ) night ON night.user_id = s.user_id AND night.log_id = s.log_id
+   SET s.start_time = night.ts, s.start_time_utc = night.ts_utc, s.duration_ms = night.seconds * 1000,
+       s.minutes_awake = GREATEST(0, night.awake),
+       s.efficiency = ROUND(100 * s.minutes_asleep / (night.seconds / 60))"#,
     ];
 
     sqlx::query(

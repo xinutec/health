@@ -7,6 +7,8 @@
  * run starts at the point the previous one ended on, so the line is unbroken.
  */
 
+import type { VelocityData } from "../../services/health.service";
+
 export interface LinePoint {
 	lat: number;
 	lon: number;
@@ -33,4 +35,10 @@ export function lineRuns(points: readonly LinePoint[], allDashed: boolean): Line
 		}
 	}
 	return runs;
+}
+
+/** Whether the live fix goes on from the day's drawn track: not where it is older, as on a
+ *  day the phone has been silent since the one before. */
+export function goesOn(fixTs: number, day: Pick<VelocityData, "rawFixes" | "episodes"> | null): boolean {
+	return fixTs >= (day?.rawFixes?.at(-1)?.ts ?? day?.episodes?.[0]?.startTs ?? 0);
 }

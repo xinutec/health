@@ -111,6 +111,16 @@ structure Station where
     them carry him. -/
 @[inline] def offBy (dM steps : Float) : Float := Float.abs (dM - Assemble.STEP_NET_M * steps)
 
+/-- Of a line's stations within reach of a fix, so far from it each (m) and so many steps,
+    the one that suits both best. -/
+def nearestOn (stops : Array (Nat × ChainNode)) (dM : Nat → Float) (steps : Float) : Option (Nat × ChainNode) :=
+  (stops.foldl (fun (best : Option ((Nat × ChainNode) × Float)) x =>
+    let off := offBy (dM x.1) steps
+    if !reaches (dM x.1) steps then best else
+    match best with
+    | some (_, b) => if off < b then some (x, off) else best
+    | none => some (x, off)) none).map (·.1)
+
 /-- How a station `dM` from a fix suits so many steps between them (nats, next to
     nothing at best): a station's own size and the steps' in the spread, against a
     stray fix, anywhere within reach. -/
@@ -120,17 +130,20 @@ def suits (dM steps : Float) : Float :=
   let v := STATION_SD_M * STATION_SD_M + sd * sd
   Float.log (Float.exp (-(off * off / (v + v))) + STATION_STRAY / (1 - STATION_STRAY) * (v + v) / (journeyReachM * journeyReachM))
 
-/-- The stations within reach of some fix, a name once per town. -/
-def stationsSeen (g : ChainGraph) (fixes : Array Reach) : Array Station := Id.run do
-  let near := fun (n : ChainNode) => fixes.any fun ((la, lo), steps) =>
-    reaches (Float.abs (la - n.lat) * LAT_DEG_MIN_M) steps
-      && reaches (FloatScore.haversineMeters la lo n.lat n.lon) steps
+/-- The map's stations at the nodes `at_` takes, a name once per town. -/
+def stationsWhere (g : ChainGraph) (at_ : ChainNode → Bool) : Array Station := Id.run do
   let mut out : Array Station := #[]
   for n in g.nodes do
     let some name := n.stationName | continue
     if out.any fun s => s.name == name && s.places.any (·.id == n.id) then continue
-    if near n then out := out.push { name, places := StationChain.stationPlaces g n }
+    if at_ n then out := out.push { name, places := StationChain.stationPlaces g n }
   return out
+
+/-- The stations within reach of some fix. -/
+def stationsSeen (g : ChainGraph) (fixes : Array Reach) : Array Station :=
+  stationsWhere g fun n => fixes.any fun ((la, lo), steps) =>
+    reaches (Float.abs (la - n.lat) * LAT_DEG_MIN_M) steps
+      && reaches (FloatScore.haversineMeters la lo n.lat n.lon) steps
 
 /-- Metres from station `s` at minute `t`, `[s * T + t]`, `∞` without a position. -/
 structure Seen where
@@ -191,31 +204,48 @@ def edgeTable (c : Assemble.ModelContext) (T : Nat) (stations : Array Station) :
 @[inline] def Seen.edgeAt (s : Seen) (si t : Nat) : Float :=
   if t < s.T && si * s.T + t < s.edge.size then s.edge.get! (si * s.T + t) else 0
 
-def seenOf (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph) : Seen := Id.run do
-  let some g := g? | return ⟨T, #[], .empty, .empty, .empty, .empty, .empty, .empty⟩
+/-- Per minute, his position by its end, its last raw fix, and the next one. -/
+structure Placed where
+  here : Array (Option Reach)
+  last : Array (Option Reach)
+  next : Array (Option Reach)
+
+def placedOf (c : Assemble.ModelContext) (T : Nat) : Placed :=
   let steps := stepsBefore c T
-  let atT := (Array.range T).map (hereAt c steps)
-  let lastT := (Array.range T).map fun t => (fixBefore c t).map (·, (0 : Float))
-  let nextT := (Array.range T).map (nextAt c steps)
+  { here := (Array.range T).map (hereAt c steps)
+    last := (Array.range T).map fun t => (fixBefore c t).map (·, (0 : Float))
+    next := (Array.range T).map (nextAt c steps) }
+
+/-- `Seen` with more stations after its own. -/
+def Seen.adding (seen : Seen) (c : Assemble.ModelContext) (placed : Placed) (more : Array Station) : Seen := Id.run do
+  let T := seen.T
+  let table := fun (rows : FloatArray) (xs : Array (Option Reach)) => Id.run do
+    let mut out := rows
+    for s in more do
+      for f? in xs do
+        out := out.push (match f? with
+          | some ((la, lo), _) => StationChain.placesDistM s.places la lo
+          | none => Verified.FloatConst.posInf)
+    return out
+  return { seen with
+    stations := seen.stations ++ more, here := table seen.here placed.here, last := table seen.last placed.last
+    next := table seen.next placed.next, edge := (edgeTable c T more).foldl (·.push ·) seen.edge }
+
+def seenOf (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph) (placed : Placed) : Seen := Id.run do
+  let some g := g? | return ⟨T, #[], .empty, .empty, .empty, .empty, .empty, .empty⟩
   -- The widest reach from each position: a run of dark minutes shares its fix.
   let mut fixes : Array Reach := #[]
-  for xs in [atT, lastT, nextT] do
+  for xs in [placed.here, placed.last, placed.next] do
     for f? in xs do
       if let some (f, n) := f? then
         match fixes.back? with
         | some (b, most) => if b == f then fixes := fixes.set! (fixes.size - 1) (f, max most n) else fixes := fixes.push (f, n)
         | none => fixes := fixes.push (f, n)
-  let stations := stationsSeen g fixes
-  let table := fun (xs : Array (Option Reach)) => Id.run do
-    let mut out := floats (stations.size * T) Verified.FloatConst.posInf
-    for (s, si) in stations.zipIdx do
-      for (f?, t) in xs.zipIdx do
-        if let some ((la, lo), _) := f? then out := out.set! (si * T + t) (StationChain.placesDistM s.places la lo)
-    return out
   let between := fun (xs : Array (Option Reach)) =>
     xs.foldl (fun (out : FloatArray) f? => out.push ((f?.map (·.2)).getD 0)) FloatArray.empty
-  return { T, stations, here := table atT, hereSteps := between atT, last := table lastT
-           next := table nextT, nextSteps := between nextT, edge := edgeTable c T stations }
+  let none_ : Seen := { T, stations := #[], here := .empty, hereSteps := between placed.here, last := .empty
+                        next := .empty, nextSteps := between placed.next }
+  return none_.adding c placed (stationsSeen g fixes)
 
 /-- Whether he may be at the station in minute `t`, by where he was last. -/
 @[inline] def Seen.nearHere (s : Seen) (si t : Nat) : Bool :=
@@ -236,14 +266,21 @@ def seenOf (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph) : Seen
     station and pair. -/
 structure Served where
   lines : Std.HashMap String (Array RailStopRelation × Option (Std.HashSet String))
+  /-- Of a line whose stations are known, those each of its services calls at. -/
+  services : Std.HashMap String (Array (Std.HashSet String)) := {}
+
+/-- A line's own relations read once. -/
+def Served.with (s : Served) (line : String) (own : Array RailStopRelation) : Served :=
+  let served := ServedStations.servedOf own
+  { lines := s.lines.insert line (own, served)
+    services := if served.isNone then s.services else s.services.insert line (own.map fun r =>
+      r.stops.foldl (fun out x => (x.name.map fun n => out.insert (Geo.LineStoppingPattern.normalizeStationName n)).getD out) ∅) }
 
 def Served.of (c : Assemble.ModelContext) (rels? : Option (Array RailStopRelation)) : Served :=
-  { lines := match rels? with
-      | none => {}
-      | some rels => (Assemble.namedLines c).foldl (fun m line =>
-          if m.contains line then m else
-          let own := ServedStations.railRelationsForLine rels line
-          m.insert line (own, ServedStations.servedOf own)) {} }
+  match rels? with
+  | none => { lines := {} }
+  | some rels => (Assemble.namedLines c).foldl (fun s line =>
+      if s.lines.contains line then s else s.with line (ServedStations.railRelationsForLine rels line)) { lines := {} }
 
 /-- A line's served stations; `none` without relations or for a line they do
     not name. -/
@@ -263,6 +300,28 @@ def Served.between (s : Served) (line : String) (a b : ChainNode) : Option (Nat 
     m + FloatScore.haversineMeters la lo b.lat b.lon
   -- The relation may run from the other one.
   return (calls.size, min (way stops) (way stops.reverse))
+
+/-- The stop of a line a station's name stands for, and whether the name is its
+    own; without relations every name stands for itself. `none`: the line does
+    not call there. -/
+def Served.stopOf (s : Served) (line name : String) : Option (String × Bool) :=
+  match s.stations line with
+  | some served => ServedStations.servedStop served name
+  | none => some (name, true)
+
+/-- Whether a line calls at two stations and no train of it at both: they lie on two of its
+    branches, and from one to the other he changes. -/
+def Served.apart (s : Served) (line : String) (a b : ChainNode) : Bool :=
+  match s.services.get? line, a.stationName.bind (s.stopOf line), b.stationName.bind (s.stopOf line) with
+  | some services, some (x, _), some (y, _) => !services.any fun calls => calls.contains x && calls.contains y
+  | _, _, _ => false
+
+/-- A ride's way along its line between two stations (m), `track?` by the track and where
+    that has a gap from stop to stop, and the minutes it takes (`StationChain.rideLaw`). -/
+def Served.rideOf (s : Served) (line : String) (a b : ChainNode) (track? : Option Float) : Option (Float × Float × Float) :=
+  if s.apart line a b then none else
+  let between := s.between line a b
+  (track?.orElse fun _ => between.map (·.2)).map fun m => (m, StationChain.rideLaw line (between.map (·.1)) m)
 
 /-- Where a line's trains stand at a station: its relations' stops of that name
     there. -/
@@ -290,14 +349,6 @@ def Served.changesWithin (sv : Served) (line : String) (s : Station) : Bool :=
       stands.size > 2 || rels.any fun r => r.stops[0]?.any here || r.stops.back?.any here
     | none => false
   | _ => false
-
-/-- The stop of a line a station's name stands for, and whether the name is its
-    own; without relations every name stands for itself. `none`: the line does
-    not call there. -/
-def Served.stopOf (s : Served) (line name : String) : Option (String × Bool) :=
-  match s.stations line with
-  | some served => ServedStations.servedStop served name
-  | none => some (name, true)
 
 /-- The stations of a line among those he came near, each with its node on the
     line's own track: the line's track passes them and its relations call
@@ -398,6 +449,15 @@ private def delta : ChainNode := ⟨"d", 51.54, 0, some "Delta", []⟩
 #guard [(alpha, delta), (delta, alpha)].all fun (a, b) =>
   (bent.between "Metropolitan Line" a b).any fun (calls, m) => calls == 1 && m > 6000 && m < 6200
 #guard (bent.between "Jubilee Line" alpha delta).isNone
+-- Trains of the line go from Alpha by Bravo to Delta or to Echo: from Delta to Echo none
+-- does. Of a line whose stations nobody knows nothing is said.
+private def forked : Served :=
+  let run := fun (names : List String) => (⟨some "Metropolitan", none, (names.map fun n => ({ name := some n } : ServedStations.RailStop)).toArray⟩ : RailStopRelation)
+  Served.with { lines := {} } "Metropolitan Line" #[run ["Alpha", "Bravo", "Delta"], run ["Echo", "Bravo", "Alpha", "Golf"]]
+private def named (n : String) : ChainNode := { alpha with stationName := some n }
+#guard forked.apart "Metropolitan Line" (named "Delta") (named "Echo") && !forked.apart "Metropolitan Line" (named "Delta") (named "Alpha")
+#guard !forked.apart "Metropolitan Line" (named "Delta") (named "Foxtrot") && !forked.apart "Jubilee Line" (named "Delta") (named "Echo")
+#guard !(Served.with { lines := {} } "Metropolitan Line" #[]).apart "Metropolitan Line" alpha delta
 -- Trains of the line end at Alpha and Foxtrot; at Delta they stand at three places.
 private def ending : Served :=
   let stop := fun (name : String) (m : Float) => (⟨some name, some (51.54 + m / 111000), some 0⟩ : ServedStations.RailStop)

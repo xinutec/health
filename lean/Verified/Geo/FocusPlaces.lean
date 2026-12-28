@@ -9,8 +9,7 @@ low-accuracy fixes, then `detectStays` (greedy radius-bounded windows),
 `clusterStays` (greedy nearest cluster, merged to a fixpoint) and `splitCluster`
 (two co-located places by time of day), then re-ids and sorts by dwell. Also
 `classifyClusterLabel`, `assignDisplayNames` (at most one Home and one Work,
-then "Stay"), the hour profiles `Verified.Geo.PlacePrior` scores against, and
-`pickWinningAmenity`.
+then "Stay"), and the hour profiles `Verified.Geo.PlacePrior` scores against.
 
 Time of day is solar, from longitude, so this needs no zone. The display
 `reason` stays shell (only the label drives behaviour), and days are indices,
@@ -434,28 +433,6 @@ def assignDisplayNames (clusters : List Cluster) : List (Int × String) := Id.ru
       names := names.push (c.id, STAY_DISPLAY_NAME)
   return names.toList
 
-/--
-The dominant amenity name from a weighted vote (dwell seconds), or `none` when
-sparse or contested; the caller then looks visits up per OSM. `weightExempt`
-names venues a stay saw from inside the near field: they skip the dwell floor
-only (one fix on the venue shows you were in it), not the majority floor. No
-live comparison reaches this, so its guards are the only check.
--/
-def pickWinningAmenity (votes : List (String × Float)) (minWeight minFraction : Float)
-    (weightExempt : List String := []) : Option String := Id.run do
-  if votes.isEmpty then return none
-  let mut total : Float := 0
-  let mut winner := ""
-  let mut winnerWeight : Float := 0
-  for (name, w) in votes do
-    total := total + w
-    if decide (w > winnerWeight) then
-      winnerWeight := w
-      winner := name
-  if decide (total < minWeight) && !(weightExempt.contains winner) then return none
-  if decide (winnerWeight / total < minFraction) then return none
-  return some winner
-
 /-! ## Cluster splitting -/
 
 /-- Minimum distinct visit-days a split-off lobe must have. Two: a place
@@ -748,30 +725,6 @@ private def workC : Cluster := mkCluster 2 51.53 (-38.13) (workdays 25 51.53 (-3
 #guard assignDisplayNames [mkCluster 9 51.51 (-38.12)
         ((List.range 4).map (fun i => mkStay 51.51 (-38.12) (DAY0 + Int.ofNat i * 2 * 86400 + 13 * 3600) 5400))]
        == []
-
-/-! ### `pickWinningAmenity` -/
-
-#guard (pickWinningAmenity [] 100 0.5).isNone
-#guard pickWinningAmenity [("Cafe A", 900)] 100 0.5 == some "Cafe A"
--- Too little total evidence to commit.
-#guard (pickWinningAmenity [("Cafe A", 90)] 100 0.5).isNone
--- A contested vote returns none so the runtime OSM picker stays in charge.
-#guard (pickWinningAmenity [("Cafe A", 520), ("Cafe B", 480)] 100 0.6).isNone
-#guard pickWinningAmenity [("Cafe A", 520), ("Cafe B", 480)] 100 0.5 == some "Cafe A"
-#guard pickWinningAmenity [("Cafe A", 300), ("Cafe B", 700)] 100 0.5 == some "Cafe B"
--- An exact tie keeps the first-seen name (strict `>` in the argmax).
-#guard pickWinningAmenity [("A", 500), ("B", 500)] 100 0.5 == some "A"
--- The near-field exemption: the winner was seen from inside the venue,
--- so the dwell floor does not withhold its name.
-#guard pickWinningAmenity [("Cafe A", 90)] 100 0.5 ["Cafe A"] == some "Cafe A"
--- The exemption is keyed on the winner, not on membership: exempting a name
--- that lost buys nothing, and must not rescue the vote.
-#guard (pickWinningAmenity [("Cafe A", 30), ("Cafe B", 60)] 100 0.5 ["Cafe A"]).isNone
--- It skips the dwell floor only. A contested vote stays none however close
--- the fix was — standing inside one of two candidates does not settle which.
-#guard (pickWinningAmenity [("Cafe A", 52), ("Cafe B", 48)] 100 0.6 ["Cafe A"]).isNone
--- With no exemption list the behaviour is exactly what it was before it existed.
-#guard (pickWinningAmenity [("Cafe A", 90)] 100 0.5 []).isNone
 
 /-! ### `splitCluster` -/
 
