@@ -8,6 +8,9 @@
 //! the day's fixes ([`geometry`]), and the next fold draws it on rails.
 //!
 //! * The nightly row wins: the fill only inserts where none exists.
+//! * An older day nobody opens is filled by the nightly job too, a few a night
+//!   ([`older_days`]): a label a new decoder version gave it, or one whose rails
+//!   the mirror lacked, would else draw raw on its first look.
 //! * One snap at a time, through the fold slot: it holds up to
 //!   [`RAIL_CORRIDOR_LINE_LIMIT`] ways, like a fold.
 //! * A refusal is remembered for [`REFUSED_FOR`], or every fold would retry it.
@@ -20,6 +23,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use chrono::NaiveDate;
 use serde_json::Value;
 use sqlx::MySqlPool;
 
@@ -33,6 +37,81 @@ pub const RAIL_CORRIDOR_MARGIN_M: f64 = 1500.0;
 pub const RAIL_CORRIDOR_LINE_LIMIT: i64 = 12000;
 /// How long a label the snap refused is left raw before it is tried again.
 pub const REFUSED_FOR: Duration = Duration::from_secs(6 * 60 * 60);
+
+/// How many nights the days older than the nightly window share ([`older_days`]).
+pub const OLDER_DAY_EVERY: i64 = 14;
+
+/// The stored days before `from` whose turn is `tonight`, the newest first: each once in
+/// [`OLDER_DAY_EVERY`] nights.
+pub async fn older_days(
+    pool: &MySqlPool,
+    user_id: &str,
+    from: NaiveDate,
+    tonight: NaiveDate,
+) -> Result<Vec<String>> {
+    sqlx::query_scalar(
+        "SELECT CAST(date AS CHAR) FROM decoded_days WHERE user_id = ? AND date < ? \
+         AND MOD(DATEDIFF(?, date), ?) = 0 ORDER BY date DESC",
+    )
+    .bind(user_id)
+    .bind(from)
+    .bind(tonight)
+    .bind(OLDER_DAY_EVERY)
+    .fetch_all(pool)
+    .await
+    .context("listing the older days whose turn it is")
+}
+
+/// A train ride of a computed day: its label, its time, and the fixes inside it.
+pub struct Ride {
+    pub key: String,
+    pub start_ts: f64,
+    pub end_ts: f64,
+    pub fixes: Vec<Fix>,
+}
+
+/// A computed day's train rides (`routes::velocity::compute`), one without a fix too: it is
+/// drawn by its stations. Of the cleaned fixes, not the Kalman `points`: its
+/// constant-velocity model overshoots a curve at speed (median 43-94 m off the line, p90 to
+/// 343 m, on 300 km/h rides).
+pub fn rides_of(day: &Value) -> Vec<Ride> {
+    let list = |k: &str| {
+        day.get(k)
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    };
+    let fixes: Vec<Fix> = list("rawFixes")
+        .iter()
+        .filter_map(|p| {
+            Some(Fix {
+                ts: p.get("ts")?.as_i64()?,
+                lat: p.get("lat")?.as_f64()?,
+                lon: p.get("lon")?.as_f64()?,
+                accuracy: p.get("accuracy").and_then(Value::as_f64),
+            })
+        })
+        .collect();
+    list("segments")
+        .iter()
+        .filter_map(|seg| {
+            // `refinedMode`, else `mode`.
+            let text = |k: &str| seg.get(k).and_then(Value::as_str);
+            (text("refinedMode").or_else(|| text("mode")) == Some("train")).then_some(())?;
+            let (start_ts, end_ts) = (seg.get("startTs")?.as_f64()?, seg.get("endTs")?.as_f64()?);
+            Some(Ride {
+                key: text("wayName")?.to_string(),
+                start_ts,
+                end_ts,
+                fixes: fixes
+                    .iter()
+                    .filter(|f| (start_ts..=end_ts).contains(&(f.ts as f64)))
+                    .copied()
+                    .collect(),
+            })
+        })
+        .collect()
+}
 
 /// `LINESTRING(lon lat, …)` → `[[latBits, lonBits], …]`, the form the rail
 /// modes read. The axis swap is `mirror_source::parse_linestring_wkt`'s.

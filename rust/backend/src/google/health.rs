@@ -534,7 +534,7 @@ pub struct GoogleSleepStage {
     pub ts_utc: String,
     /// Fitbit's level vocabulary — `deep`/`light`/`rem`/`wake` for a stages
     /// session — so the rows land beside the Fitbit-written ones unchanged.
-    pub stage: String,
+    pub stage: &'static str,
     pub duration_seconds: i64,
 }
 
@@ -569,16 +569,25 @@ pub struct GoogleSleepSession {
     pub minutes_wake: Option<i64>,
     pub is_main_sleep: bool,
     pub stages: Vec<GoogleSleepStage>,
+    /// Stages left out because Google names them as none of those (`stage_level`).
+    pub unknown_stages: usize,
 }
 
 /// Google's stage vocabulary as the stored level strings, by session type: a
 /// `STAGES` session's `AWAKE` is `wake`, while a `CLASSIC` session's levels
-/// lowercase as themselves (`awake`).
-fn stage_level(session_type: &str, google_type: &str) -> String {
-    if session_type == "STAGES" && google_type == "AWAKE" {
-        return "wake".to_string();
-    }
-    google_type.to_ascii_lowercase()
+/// lowercase as themselves (`awake`). `None` for any other: the night's chart has no place
+/// for it, and a name longer than its column would stop the sync at that night for good.
+fn stage_level(session_type: &str, google_type: &str) -> Option<&'static str> {
+    Some(match google_type {
+        "AWAKE" if session_type == "STAGES" => "wake",
+        "AWAKE" => "awake",
+        "LIGHT" => "light",
+        "DEEP" => "deep",
+        "REM" => "rem",
+        "ASLEEP" => "asleep",
+        "RESTLESS" => "restless",
+        _ => return None,
+    })
 }
 
 /// A `sleep` dataPoint as the rows to write, or `None` (the caller counts why).
@@ -634,7 +643,7 @@ pub fn parse_sleep_point(pt: &serde_json::Value) -> Option<GoogleSleepSession> {
     };
 
     let session_type = sl.get("type").and_then(|v| v.as_str()).unwrap_or("");
-    let mut by_stage: BTreeMap<String, i64> = BTreeMap::new();
+    let mut by_stage: BTreeMap<&'static str, i64> = BTreeMap::new();
     for e in summary
         .get("stagesSummary")
         .and_then(|v| v.as_array())
@@ -642,18 +651,26 @@ pub fn parse_sleep_point(pt: &serde_json::Value) -> Option<GoogleSleepSession> {
         .unwrap_or_default()
     {
         if let (Some(t), Some(m)) = (
-            e.get("type").and_then(|v| v.as_str()),
+            e.get("type")
+                .and_then(|v| v.as_str())
+                .and_then(|t| stage_level(session_type, t)),
             e.get("minutes").and_then(numeric),
         ) {
-            by_stage.insert(stage_level(session_type, t), m.round() as i64);
+            by_stage.insert(t, m.round() as i64);
         }
     }
 
-    let stages = sl
+    let named = sl
         .get("stages")
         .and_then(|v| v.as_array())
         .map(|v| v.as_slice())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let unknown_stages = named
+        .iter()
+        .filter_map(|e| e.get("type")?.as_str())
+        .filter(|t| stage_level(session_type, t).is_none())
+        .count();
+    let stages = named
         .iter()
         .filter_map(|e| {
             let (sp, so) = (
@@ -667,7 +684,7 @@ pub fn parse_sleep_point(pt: &serde_json::Value) -> Option<GoogleSleepSession> {
             Some(GoogleSleepStage {
                 ts: wall_clock_from_physical(sp, so)?,
                 ts_utc: rfc3339_to_utc_datetime(sp)?,
-                stage: stage_level(session_type, e.get("type")?.as_str()?),
+                stage: stage_level(session_type, e.get("type")?.as_str()?)?,
                 duration_seconds: dur,
             })
         })
@@ -694,6 +711,7 @@ pub fn parse_sleep_point(pt: &serde_json::Value) -> Option<GoogleSleepSession> {
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
         stages,
+        unknown_stages,
     })
 }
 

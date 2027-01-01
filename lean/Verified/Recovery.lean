@@ -31,9 +31,10 @@ structure Daily where
   value : Option Float
   deriving Repr
 
-/-- The freshest value and the baseline behind it. -/
+/-- The freshest value, the day it is of, and the baseline behind it. -/
 structure Stat where
   latest : Float
+  on : String
   mean : Float
   sd : Float
   n : Int
@@ -50,16 +51,16 @@ def latestAndBaseline (series : List Daily) : Option Stat :=
     match d.value with | none => none | some v => some (d.date, v)))
   match clean.getLast? with
   | none => none
-  | some (_, latest) =>
+  | some (on, latest) =>
     let base := (clean.dropLast).map (·.2)
     if base.isEmpty then
       -- mean = latest, n = 0. See the module note.
-      some { latest, mean := latest, sd := 0.0, n := 0 }
+      some { latest, on, mean := latest, sd := 0.0, n := 0 }
     else
       let n := base.length
       let mean := base.foldl (· + ·) 0.0 / n.toFloat
       let variance := (base.foldl (fun acc v => acc + (v - mean) * (v - mean)) 0.0) / n.toFloat
-      some { latest, mean, sd := variance.sqrt, n := Int.ofNat n }
+      some { latest, on, mean, sd := variance.sqrt, n := Int.ofNat n }
 
 /-- The readings on or before `day`, within the baseline window: no future for
 a past morning, and no baseline widening with account age. -/
@@ -103,6 +104,11 @@ private def gap (date : String) : Daily := { date, value := none }
        == some 15.0
 #guard (latestAndBaseline [d "2026-08-03" 30.0, d "2026-08-01" 10.0, d "2026-08-02" 20.0]).map (·.n)
        == some 2
+
+-- And says which day's it is: after a night without the watch, the one before.
+#guard (latestAndBaseline [d "2026-08-03" 30.0, d "2026-08-01" 10.0, d "2026-08-02" 20.0]).map (·.on)
+       == some "2026-08-03"
+#guard (latestAndBaseline [d "2026-08-01" 10.0, gap "2026-08-02"]).map (·.on) == some "2026-08-01"
 
 -- A no-wear night is dropped, not counted as zero.
 #guard (latestAndBaseline [d "2026-08-01" 10.0, gap "2026-08-02", d "2026-08-03" 30.0]).map (·.mean)

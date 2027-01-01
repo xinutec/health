@@ -373,6 +373,7 @@ async fn recovery_days(
     let stat = |s: Option<&lean::Stat>| {
         s.map(|s| Stat {
             latest: s.latest,
+            latest_on: Some(s.latest_on.clone()),
             mean: s.mean,
             sd: s.sd,
             n: s.n,
@@ -385,6 +386,7 @@ async fn recovery_days(
         out.push(Recovery {
             as_of: r.as_of.clone(),
             sleep_hours: r.sleep_hours,
+            sleep_on: r.sleep_on,
             hrv: stat(r.hrv.as_ref()),
             resting_hr: stat(r.resting_hr.as_ref()),
         });

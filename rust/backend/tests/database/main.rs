@@ -6,6 +6,7 @@
 mod bus_routes;
 mod phone_gps;
 mod phone_silence;
+mod rail_tracks;
 
 use sqlx::pool::PoolConnection;
 use sqlx::{MySql, MySqlPool};

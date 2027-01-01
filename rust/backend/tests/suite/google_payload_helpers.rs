@@ -179,6 +179,39 @@ fn a_classic_sleep_keeps_awake_unmapped() {
     assert_eq!(s.efficiency, 83);
 }
 
+/// A stage Google names as nothing known is none: it has no place on the night's chart, and
+/// its name, longer than the column, would stop the sync at this night every time.
+#[test]
+fn a_stage_of_no_known_name_is_left_out_and_counted() {
+    let stage = |from: &str, to: &str, kind: &str| json!({"startTime": from, "startUtcOffset": "0s", "endTime": to, "endUtcOffset": "0s", "type": kind});
+    let pt = json!({
+        "name": "users/123/dataTypes/sleep/dataPoints/44",
+        "sleep": {
+            "type": "STAGES",
+            "metadata": {"mainSleep": true},
+            "interval": {
+                "startTime": "2026-01-01T23:00:00Z", "startUtcOffset": "0s",
+                "endTime": "2026-01-02T01:00:00Z", "endUtcOffset": "0s"
+            },
+            "stages": [
+                stage("2026-01-01T23:00:00Z", "2026-01-02T00:00:00Z", "DEEP"),
+                stage("2026-01-02T00:00:00Z", "2026-01-02T00:30:00Z", "SLEEP_STAGE_TYPE_UNSPECIFIED"),
+                stage("2026-01-02T00:30:00Z", "2026-01-02T01:00:00Z", "REM"),
+            ],
+            "summary": {"minutesAsleep": "90", "minutesAwake": "0", "minutesInSleepPeriod": "120",
+                "stagesSummary": [{"type": "DEEP", "minutes": "60"}, {"type": "REM", "minutes": "30"},
+                                  {"type": "SLEEP_STAGE_TYPE_UNSPECIFIED", "minutes": "30"}]}
+        }
+    });
+    let s = parse_sleep_point(&pt).expect("parses");
+    assert_eq!(
+        s.stages.iter().map(|x| x.stage).collect::<Vec<_>>(),
+        ["deep", "rem"]
+    );
+    assert_eq!(s.unknown_stages, 1);
+    assert_eq!((s.minutes_deep, s.minutes_rem), (Some(60), Some(30)));
+}
+
 /// A negative offset moves the wall clock back — the splice this function
 /// exists to prevent would have kept UTC.
 #[test]

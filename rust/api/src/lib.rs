@@ -76,6 +76,9 @@ pub mod v1 {
     #[serde(rename_all = "camelCase")]
     pub struct Stat {
         pub latest: f64,
+        /// The day that reading is of, `YYYY-MM-DD`: before the morning's sync, or after a
+        /// night without the watch, an earlier one than asked for.
+        pub latest_on: Option<String>,
         pub mean: f64,
         pub sd: f64,
         pub n: i64,
@@ -88,6 +91,8 @@ pub mod v1 {
         /// `YYYY-MM-DD`.
         pub as_of: String,
         pub sleep_hours: Option<f64>,
+        /// The day that sleep is of, as [`Stat::latest_on`].
+        pub sleep_on: Option<String>,
         pub hrv: Option<Stat>,
         pub resting_hr: Option<Stat>,
     }

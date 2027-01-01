@@ -646,11 +646,13 @@ pub async fn sync_sleep(
     let mut written = 0usize;
     let mut refused = 0usize;
     let mut skipped = 0usize;
+    let mut unknown_stage = 0usize;
     for pt in &points {
         let Some(s) = crate::google::health::parse_sleep_point(pt) else {
             skipped += 1;
             continue;
         };
+        unknown_stage += s.unknown_stages;
         // A revised night does not shrink by an order of magnitude: Google can
         // leave an in-progress fragment at the full night's start instant
         // (`uniq_sleep_user_start`), which would overwrite it. Ratios, not
@@ -771,7 +773,7 @@ pub async fn sync_sleep(
             .bind(user_id)
             .bind(sleep_log_id)
             .bind(&st.ts)
-            .bind(&st.stage)
+            .bind(st.stage)
             .bind(st.duration_seconds)
             .bind(&st.ts_utc)
             .execute(&mut *tx)
@@ -783,7 +785,8 @@ pub async fn sync_sleep(
     }
 
     tracing::info!(
-        "[{user_id}] google sleep: {written} session(s) from {} point(s), {skipped} unreadable, {refused} refused as stubs",
+        "[{user_id}] google sleep: {written} session(s) from {} point(s), {skipped} unreadable, {refused} refused as stubs, \
+         {unknown_stage} stage(s) of no known name",
         points.len()
     );
     Ok(written)

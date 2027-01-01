@@ -126,3 +126,35 @@ fn a_track_cut_in_halves_keeps_every_stretch() {
     assert!(halves(&track[..2]).is_none() && halves(&track[..1]).is_none());
     assert!(halves::<u32>(&[]).is_none());
 }
+
+/// A day's train rides, each with the fixes of its own time: by the mode the page shows,
+/// under its label, and also where no fix is.
+#[test]
+fn a_days_rides_are_its_labelled_trains() {
+    use backend::rail_route::rides_of;
+    use serde_json::json;
+    let fix = |ts: i64| json!({"ts": ts, "lat": 51.5, "lon": -0.1, "accuracy": 20.0});
+    let leg = |mode: &str, refined: Option<&str>, from: i64, to: i64, label: Option<&str>| json!({"mode": mode, "refinedMode": refined, "startTs": from, "endTs": to, "wayName": label});
+    let day = json!({
+        "rawFixes": [fix(90), fix(100), fix(150), fix(200), fix(210)],
+        "segments": [
+            leg("train", None, 100, 200, Some("A → B")),
+            leg("walking", None, 200, 300, Some("High Street")),
+            leg("driving", Some("train"), 300, 400, Some("B → C")),
+            leg("train", Some("driving"), 400, 500, Some("M1")),
+            leg("train", None, 500, 600, None),
+        ],
+    });
+    let rides: Vec<(String, Vec<i64>)> = rides_of(&day)
+        .into_iter()
+        .map(|r| (r.key, r.fixes.iter().map(|f| f.ts).collect()))
+        .collect();
+    assert_eq!(
+        rides,
+        [
+            ("A → B".to_string(), vec![100, 150, 200]),
+            ("B → C".to_string(), vec![])
+        ]
+    );
+    assert!(rides_of(&json!({})).is_empty());
+}

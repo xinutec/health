@@ -706,6 +706,7 @@ private def opRecoveryAsOf (j : Json) : Json :=
       | some v =>
         Json.mkObj
           [ ("latestBits", Json.str (toString v.latest.toBits))
+          , ("latestOn", Json.str v.on)
           , ("meanBits", Json.str (toString v.mean.toBits))
           , ("sdBits", Json.str (toString v.sd.toBits))
           , ("n", Json.num v.n) ]
@@ -715,6 +716,9 @@ private def opRecoveryAsOf (j : Json) : Json :=
       , ("sleepHoursBits", match sleep with
           | none => Json.null
           | some v => Json.str (toString v.latest.toBits))
+      , ("sleepOn", match sleep with
+          | none => Json.null
+          | some v => Json.str v.on)
       , ("hrv", statJson (statOf "hrv"))
       , ("restingHr", statJson (statOf "rhr")) ]
   | none => err "recoveryAsOf: day required"

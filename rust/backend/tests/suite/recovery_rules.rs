@@ -132,3 +132,23 @@ fn the_deviation_is_over_the_days_observed() {
     assert_eq!(hrv.sd, 5.0, "n-1 would give 7.07…");
     assert_eq!(hrv.n, 2);
 }
+
+/// Before the morning's sync, or after a night without the watch, the newest reading is an
+/// older day's, and says so.
+#[test]
+fn a_reading_names_the_day_it_is_of() {
+    init();
+    let r = lean::recovery_as_of(
+        "2026-08-22",
+        &s(&[("2026-08-21", Some(50.0)), ("2026-08-22", Some(60.0))]),
+        &s(&[("2026-08-21", Some(55.0)), ("2026-08-22", None)]),
+        &s(&[("2026-08-20", Some(7.5))]),
+    )
+    .expect("recovery");
+    assert_eq!(r.hrv.expect("hrv").latest_on, "2026-08-22");
+    assert_eq!(
+        r.resting_hr.expect("resting heart rate").latest_on,
+        "2026-08-21"
+    );
+    assert_eq!(r.sleep_on.as_deref(), Some("2026-08-20"));
+}

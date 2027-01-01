@@ -877,9 +877,10 @@ pub fn pending_ttl_ms() -> Result<i64> {
     Ok(w.value)
 }
 
-/// One metric's latest reading and the baseline behind it.
+/// One metric's latest reading, the day it is of, and the baseline behind it.
 pub struct Stat {
     pub latest: f64,
+    pub latest_on: String,
     pub mean: f64,
     pub sd: f64,
     pub n: i64,
@@ -889,6 +890,8 @@ pub struct Stat {
 pub struct RecoveryAsOf {
     pub as_of: String,
     pub sleep_hours: Option<f64>,
+    /// The day that sleep is of.
+    pub sleep_on: Option<String>,
     pub hrv: Option<Stat>,
     pub resting_hr: Option<Stat>,
 }
@@ -948,6 +951,8 @@ pub fn recovery_as_of(
     struct WireStat {
         #[serde(rename = "latestBits")]
         latest_bits: String,
+        #[serde(rename = "latestOn")]
+        latest_on: String,
         #[serde(rename = "meanBits")]
         mean_bits: String,
         #[serde(rename = "sdBits")]
@@ -960,6 +965,8 @@ pub fn recovery_as_of(
         as_of: String,
         #[serde(rename = "sleepHoursBits")]
         sleep_hours_bits: Option<String>,
+        #[serde(rename = "sleepOn")]
+        sleep_on: Option<String>,
         hrv: Option<WireStat>,
         #[serde(rename = "restingHr")]
         resting_hr: Option<WireStat>,
@@ -980,6 +987,7 @@ pub fn recovery_as_of(
             None => Ok(None),
             Some(s) => Ok(Some(Stat {
                 latest: f64_from_bits_str(&s.latest_bits)?,
+                latest_on: s.latest_on,
                 mean: f64_from_bits_str(&s.mean_bits)?,
                 sd: f64_from_bits_str(&s.sd_bits)?,
                 n: s.n,
@@ -993,6 +1001,7 @@ pub fn recovery_as_of(
             .as_deref()
             .map(f64_from_bits_str)
             .transpose()?,
+        sleep_on: w.sleep_on,
         hrv: stat(w.hrv)?,
         resting_hr: stat(w.resting_hr)?,
     })

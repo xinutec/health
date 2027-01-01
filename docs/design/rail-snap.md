@@ -91,9 +91,13 @@ request path. So the geometry is computed offline:
   every day that route appears. It is a pure cache: recomputable, no
   incremental accumulator.
 - **`refresh-rail-routes`** CLI — walks a recent window of days
-  (default 21), resolves each distinct route's geometry, and rebuilds
-  the table transactionally. Runs daily in the `health-rail-refresh`
+  (default 21), resolves each distinct route's geometry, and upserts
+  them transactionally. Runs daily in the `health-rail-refresh`
   CronJob. The window is short on purpose: each of its days is folded.
+  An older day has its turn once in fourteen nights
+  (`rail_route::older_days`) and gives only the rides without a track:
+  a new decoder version named them anew, or their rails came into the
+  mirror since.
 - **Corridor** (`rail_route::network`) — the rails are read from the
   label's boarding station, through the ride's fixes, to its alighting
   one: on a two-fix tube ride no fix comes near either, and one all under
@@ -101,7 +105,8 @@ request path. So the geometry is computed offline:
   fixes the read reaches half their distance to either side, as far as a
   line that turns a right angle between them can run. An area the mirror
   does not hold is a hole in the network that is not on the ground: it is
-  queued for `extract-osm`, and the route is tried again the next night.
+  queued for `extract-osm`, and the route is tried again the next night, an
+  older day's with its next turn.
 - **Request path** — `annotateSnappedPaths` in the velocity pipeline
   does one indexed lookup into `rail_route_cache` and interpolates the
   segment's time window onto the cached geometry. A route not yet

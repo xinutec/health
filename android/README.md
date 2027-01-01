@@ -33,13 +33,14 @@ nix develop ~/Code/recall#android --command ./gradlew :app:assembleDebug
 # → app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Install onto a phone over WiFi (Pixel 9 is at `192.168.1.133:5555`):
+Install onto the phone over WiFi (`scripts/webview-inspect.py` has its address):
 
 ```sh
 ADB="$ANDROID_HOME/platform-tools/adb"   # inside the nix shell above
-"$ADB" connect 192.168.1.133:5555
-"$ADB" -s 192.168.1.133:5555 install -r app/build/outputs/apk/debug/app-debug.apk
-"$ADB" -s 192.168.1.133:5555 shell am start -n org.xinutec.health/.MainActivity
+PHONE=192.168.1.222:5555
+"$ADB" connect "$PHONE"
+"$ADB" -s "$PHONE" install -r app/build/outputs/apk/debug/app-debug.apk
+"$ADB" -s "$PHONE" shell am start -n org.xinutec.health/.MainActivity
 ```
 
 The APK is signed with the auto-generated debug key — fine for sideloading, the

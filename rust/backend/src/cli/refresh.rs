@@ -645,15 +645,32 @@ pub(crate) async fn refresh_rail_routes(
         std::collections::BTreeMap::new();
     // Counted so an empty result can be told apart from a broken one.
     let (mut days_attempted, mut days_failed) = (0u32, 0u32);
+    // The labels that have a track.
+    let drawn: std::collections::HashSet<String> =
+        sqlx::query_scalar("SELECT route_key FROM rail_route_cache")
+            .fetch_all(&pool)
+            .await
+            .context("reading the labels of rail_route_cache")?
+            .into_iter()
+            .collect();
 
     for user_id in &users {
         let tz = backend::sync_state::home_tz(&pool, user_id).await?;
         eprintln!("[{user_id}] scanning {window_days}-day window (tz={tz})");
 
-        for offset in 0..=window_days {
-            let date = (chrono::Utc::now() - chrono::Duration::days(offset))
-                .format("%Y-%m-%d")
-                .to_string();
+        // An older day gives only the rides that have no track; the window's give all.
+        let today = chrono::Utc::now().date_naive();
+        let window = (0..=window_days).map(|k| (today - chrono::Duration::days(k)).to_string());
+        let from = today - chrono::Duration::days(window_days);
+        let older = backend::rail_route::older_days(&pool, user_id, from, today).await?;
+        eprintln!(
+            "[{user_id}] and {} older day(s) for rides without a track",
+            older.len()
+        );
+        for (date, all) in window
+            .map(|d| (d, true))
+            .chain(older.into_iter().map(|d| (d, false)))
+        {
             // A day that will not compute is skipped with a warning: the
             // pooled corridor is a union over many days and degrades
             // gracefully.
@@ -666,61 +683,19 @@ pub(crate) async fn refresh_rail_routes(
                     continue;
                 }
             };
-            let empty = Vec::new();
-            let segments = result
-                .get("segments")
-                .and_then(serde_json::Value::as_array)
-                .unwrap_or(&empty);
-            // The cleaned fixes, not the Kalman `points`: its constant-velocity
-            // model overshoots a curve at speed (median 43-94 m off the line,
-            // p90 to 343 m, on 300 km/h rides).
-            let points = result
-                .get("rawFixes")
-                .and_then(serde_json::Value::as_array)
-                .unwrap_or(&empty);
-
-            for seg in segments {
-                // `refinedMode`, else `mode`.
-                let mode = seg
-                    .get("refinedMode")
-                    .and_then(serde_json::Value::as_str)
-                    .or_else(|| seg.get("mode").and_then(serde_json::Value::as_str))
-                    .unwrap_or("");
-                if mode != "train" {
+            for ride in backend::rail_route::rides_of(&result) {
+                if !all && drawn.contains(&ride.key) {
                     continue;
                 }
-                let Some(way_name) = seg.get("wayName").and_then(serde_json::Value::as_str) else {
-                    continue;
-                };
-                let (Some(s), Some(e)) = (
-                    seg.get("startTs").and_then(serde_json::Value::as_f64),
-                    seg.get("endTs").and_then(serde_json::Value::as_f64),
-                ) else {
-                    continue;
-                };
-                // Kept without a fix too: it is drawn by its stations.
-                let in_win: Vec<backend::head::Fix> = points
-                    .iter()
-                    .filter_map(|p| {
-                        let ts = p.get("ts")?.as_i64()?;
-                        let t = ts as f64;
-                        (t >= s && t <= e).then_some(())?;
-                        Some(backend::head::Fix {
-                            ts,
-                            lat: p.get("lat")?.as_f64()?,
-                            lon: p.get("lon")?.as_f64()?,
-                            accuracy: p.get("accuracy").and_then(serde_json::Value::as_f64),
-                        })
-                    })
-                    .collect();
                 by_route
-                    .entry(way_name.to_string())
-                    .and_modify(|a| a.rides.push(in_win.clone()))
-                    .or_insert(RouteAcc {
-                        rides: vec![in_win],
-                        start_ts: s,
-                        end_ts: e,
-                    });
+                    .entry(ride.key)
+                    .or_insert_with(|| RouteAcc {
+                        rides: Vec::new(),
+                        start_ts: ride.start_ts,
+                        end_ts: ride.end_ts,
+                    })
+                    .rides
+                    .push(ride.fixes);
             }
         }
     }

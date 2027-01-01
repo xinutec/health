@@ -8,7 +8,7 @@ debug builds (MainActivity: setWebContentsDebuggingEnabled), which exposes a
 it and drives CDP against the live dashboard — the same capability as
 `cdp-inspect.py`, but for the phone's WebView instead of the Mac's Chrome.
 
-The device is picked by MODEL (Pixel 9), never by IP — DHCP/VPN drift the
+The device is picked by MODEL (`DEFAULT_MODEL`), never by IP — DHCP/VPN drift the
 address, and a Pixel 5 is often also adb-connected. Pass --device to override.
 
 Usage (from repo root or anywhere):
@@ -19,7 +19,7 @@ Usage (from repo root or anywhere):
   scripts/webview-inspect.py net [secs]          # stream network requests/responses (default 30s)
 
 Options:
-  --device <ip:port|serial>   target device (default: auto-pick the Pixel 9)
+  --device <ip:port|serial>   target device (default: auto-pick `DEFAULT_MODEL`)
   --package <id>              app package (default: org.xinutec.health)
   --match <substr>           page URL substring to attach to (default: health.xinutec.org)
   --port <n>                 local forward port (default: 9333)
@@ -37,10 +37,10 @@ from websocket import create_connection
 
 DEFAULT_PACKAGE = "org.xinutec.health"
 DEFAULT_MATCH = "health.xinutec.org"
-DEFAULT_MODEL = "Pixel 9"
+DEFAULT_MODEL = "Pixel 11"
 # Endpoints to probe when auto-picking: persistent tcpip :5555 on the VPN IP
 # (stable) then the LAN DHCP reservation.
-CANDIDATE_ENDPOINTS = ["10.100.0.12:5555", "192.168.1.133:5555"]
+CANDIDATE_ENDPOINTS = ["10.100.0.19:5555", "192.168.1.222:5555"]
 
 
 def adb(*args, device=None):
