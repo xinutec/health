@@ -366,7 +366,8 @@ async fn recovery_days(
     from: &str,
     to: &str,
 ) -> anyhow::Result<Vec<Recovery>> {
-    let floor = lean::earliest_visible(from, 28, None)?
+    // The day itself is the 29th.
+    let floor = lean::earliest_visible(from, 29, None)?
         .ok_or_else(|| anyhow::anyhow!("could not compute the baseline floor"))?;
     let (hrv, rhr, sleep) = load_recovery(st, user, &floor).await?;
     let stat = |s: Option<&lean::Stat>| {

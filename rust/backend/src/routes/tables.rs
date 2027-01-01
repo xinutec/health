@@ -73,11 +73,12 @@ pub fn js_number(s: &str) -> f64 {
     }
 }
 
-/// The `date >= ?` bound for a days-back read. `None` means reject the request.
+/// The `date >= ?` bound for a read of so many days, today the last of them. `None`
+/// means reject the request.
 ///
 /// ⚠ Both rules here are Lean's, and the second is a security boundary:
-/// `earliestVisible` takes the later of `today - days` and the share window's
-/// start, so a recipient cannot widen their view by asking for more days.
+/// `earliestVisible` takes the later of the first of these days and the share
+/// window's start, so a recipient cannot widen their view by asking for more days.
 fn since_date(session: &UserSession, raw: Option<&str>) -> Result<Option<String>> {
     let Some(days) = lean::validate_days(raw.map(js_number))? else {
         return Ok(None);

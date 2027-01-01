@@ -555,6 +555,30 @@ test("rest heart rate: the ? opens its explanation as a bottom sheet @ phone wid
 	await expect(help).toBeVisible();
 });
 
+test("Trends tab — the charts fit again once the phone is turned back", async ({ page }) => {
+	const upright = page.viewportSize()!;
+	const rightmost = () =>
+		page.locator("canvas:visible").evaluateAll((all) => Math.max(...all.map((c) => c.getBoundingClientRect().right)));
+	await mockApi(page);
+	await page.goto("/?tab=trends");
+	await expect(page.locator("canvas:visible")).toHaveCount(8);
+	await page.setViewportSize({ width: upright.height, height: upright.width });
+	await expect.poll(rightmost).toBeGreaterThan(upright.width);
+	await page.setViewportSize(upright);
+	await expect.poll(rightmost).toBeLessThanOrEqual(upright.width);
+});
+
+// A finger on the map moves the map: a screen it fills cannot be scrolled.
+test("Map tab — leaves room around the map on a phone on its side", async ({ page }) => {
+	const upright = page.viewportSize()!;
+	await page.setViewportSize({ width: upright.height, height: upright.width });
+	await mockApi(page);
+	await page.route(/tile\.openstreetmap\.org/, (r) => r.abort());
+	await page.goto("/?tab=map");
+	const map = await page.locator(".leaflet-container").boundingBox();
+	expect(map?.height).toBeLessThanOrEqual(upright.width * 0.75);
+});
+
 test("dashboard Trends tab — charts must not overflow the phone width", async ({ page }, testInfo) => {
 	await mockApi(page);
 	await page.goto("/");

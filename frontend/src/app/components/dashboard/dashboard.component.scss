@@ -92,12 +92,14 @@
 }
 .charts-row {
 	display: grid;
-	grid-template-columns: 1fr 1fr;
+	/* A bare 1fr is never narrower than its canvas, which then keeps the width
+	 * it had when the phone lay on its side. */
+	grid-template-columns: repeat(2, minmax(0, 1fr));
 	gap: 16px;
 	margin-bottom: 16px;
 }
 @media (max-width: 900px) {
-	.charts-row { grid-template-columns: 1fr; }
+	.charts-row { grid-template-columns: minmax(0, 1fr); }
 	.tab-content { padding: 16px; }
 }
 .perf-panel {

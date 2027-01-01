@@ -1,5 +1,6 @@
 .map-canvas {
-	height: 420px;
+	/* A finger on the map moves the map, so some page stays beside it to scroll by. */
+	height: min(420px, 70dvh);
 	width: 100%;
 	margin-top: 8px;
 	border-radius: 8px;

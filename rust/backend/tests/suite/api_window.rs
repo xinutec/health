@@ -46,13 +46,13 @@ fn the_owner_is_bounded_only_by_days() {
         lean::earliest_visible("2026-08-22", 30, None)
             .unwrap()
             .as_deref(),
-        Some("2026-07-23")
+        Some("2026-07-24")
     );
     assert_eq!(
         lean::earliest_visible("2026-08-22", 365, None)
             .unwrap()
             .as_deref(),
-        Some("2025-08-22")
+        Some("2025-08-23")
     );
 }
 
@@ -81,13 +81,13 @@ fn a_share_window_caps_a_wide_read_and_does_not_widen_a_narrow_one() {
         lean::earliest_visible("2026-08-22", 7, from)
             .unwrap()
             .as_deref(),
-        Some("2026-08-15")
+        Some("2026-08-16")
     );
     assert_eq!(
         lean::earliest_visible("2026-08-22", 1, from)
             .unwrap()
             .as_deref(),
-        Some("2026-08-21")
+        Some("2026-08-22")
     );
 }
 
@@ -96,12 +96,12 @@ fn the_day_arithmetic_rolls_months_years_and_a_leap_day() {
     lean::init().expect("the Lean runtime must start");
     let at = |today: &str, days: i64| lean::earliest_visible(today, days, None).unwrap();
 
-    assert_eq!(at("2026-03-01", 1).as_deref(), Some("2026-02-28"));
-    assert_eq!(at("2026-01-01", 1).as_deref(), Some("2025-12-31"));
-    assert_eq!(at("2026-03-01", 60).as_deref(), Some("2025-12-31"));
+    assert_eq!(at("2026-03-01", 2).as_deref(), Some("2026-02-28"));
+    assert_eq!(at("2026-01-01", 2).as_deref(), Some("2025-12-31"));
+    assert_eq!(at("2026-03-01", 61).as_deref(), Some("2025-12-31"));
     // 2024 is a leap year: the day before 1 March is the 29th.
-    assert_eq!(at("2024-03-01", 1).as_deref(), Some("2024-02-29"));
-    assert_eq!(at("2024-03-01", 2).as_deref(), Some("2024-02-28"));
+    assert_eq!(at("2024-03-01", 2).as_deref(), Some("2024-02-29"));
+    assert_eq!(at("2024-03-01", 3).as_deref(), Some("2024-02-28"));
     // An unparseable date is refused rather than becoming an epoch.
     assert_eq!(at("not-a-date", 1), None);
 }

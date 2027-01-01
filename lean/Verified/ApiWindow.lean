@@ -1,4 +1,4 @@
-import Verified.Civil
+import Verified.Share
 /-!
 # How far back an API read may see
 
@@ -7,8 +7,10 @@ clamped: `days=400` is an error, not a year. Only an absent parameter defaults;
 `""` reads as `0` and fails, so a host treating empty as absent would turn a
 rejection into a 30-day read.
 
-⚠ The share window caps the read: `sinceDateForSession` takes the later of
-`today - days` and the share's `from`. Backwards, a recipient gets the owner's
+So many days are the days of a share of as many: today is the last of them.
+
+⚠ The share window caps the read: `earliestVisible` takes the later of the first
+of these days and the share's `from`. Backwards, a recipient gets the owner's
 whole history in a normal-looking response.
 
 Pure and total. UNPROVEN; the `#guard`s pin its answers.
@@ -33,18 +35,13 @@ def validateDays (v : Option Float) : Option Int :=
       let n := x.toInt64.toInt
       if n < DAYS_MIN || n > DAYS_MAX then none else some n
 
-/-- `today - days` through the civil calendar (months, years, leap days), or
-`none` when `today` does not parse. -/
+/-- The first of `days` days of which `today` is the last, or `none` when `today`
+does not parse. -/
 def sinceDate (today : String) (days : Int) : Option String :=
-  match Verified.Civil.parseDate today with
-  | none => none
-  | some (y, m, d) =>
-    let z := Verified.Civil.daysFromCivil y m d
-    let (y', m', d') := Verified.Civil.civilFromDays (z - days)
-    some (Verified.Civil.formatDate y' m' d')
+  (Verified.Share.shareableDateRange today days).map (·.1)
 
-/-- The earliest date this request may see: the later of `today - days` and the
-share's start (`none` for the owner). String comparison is chronological for
+/-- The earliest date this request may see: the later of the first of its days and
+the share's start (`none` for the owner). String comparison is chronological for
 `YYYY-MM-DD`, as in `Verified.Share.dateInShareWindow`. -/
 def earliestVisible (today : String) (days : Int) (shareFrom : Option String) : Option String :=
   match sinceDate today days with
@@ -72,25 +69,25 @@ def earliestVisible (today : String) (days : Int) (shareFrom : Option String) : 
 #guard validateDays (some (0.0 / 0.0)) == none
 #guard validateDays (some 0.0) == none
 
--- Plain subtraction, then the rollovers `Date.setDate` handles.
-#guard sinceDate "2026-08-22" 1 == some "2026-08-21"
-#guard sinceDate "2026-08-22" 30 == some "2026-07-23"
-#guard sinceDate "2026-08-22" 365 == some "2025-08-22"
-#guard sinceDate "2026-03-01" 1 == some "2026-02-28"
-#guard sinceDate "2026-01-01" 1 == some "2025-12-31"
-#guard sinceDate "2026-03-01" 60 == some "2025-12-31"
--- A leap day. 2024 is a leap year, so the day before 1 March is 29 February.
-#guard sinceDate "2024-03-01" 1 == some "2024-02-29"
-#guard sinceDate "2024-03-01" 2 == some "2024-02-28"
+-- One day is today; a week ends today.
+#guard sinceDate "2026-08-22" 1 == some "2026-08-22"
+#guard sinceDate "2026-08-22" 7 == some "2026-08-16"
+#guard sinceDate "2026-08-22" 365 == some "2025-08-23"
+-- Over the ends of months and years, and a leap day.
+#guard sinceDate "2026-03-01" 2 == some "2026-02-28"
+#guard sinceDate "2026-01-01" 2 == some "2025-12-31"
+#guard sinceDate "2026-03-01" 61 == some "2025-12-31"
+#guard sinceDate "2024-03-01" 2 == some "2024-02-29"
+#guard sinceDate "2024-03-01" 3 == some "2024-02-28"
 #guard sinceDate "not-a-date" 1 == none
 
 -- The owner is bounded only by `days`.
-#guard earliestVisible "2026-08-22" 30 none == some "2026-07-23"
+#guard earliestVisible "2026-08-22" 30 none == some "2026-07-24"
 -- A share recipient asking for a wide window gets their own start instead.
 #guard earliestVisible "2026-08-22" 365 (some "2026-08-11") == some "2026-08-11"
 #guard earliestVisible "2026-08-22" 30 (some "2026-08-11") == some "2026-08-11"
 -- …and a narrow request is not widened to the share's start.
-#guard earliestVisible "2026-08-22" 7 (some "2026-08-11") == some "2026-08-15"
-#guard earliestVisible "2026-08-22" 1 (some "2026-08-11") == some "2026-08-21"
+#guard earliestVisible "2026-08-22" 7 (some "2026-08-11") == some "2026-08-16"
+#guard earliestVisible "2026-08-22" 1 (some "2026-08-11") == some "2026-08-22"
 
 end Verified.ApiWindow
