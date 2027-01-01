@@ -23,7 +23,6 @@ import Verified.Geo.OsmRouteMembers
 import Verified.Geo.OsmMirrorRefresh
 import Verified.Geo.OsmRailStops
 import Verified.Geo.OsmBusRoutes
-import Verified.Geo.OverpassBreaker
 import Verified.Geo.FocusMining
 import Verified.Hsmm.RouteGraph
 import Verified.Session
@@ -339,6 +338,15 @@ private def opOwntracksConfig (j : Json) : Json :=
     , ("moveModeLocatorInterval", match interval with
         | none => Json.null
         | some i => Json.num i) ]
+
+private def opPhoneSilentSince (j : Json) : Json :=
+  match int? j "last", int? j "now" with
+  | some last, some now =>
+    Json.mkObj [("value",
+      match Verified.Owntracks.silentSince last now with
+      | none => Json.null
+      | some s => Json.num s)]
+  | _, _ => err "phoneSilentSince: last, now required"
 
 -- The two halves of `stationsOnLine`, with the indexed `name IN (…)` fetch in
 -- the host between them: a `LIKE '%base%'` scans every railway row (~28 s a
@@ -916,7 +924,7 @@ private def opFormatIso (j : Json) : Json :=
     Json.mkObj [("value", Json.str (Verified.RowShape.formatDateTimeIso y m d h mi s ms))]
   | _ => err "formatIso: parts must be [y,m,d] or [y,m,d,h,mi,s,ms]"
 
--- The two Overpass mirrors' whole judgement (region, tiles, relations,
+-- The two route mirrors' whole judgement (region, tiles, relations,
 -- whether a run may write); the shell does HTTP and SQL. The raw response
 -- comes in here, so there is one definition of an element.
 private def opMirrorRegion (j : Json) : Json :=
@@ -953,7 +961,7 @@ private def opMirrorRegion (j : Json) : Json :=
           , ("tiles", Json.arr (tiles.map boxJson)) ])])
   match run with | .ok v => v | .error e => err e
 
--- One tile's Overpass response, parsed and filtered. `mode` picks the arm;
+-- One tile's answer, parsed and filtered. `mode` picks the arm;
 -- the two arms disagree about `ref` and about which tile's copy wins, and
 -- both disagreements are deliberate (see the module notes).
 private def opExtractRoutes (j : Json) : Json :=
@@ -1018,16 +1026,6 @@ private def opExtractRoutes (j : Json) : Json :=
     | _ => throw "extractRoutes: mode must be \"rail\" or \"bus\""
   match run with | .ok v => v | .error e => err e
 
--- The Overpass QL for one tile. Coordinates arrive already rendered — see
--- `buildRailStopsOverpassQuery`.
-private def opOverpassQuery (j : Json) : Json :=
-  match str? j "mode", str? j "minLat", str? j "minLon", str? j "maxLat", str? j "maxLon" with
-  | some "rail", some a, some b, some c, some d =>
-    Json.mkObj [("value", Json.str (Verified.Geo.OsmRailStops.buildRailStopsOverpassQuery a b c d))]
-  | some "bus", some a, some b, some c, some d =>
-    Json.mkObj [("value", Json.str (Verified.Geo.OsmBusRoutes.buildBusRouteOverpassQuery a b c d))]
-  | _, _, _, _, _ => err "overpassQuery: mode and four rendered coordinates required"
-
 -- Is too much of a route mirror's area stale? Asked after the write: the
 -- tiles that answered are already stored, so this decides only whether the
 -- run fails (`Verified.Geo.OsmMirrorRefresh`).
@@ -1039,31 +1037,6 @@ private def opMirrorStaleness (j : Json) : Json :=
     Json.mkObj [("value", Json.mkObj
       [("refusal", match refusal with | some why => Json.str why | none => Json.null)])]
   | _, _, _, _ => err "mirrorStaleness: existing, staleTiles, tilesTotal and staleDays are required"
-
--- The circuit breaker, one step at a time. The clock is the shell's; the
--- decision is not.
-private def opBreaker (j : Json) : Json :=
-  let stOf : Except String Verified.Geo.OverpassBreaker.State := do
-    let s ← j.getObjVal? "state"
-    let fs ← (← (← s.getObjVal? "failures").getArr?).mapM (fun v =>
-      match v.getNat? with | .ok n => pure n | .error _ => throw "breaker: a failure stamp is not a Nat")
-    match (← s.getObjVal? "openUntilMs").getNat? with
-    | .ok o => pure { failures := fs, openUntilMs := o }
-    | .error _ => throw "breaker: openUntilMs is not a Nat"
-  let run : Except String Json := do
-    let st ← stOf
-    let now ← match (← j.getObjVal? "nowMs").getNat? with
-      | .ok n => pure n | .error _ => throw "breaker: nowMs is not a Nat"
-    let next := match str? j "event" with
-      | some "failure" => Verified.Geo.OverpassBreaker.recordFailure st now
-      | some "success" => Verified.Geo.OverpassBreaker.recordSuccess st now
-      | _ => st
-    pure (Json.mkObj [("value", Json.mkObj
-      [ ("open", Json.bool (Verified.Geo.OverpassBreaker.isOpen next now))
-      , ("state", Json.mkObj
-          [ ("failures", Json.arr (next.failures.map (fun t => Json.num (t : Nat))))
-          , ("openUntilMs", Json.num next.openUntilMs) ]) ])])
-  match run with | .ok v => v | .error e => err e
 
 /-- Each op by its wire name. -/
 private def ops : Std.HashMap String (Json → Json) := Std.HashMap.ofList [
@@ -1082,6 +1055,7 @@ private def ops : Std.HashMap String (Json → Json) := Std.HashMap.ofList [
   ("sessionTtlMs", opSessionTtlMs),
   ("nextDay", opNextDay),
   ("owntracksConfig", opOwntracksConfig),
+  ("phoneSilentSince", opPhoneSilentSince),
   ("lineNamesMatching", opLineNamesMatching),
   ("filterStationsByLineProximity", opFilterStationsByLineProximity),
   ("presenceRow", opPresenceRow),
@@ -1115,9 +1089,7 @@ private def ops : Std.HashMap String (Json → Json) := Std.HashMap.ofList [
   ("formatIso", opFormatIso),
   ("mirrorRegion", opMirrorRegion),
   ("extractRoutes", opExtractRoutes),
-  ("overpassQuery", opOverpassQuery),
-  ("mirrorStaleness", opMirrorStaleness),
-  ("breaker", opBreaker) ]
+  ("mirrorStaleness", opMirrorStaleness) ]
 
 def dispatch (j : Json) : Json :=
   match str? j "op" with

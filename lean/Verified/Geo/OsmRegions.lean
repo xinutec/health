@@ -1,7 +1,7 @@
 /-!
 # Where to mirror: regions, the home metro, and its tiles
 
-The Overpass mirrors (`refresh-rail-stops`, `refresh-bus-routes`) cluster recent
+The route mirrors (`refresh-rail-stops`, `refresh-bus-routes`) cluster recent
 focus places into metropolitan regions, take the largest, bound it and tile it.
 One box around places on several continents would tile oceans.
 

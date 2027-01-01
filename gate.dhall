@@ -251,7 +251,38 @@ in  { name = "health"
                   , "rust/Cargo.toml"
                   , "--workspace"
                   , "-E"
-                  , "not (binary(=corpus_gate) | binary(=hsmm_decode_corpus))"
+                  , "not (binary(=corpus_gate) | binary(=hsmm_decode_corpus) | binary(=database))"
+                  ]
+            , timeout_s = 1800
+            }
+          , G.Check::{
+            , {-  The SQL that is itself a rule (what the route mirror keeps of a changed
+                  route), against a throwaway MariaDB. Without one these tests fail
+                  rather than skip.
+              -}
+              name = "database tests (against a real MariaDB)"
+            , argv =
+                G.withTestDb
+                  "../"
+                  [ "--database"
+                  , "health"
+                  , "--user"
+                  , "health"
+                  , "--password"
+                  , "health"
+                  , "--url-env"
+                  , "HEALTH_TEST_DATABASE_URL"
+                  , "--"
+                  , "scripts/dev"
+                  , "cargo"
+                  , "nextest"
+                  , "run"
+                  , "--manifest-path"
+                  , "rust/Cargo.toml"
+                  , "-p"
+                  , "backend"
+                  , "--test"
+                  , "database"
                   ]
             , timeout_s = 1800
             }

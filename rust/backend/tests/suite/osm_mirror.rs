@@ -1,10 +1,10 @@
-//! The base mirror's write half: bucketing, box sizing and the query. A bucket
+//! The base mirror's write half: bucketing, box sizing and the filters. A bucket
 //! disagreeing with existing rows fills the mirror with rows the reader's
 //! `feature_type` filter never selects.
 
 use backend::osm_mirror::{
-    BUCKETS, Bbox, bucket_of, features_from_body, fetch_bbox_around, half_width_for,
-    overpass_query, parse_queue_key, queue_key, queue_kind,
+    BUCKETS, Element, Feature, LatLon, OsmId, bucket_of, fetch_bbox_around, half_width_for,
+    parse_element, parse_queue_key, queue_key, queue_kind, tag_filters,
 };
 use serde_json::json;
 
@@ -12,15 +12,36 @@ use serde_json::json;
 fn venue() -> Vec<(String, Vec<String>)> {
     backend::lean::venue_tags().expect("lean answers venuetags")
 }
-/// Through the answer the drain parses, so the typed element is what is tested.
-fn parse(el: &serde_json::Value) -> Option<backend::osm_mirror::Feature> {
-    let body = json!({ "elements": [el] }).to_string();
-    let mut fs = features_from_body(&body, &venue()).expect("a well-formed answer");
-    assert!(fs.len() <= 1);
-    fs.pop()
+/// An element written as JSON, as the extract reader would give it.
+fn parse(el: &serde_json::Value) -> Option<Feature> {
+    let number = |v: &serde_json::Value, k: &str| v[k].as_f64();
+    parse_element(
+        &Element {
+            kind: el["type"].as_str().map(str::to_string),
+            id: el["id"].as_i64().map(OsmId),
+            lat: number(el, "lat"),
+            lon: number(el, "lon"),
+            tags: el["tags"].as_object().cloned().unwrap_or_default(),
+            geometry: el["geometry"].as_array().map(|g| {
+                g.iter()
+                    .map(|v| {
+                        Some(LatLon {
+                            lat: number(v, "lat")?,
+                            lon: number(v, "lon")?,
+                        })
+                    })
+                    .collect()
+            }),
+        },
+        &venue(),
+    )
 }
-fn query(bucket: &str, bbox: &Bbox) -> anyhow::Result<String> {
-    overpass_query(bucket, bbox, &venue())
+/// Does the bucket's fetch ask for a way with these tags?
+fn asks_for(bucket: &str, tags: &serde_json::Value) -> bool {
+    tag_filters(bucket, &venue())
+        .expect("a known bucket")
+        .iter()
+        .any(|f| f.matches("way", |k| tags.get(k).and_then(serde_json::Value::as_str)))
 }
 
 /// The precedence is the rule. A way carrying both tags buckets under the
@@ -85,17 +106,11 @@ fn a_named_hotel_building_is_a_landmark() {
     }
     // …and the landmark fetch asks for them, or a box fetched for places
     // would never hold one.
-    let q = query(
+    assert!(asks_for(
         "landmark",
-        &Bbox {
-            min_lat: 43.0,
-            min_lon: -2.0,
-            max_lat: 43.5,
-            max_lon: -1.5,
-        },
-    )
-    .expect("landmark query");
-    assert!(q.contains(r#"way["building"~"^(hotel)$"]["name"]"#), "{q}");
+        &json!({"building": "hotel", "name": "The Hotel"})
+    ));
+    assert!(!asks_for("landmark", &json!({"building": "hotel"})));
 }
 
 /// A named beach is a place (La Concha): `natural=` is no venue rule, so
@@ -115,17 +130,11 @@ fn a_named_beach_is_a_landmark() {
     );
     assert!(parse(&el(json!({"natural": "beach"}))).is_none());
     assert!(parse(&el(json!({"natural": "wood", "name": "A Wood"}))).is_none());
-    let q = query(
+    assert!(asks_for(
         "landmark",
-        &Bbox {
-            min_lat: 43.0,
-            min_lon: -2.0,
-            max_lat: 43.5,
-            max_lon: -1.5,
-        },
-    )
-    .expect("landmark query");
-    assert!(q.contains(r#"way["natural"~"^(beach)$"]["name"]"#), "{q}");
+        &json!({"natural": "beach", "name": "La Concha"})
+    ));
+    assert!(!asks_for("landmark", &json!({"natural": "beach"})));
 }
 
 /// Nodes only. A way tagged `highway=bus_stop` is not a stop, and letting one
@@ -173,7 +182,7 @@ fn wkt_is_written_longitude_first() {
     );
 }
 
-/// An element with no tag we bucket is not an error — Overpass returns plenty.
+/// An element with no tag we bucket is not an error.
 #[test]
 fn an_untagged_element_is_skipped_rather_than_failing() {
     assert_eq!(
@@ -186,33 +195,14 @@ fn an_untagged_element_is_skipped_rather_than_failing() {
     );
 }
 
-/// Overpass writes `(south, west, north, east)` — the opposite pairing from
-/// the WKT three functions away in the same module.
 #[test]
-fn the_query_bbox_is_south_west_north_east() {
-    let b = Bbox {
-        min_lat: 51.0,
-        max_lat: 52.0,
-        min_lon: -1.0,
-        max_lon: 1.0,
-    };
-    let q = query("highway", &b).expect("a known bucket");
-    assert!(q.contains("(51,-1,52,1)"), "{q}");
-    assert!(q.starts_with("[out:json][timeout:25];"), "{q}");
-    assert!(q.trim_end().ends_with("out tags geom;"), "{q}");
-}
-
-#[test]
-fn an_unknown_bucket_has_no_query_rather_than_an_empty_one() {
-    let b = Bbox {
-        min_lat: 51.0,
-        max_lat: 52.0,
-        min_lon: -1.0,
-        max_lon: 1.0,
-    };
-    assert!(query("not_a_bucket", &b).is_err());
+fn every_bucket_has_its_filters_and_no_other_name_has() {
+    assert!(tag_filters("not_a_bucket", &venue()).is_none());
     for bucket in BUCKETS {
-        assert!(query(bucket, &b).is_ok(), "{bucket} has no filter");
+        assert!(
+            tag_filters(bucket, &venue()).is_some(),
+            "{bucket} has no filter"
+        );
     }
 }
 
@@ -278,7 +268,7 @@ fn a_key_that_is_not_three_numbers_is_refused() {
     assert_eq!(parse_queue_key("51.5|here|50"), None);
 }
 
-/// Namespaced, so the Overpass kinds cannot be confused with the geocode
+/// Namespaced, so the map kinds cannot be confused with the geocode
 /// drain's `nominatim_z<n>` rows in the same table.
 #[test]
 fn a_kind_round_trips_and_a_geocode_kind_is_not_one_of_ours() {
@@ -343,19 +333,27 @@ mod venue_vocab {
     /// filter keep counting as fresh and are never refreshed.
     #[test]
     fn the_road_filter_is_its_version() {
-        use backend::osm_mirror::{Bbox, ROAD_VOCAB, overpass_query};
-        let b = Bbox {
-            min_lat: 1.0,
-            max_lat: 2.0,
-            min_lon: 3.0,
-            max_lon: 4.0,
-        };
-        let q = overpass_query("highway", &b, &[]).expect("a road query");
+        use backend::osm_mirror::{ROAD_VOCAB, tag_filters};
+        let roads = tag_filters("highway", &[]).expect("the road filter");
+        let asked: Vec<String> = roads
+            .iter()
+            .map(|f| {
+                format!(
+                    "{} {}={}",
+                    f.kind,
+                    f.key,
+                    f.values.as_deref().unwrap_or(&[]).join("|")
+                )
+            })
+            .collect();
         assert_eq!(
-            (ROAD_VOCAB, q.as_str()),
+            (ROAD_VOCAB, asked),
             (
                 "roads-2",
-                "[out:json][timeout:25];\n(\n  way[\"highway\"~\"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|residential|living_street|service|unclassified|footway|cycleway|path|pedestrian|steps|bridleway|track)$\"](1,3,2,4);\n);\nout tags geom;"
+                vec![
+                    "way highway=motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|residential|living_street|service|unclassified|footway|cycleway|path|pedestrian|steps|bridleway|track"
+                        .to_string()
+                ]
             )
         );
     }

@@ -93,10 +93,7 @@ request path. So the geometry is computed offline:
 - **`refresh-rail-routes`** CLI — walks a recent window of days
   (default 21), resolves each distinct route's geometry, and rebuilds
   the table transactionally. Runs daily in the `health-rail-refresh`
-  CronJob. The window is short on purpose: `computeVelocity` lazily
-  fetches OSM for uncovered areas, and reaching months back hits old
-  trips to uncovered cities where a single dense-city Overpass fetch
-  can take minutes.
+  CronJob. The window is short on purpose: each of its days is folded.
 - **Corridor** (`rail_route::network`) — the rails are read from the
   label's boarding station, through the ride's fixes, to its alighting
   one: on a two-fix tube ride no fix comes near either, and one all under

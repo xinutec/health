@@ -51,7 +51,7 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
     // A fn-local literal array, not a const: `DL-SQLX-SCHEMA-TRUTH` replays it
     // as the schema and type-checks the crate's queries against it. Oldest
     // first; the index is the version. Append only.
-    let migrations: [&str; 111] = [
+    let migrations: [&str; 112] = [
         r#"CREATE TABLE IF NOT EXISTS tokens (
     user_id VARCHAR(64) PRIMARY KEY,
     access_token TEXT NOT NULL,
@@ -739,6 +739,16 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
    SET s.start_time = night.ts, s.start_time_utc = night.ts_utc, s.duration_ms = night.seconds * 1000,
        s.minutes_awake = GREATEST(0, night.awake),
        s.efficiency = ROUND(100 * s.minutes_asleep / (night.seconds / 60))"#,
+        // What the map said of a bus route until it said otherwise
+        // (`route_mirror::merge_tile`): a past ride is named by the routes of its time.
+        r#"CREATE TABLE IF NOT EXISTS bus_route_past (
+    osm_relation_id BIGINT       NOT NULL,
+    until_day       DATE         NOT NULL,
+    route_ref       VARCHAR(64)  NOT NULL,
+    route_name      VARCHAR(255) NULL,
+    stops_json      LONGTEXT     NOT NULL,
+    PRIMARY KEY (osm_relation_id, until_day)
+  )"#,
     ];
 
     sqlx::query(

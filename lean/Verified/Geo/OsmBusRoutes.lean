@@ -20,7 +20,7 @@ namespace Verified.Geo.OsmBusRoutes
 
 open Verified.Geo.OsmRouteMembers (Member ResolvedNode RouteStop resolveOrderedStops)
 
-/-- A relation as it arrives from Overpass, narrowed to the tags this cares
+/-- A relation as the extract gives it, narrowed to the tags this cares
 about. -/
 structure RawRelation where
   osmRelationId : Nat
@@ -38,12 +38,6 @@ structure BusRoute where
   osmRelationId : Nat
   stops : Array RouteStop
   deriving Repr, Inhabited, BEq
-
-/-- The Overpass QL the mirror runs for one tile; `node(r)` returns each route's
-full stop list. Coordinates arrive rendered, as in
-{@link Verified.Geo.OsmRailStops.buildRailStopsOverpassQuery}. -/
-def buildBusRouteOverpassQuery (minLat minLon maxLat maxLon : String) : String :=
-  s!"[out:json][timeout:180];relation[route=bus]({minLat},{minLon},{maxLat},{maxLon});out body;node(r);out body;"
 
 /-- Keep the routes that can be named and anchored. An empty `ref` is no ref:
 OSM carries empty `ref` tags. -/
@@ -91,8 +85,5 @@ private def R (id : Nat) (route ref name : Option String) : RawRelation :=
 #guard (extractBusRoutes #[{ R 1 (some "bus") (some "38") none with relType := some "multipolygon" }] NODES).isEmpty
 -- One stop cannot anchor a ride.
 #guard (extractBusRoutes #[{ R 1 (some "bus") (some "38") none with members := #[M 1 "stop"] }] NODES).isEmpty
-
-#guard buildBusRouteOverpassQuery "51.5" "-0.2" "51.6" "-0.1"
-        == "[out:json][timeout:180];relation[route=bus](51.5,-0.2,51.6,-0.1);out body;node(r);out body;"
 
 end Verified.Geo.OsmBusRoutes

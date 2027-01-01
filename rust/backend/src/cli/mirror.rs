@@ -1,4 +1,4 @@
-//! The OSM mirror and geocode fetchers: `fetch-osm`, `fetch-geocodes`, and the
+//! The OSM mirror and geocode fetchers: `extract-osm`, `fetch-geocodes`, and the
 //! tile plan behind them.
 
 use super::init_tracing;
@@ -169,34 +169,6 @@ pub(crate) async fn fetch_geocodes(dry_run: bool, limit: i64) -> Result<()> {
     Ok(())
 }
 
-/// `backend fetch-osm`: the Overpass half of the queue, by hand. The same
-/// drain the watch runs (`backend::fetch_drain`); this prints its census and
-/// its tally.
-pub(crate) async fn fetch_osm(dry_run: bool, limit: i64, only: Option<&str>) -> Result<()> {
-    init_tracing();
-    let cfg = backend::config::Config::from_env().context("reading configuration")?;
-    let pool = db::connect(&cfg.db.url())
-        .await
-        .context("connecting to the database")?;
-    backend::schema::migrate(&pool).await?;
-    print_queue_census(&pool).await?;
-
-    let client = backend::http::client()?;
-    let venue_tags = backend::lean::venue_tags()?;
-    let d =
-        backend::fetch_drain::drain_osm(&pool, &client, &venue_tags, limit, only, dry_run).await?;
-    if dry_run {
-        println!("--dry-run: nothing fetched, nothing written");
-    } else {
-        println!(
-            "fetched {} box(es), {} row(s) · {} key(s) already covered · {} failed · {} refused",
-            d.fetched, d.rows_written, d.covered_already, d.failed, d.refused
-        );
-    }
-    pool.close().await;
-    Ok(())
-}
-
 /// `backend refresh-superseded --bucket B`: queue a refresh of every box of `B`
 /// filed under an older vocabulary than the current one.
 pub(crate) async fn refresh_superseded(bucket: &str, dry_run: bool) -> Result<()> {
@@ -230,26 +202,20 @@ pub(crate) async fn refresh_superseded(bucket: &str, dry_run: bool) -> Result<()
 ///
 /// ⚠ No `migrate()` here: `backend serve` migrates, starting in the same pod at
 /// the same moment.
-pub(crate) async fn watch_fetch_queue(interval_s: u64, no_overpass: bool) -> Result<()> {
+pub(crate) async fn watch_fetch_queue(interval_s: u64) -> Result<()> {
     init_tracing();
     let cfg = backend::config::Config::from_env().context("reading configuration")?;
     let pool = db::connect(&cfg.db.url())
         .await
         .context("connecting to the database")?;
-    // Bounded, as the server's is: a hung mirror must not tie the drain up.
+    // Bounded as a whole, not only per read: a hung answer must not tie the drain up.
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(
-            backend::overpass::MIRROR_TIMEOUT_MS,
-        ))
+        .timeout(std::time::Duration::from_secs(90))
         .build()
         .context("building the HTTP client")?;
-    let out = backend::fetch_drain::watch(
-        &pool,
-        &client,
-        std::time::Duration::from_secs(interval_s),
-        !no_overpass,
-    )
-    .await;
+    let out =
+        backend::fetch_drain::watch(&pool, &client, std::time::Duration::from_secs(interval_s))
+            .await;
     pool.close().await;
     out
 }

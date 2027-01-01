@@ -88,7 +88,7 @@ async fn fresh_file(client: &reqwest::Client, url: &str, path: &Path) -> Result<
     let part = path.with_extension("part");
     let mut res = client
         .get(url)
-        .header("User-Agent", crate::overpass::USER_AGENT)
+        .header("User-Agent", crate::http::USER_AGENT)
         .send()
         .await
         .with_context(|| format!("downloading {url}"))?

@@ -328,13 +328,23 @@ pub async fn motion_log(
     Ok(Value::Array(out))
 }
 
-/// `bus_route_cache`, every mirrored OSM bus route. A malformed row is dropped:
-/// bus naming is additive evidence, so a corrupt row costs a label, never the
+/// Every mirrored OSM bus route as the map had it on `date`: `bus_route_cache`, or what it
+/// said before (`bus_route_past`, whose oldest stands for all days before it). A malformed row
+/// is dropped: bus naming is additive evidence, so a corrupt row costs a label, never the
 /// day.
-pub async fn bus_route_cache(pool: &MySqlPool) -> Result<Value> {
+pub async fn bus_route_cache(pool: &MySqlPool, date: &str) -> Result<Value> {
     let rows = sqlx::query(
-        "SELECT osm_relation_id, route_ref, route_name, stops_json FROM bus_route_cache",
+        "SELECT osm_relation_id, route_ref, route_name, stops_json FROM bus_route_cache c \
+         WHERE NOT EXISTS (SELECT 1 FROM bus_route_past p \
+           WHERE p.osm_relation_id = c.osm_relation_id AND p.until_day > ?) \
+         UNION ALL \
+         SELECT osm_relation_id, route_ref, route_name, stops_json FROM bus_route_past p \
+         WHERE p.until_day = (SELECT MIN(q.until_day) FROM bus_route_past q \
+           WHERE q.osm_relation_id = p.osm_relation_id AND q.until_day > ?) \
+         ORDER BY osm_relation_id",
     )
+    .bind(date)
+    .bind(date)
     .fetch_all(pool)
     .await
     .context("reading bus_route_cache")?;
@@ -1084,7 +1094,7 @@ pub async fn load_timed(
     lap("hsmmDecode", &mut split);
     m.insert("railRouteCache".into(), rail_route_cache(pool).await?);
     lap("railRouteCache", &mut split);
-    m.insert("busRouteCache".into(), bus_route_cache(pool).await?);
+    m.insert("busRouteCache".into(), bus_route_cache(pool, date).await?);
     lap("busRouteCache", &mut split);
     m.insert("railStopsCache".into(), rail_stops_cache(pool).await?);
     lap("railStopsCache", &mut split);

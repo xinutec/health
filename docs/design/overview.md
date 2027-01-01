@@ -44,8 +44,8 @@ to the Rust or Lean symbol that does the work (#919).
                                        │  (Angular)   │
                                        └──────────────┘
    ┌──────────────────┐
-   │ OSM Overpass +   │  4s timeout per mirror, kumi.systems fallback,
-   │ Nominatim        │  results memoised in osm_cache (HTTP + negative)
+   │ Geofabrik +      │  a region's file once a week, into the OSM mirror;
+   │ Nominatim        │  one name a second, kept in osm_cache
    └──────────────────┘
 ```
 
@@ -55,7 +55,7 @@ to the Rust or Lean symbol that does the work (#919).
 
 One Rust binary, `bin/backend`, and one Lean binary, `verified_cli`, which it
 spawns and drives over a pipe (`lean-and-rust.md`). Rust does the IO: HTTP
-(axum), MariaDB (sqlx), OAuth, and the Google Health, Nextcloud, Overpass
+(axum), MariaDB (sqlx), OAuth, and the Google Health, Nextcloud, Geofabrik
 and Nominatim clients. Lean makes every decision the timeline
 depends on. The entry points are subcommands of `bin/backend`; the list is
 `rust/backend/src/main.rs`:
@@ -65,8 +65,8 @@ depends on. The entry points are subcommands of `bin/backend`; the list is
 - **`sync`** — the CronJob: every stream of the roster (`google/source.rs`)
   for the user the Google account belongs to.
 - **`watch-fetch-queue`** — the `health-fetch` sidecar beside `serve`: the
-  map and name lookups a fold declined, fetched within seconds, and the ground
-  around fixes as they arrive (`fetch_drain.rs`).
+  street names a fold declined, fetched within seconds, and the ground around
+  fixes as they arrive, queued for the extract (`fetch_drain.rs`).
 - **`extract-osm`** — the hourly CronJob that answers the map mirror's waiting
   questions from Geofabrik extracts (`extract_drain.rs`): Overpass's public
   servers banned our addresses, and their policy is past our volume.
@@ -148,6 +148,8 @@ lean/
 head, the OwnTracks rules, the caches, row rendering, and the Lean host. Count
 it rather than quote a number. `lake build` in `lean/` runs every `#guard`, so
 a value that drifts fails the build. The frontend has its own Vitest suite.
+`tests/database.rs` runs the SQL that is itself a rule against a throwaway
+MariaDB, which its gate row supplies.
 The fixtures a corpus test replays are `tests/golden/days/<date>-<user>.json`
 (`meta`, `inputs`, `expected`) and `tests/golden/decoded_days/` for the
 decoder; every unbounded source (OSM, the mirror) is recorded into `inputs`
@@ -241,8 +243,8 @@ Three deliberate exceptions, each justified:
   henceforth; `google_points` archives the types with no table of their own.
 - **Cache external API responses we don't own** when the upstream is
   rate-limited or slow. `osm_cache` holds Nominatim answers; `osm_points`,
-  `osm_lines` and `osm_coverage` are the Overpass mirror, filled on demand
-  from `osm_fetch_queue` by the `health-fetch` sidecar. The cache is a
+  `osm_lines` and `osm_coverage` are the OSM mirror, filled on demand from
+  `osm_fetch_queue` by the hourly `extract-osm`. The cache is a
   courtesy to them, not duplication of ours, and its rows are functions of
   their inputs (a coordinate, a box), so drift is impossible.
 - **Persist algorithmic outputs, not their inputs.** `focus_places` is
@@ -315,11 +317,15 @@ These sit in front of the slow parts. Each is a *cache*, not a source of
 truth — wiping any of them is safe; the next request (or the drain)
 rebuilds.
 
-- **The OSM mirror** (`osm_points`, `osm_lines`, `osm_coverage`) — Overpass
-  answers by feature bucket, with the boxes fetched and when; a fold that
-  finds no box DECLINES and records the ask in `osm_fetch_queue`, which the
-  `health-fetch` sidecar drains within seconds (`fetch_drain.rs`). A
+- **The OSM mirror** (`osm_points`, `osm_lines`, `osm_coverage`) — map
+  features by bucket, with the boxes fetched and when; a fold that finds no
+  box DECLINES and records the ask in `osm_fetch_queue`, which `extract-osm`
+  answers within the hour from Geofabrik extracts (`extract_drain.rs`). A
   landmark box also carries the venue-tag vocabulary it was fetched under.
+- **The route mirrors** (`bus_route_cache`, `rail_stops_cache`) — each route
+  with its stops, from the same extracts. ⚠ Beside them `bus_route_past` is no
+  cache: what a bus route read before the map changed it, which nothing
+  rebuilds, and by which a past ride is named.
 - **The velocity cache** (per pod, `velocity_cache.rs`) — a computed day,
   five minutes for a settled day and one minute for the live one
   (`Verified.VelocityCache`); a deploy restarts the pod and clears it.
@@ -346,7 +352,7 @@ rebuilds.
   home onto a neighbouring monument), and do not mine `P(dwell|kind)`
   from `focus_places` (the ≥10-min stay floor censors short visits, so
   the distribution comes out flat).
-- **`osm_cache`** (global) — keyed Overpass/Nominatim query → response.
+- **`osm_cache`** (global) — keyed Nominatim query → response.
   Stores both successful results and a sentinel `{_err, _at}` for
   failures, with a TTL so transient 429s and timeouts don't stick.
 - **`place_snap` decisions** — not a DB table; the `snapToPlace`
@@ -358,8 +364,6 @@ rebuilds.
   liveness friendly). `GET /health?detail=1` returns JSON with DB
   latency, focus-places count, osm-cache size, last-sync date, and
   process uptime.
-- **OSM mirror fallback.** `overpass.rs`: overpass-api.de first, kumi.systems
-  second, and a retry goes to the primary alone.
 - **HR per-minute aggregation.** Fitbit stores 1-second-resolution
   HR (~21k rows/day). For segment-level mean/std the per-minute
   average loses essentially no precision and is ~60× cheaper to

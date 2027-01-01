@@ -5,7 +5,7 @@ import Verified.Geo.OsmRouteMembers
 
 `refresh-rail-stops` mirrors OSM rail route relations (subway, train,
 light_rail, tram) with their ordered stops into `rail_stops_cache`. This is the
-cron's judgement: the Overpass query, and which relations are kept.
+cron's judgement: which relations are kept.
 
 Only a relation's `stop` members say whether line L stops at S; proximity
 cannot express passing without stopping.
@@ -24,7 +24,7 @@ open Verified.Geo.OsmRouteMembers (Member ResolvedNode RouteStop resolveOrderedS
 /-- The `route=*` values that are rail services. -/
 def RAIL_ROUTE_TYPES : List String := ["subway", "train", "light_rail", "tram"]
 
-/-- A relation as it arrives from Overpass, already narrowed to the tags this
+/-- A relation as the extract gives it, already narrowed to the tags this
 cares about. The shell does the JSON walk; this decides what to keep. -/
 structure RawRelation where
   osmRelationId : Nat
@@ -45,17 +45,6 @@ structure RailStopRelation where
   lineName : Option String
   stops : Array RouteStop
   deriving Repr, Inhabited
-
-/-- The Overpass QL the mirror runs for one tile. `node(r)` returns the full
-stop list of any relation touching the tile, so small tiles find relations
-without clipping them.
-
-The coordinates arrive as strings Rust rendered: Overpass parses them and
-nothing compares them, unlike `stops_json`, which must be exact. -/
-def buildRailStopsOverpassQuery (minLat minLon maxLat maxLon : String) : String :=
-  let box := s!"{minLat},{minLon},{maxLat},{maxLon}"
-  let routeRe := s!"^({String.intercalate "|" RAIL_ROUTE_TYPES})$"
-  s!"[out:json][timeout:180];relation[route~\"{routeRe}\"]({box});out body;node(r);out body;"
 
 /-- Keep the relations that can identify a line and anchor a call pattern: a
 rail route with a `ref` or `name` and at least two ordered stops. -/
@@ -115,9 +104,5 @@ private def R (route : Option String) (ref name : Option String) : RawRelation :
 -- One stop cannot anchor a call pattern, so the relation goes.
 #guard (extractRailStopRelations
           #[{ R (some "subway") (some "JUB") none with members := #[M 1 "stop"] }] NODES).isEmpty
-
--- The query names all four types and the bbox in Overpass's lat,lon,lat,lon order.
-#guard buildRailStopsOverpassQuery "51.5" "-0.2" "51.6" "-0.1"
-        == "[out:json][timeout:180];relation[route~\"^(subway|train|light_rail|tram)$\"](51.5,-0.2,51.6,-0.1);out body;node(r);out body;"
 
 end Verified.Geo.OsmRailStops

@@ -145,6 +145,7 @@ impl<'a> OsmAnswerer<RowSetSource<'a>> {
 
     /// As [`RowSetAnswerer::new`], with the prefilter off. Test-only — see the
     /// field's note.
+    // dev-lint: allow-test-only the slow reading the prefilter is held against
     pub fn new_unfiltered(row_set: &'a Value) -> Result<Self> {
         let mut s = Self::new(row_set)?;
         s.source.prefilter = false;

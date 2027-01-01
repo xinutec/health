@@ -62,6 +62,7 @@ pub struct MemStats {
 }
 
 /// This thread's in-memory counters so far, and reset them.
+// dev-lint: allow-test-only how a test sees what the memo served
 pub fn take_mem_stats() -> MemStats {
     MEM_STATS.with(|s| s.take())
 }
@@ -77,6 +78,7 @@ fn count(f: impl FnOnce(&mut MemStats)) {
 /// A store in memory, for the folds this thread runs. For tests only: nothing
 /// outlives the thread, and no code version is needed because the code cannot
 /// change.
+// dev-lint: allow-test-only a memo without a database, for the tests
 pub fn init_in_memory() {
     MEM.with(|m| *m.borrow_mut() = Some(Default::default()));
 }

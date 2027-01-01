@@ -11,7 +11,6 @@
 //! * One snap at a time, through the fold slot: it holds up to
 //!   [`RAIL_CORRIDOR_LINE_LIMIT`] ways, like a fold.
 //! * A refusal is remembered for [`REFUSED_FOR`], or every fold would retry it.
-//! * No Overpass from the serving pod.
 //!
 //! Only the serving process fills ([`start`]), so a measurement never writes
 //! the cache.
@@ -508,6 +507,7 @@ impl Route {
     }
 
     /// [`Route::to_json`] read back.
+    // dev-lint: allow-test-only how the rail gate reads the routes `to_json` wrote
     pub fn from_json(v: &Value) -> Result<Self> {
         let list = |k: &str| {
             v.get(k)

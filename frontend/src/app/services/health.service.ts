@@ -288,6 +288,9 @@ export interface VelocityData {
   /** A newer decode of the day is on its way: the day shown stands, and is
    *  worth asking for again shortly. */
   refreshing?: boolean;
+  /** The phone's last position, where it has gone silent since. Told to its owner,
+   *  on the day under way. */
+  phoneSilentSince?: number;
 }
 
 /** The most recent location fix — for the live "where are they now"

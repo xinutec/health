@@ -329,6 +329,7 @@ pub fn cutover_window(
 /// The `daily_activity` columns the Google writer owns. A test holds these and
 /// [`ENDED_COLUMNS`] disjoint and exhaustive: a column in neither would go NULL,
 /// one in both would have two writers.
+// dev-lint: allow-test-only the writer's columns, held against the schema by their test
 pub const GOOGLE_OWNED_COLUMNS: &[&str] = &[
     "steps",
     "distance_km",
@@ -345,6 +346,7 @@ pub const GOOGLE_OWNED_COLUMNS: &[&str] = &[
 /// The `daily_activity` columns that ended with the Fitbit Web API. Google has
 /// no source and derivation would be invention (sedentary minutes came out 26–38
 /// min/day off), so their history stands.
+// dev-lint: allow-test-only the writer's columns, held against the schema by their test
 pub const ENDED_COLUMNS: &[&str] = &["floors", "elevation_m", "minutes_sedentary", "active_score"];
 
 /// Is this day the Google writer's? A string compare, sound because the parse
@@ -1170,25 +1172,6 @@ pub async fn sync_steps_intraday(
 /// Rows per archive INSERT: 1,000 × 4 binds stays far under MariaDB's 65,535
 /// placeholders and the packet limit.
 const ARCHIVE_BATCH_ROWS: usize = 1000;
-
-/// The archive's minutes: wall-clock date in `[from, until)`, non-zero, as
-/// `(ts_utc, ts, steps)` in instant order. By wall clock, as the series is keyed.
-#[must_use]
-pub fn archive_minutes(
-    merged: &BTreeMap<String, (String, i64)>,
-    from: chrono::NaiveDate,
-    until: chrono::NaiveDate,
-) -> Vec<(String, String, i64)> {
-    let (from, until) = (from.to_string(), until.to_string());
-    merged
-        .iter()
-        .filter(|(_, (ts, steps))| {
-            let day = ts.get(..10).unwrap_or("");
-            *steps > 0 && day >= from.as_str() && day < until.as_str()
-        })
-        .map(|(ts_utc, (ts, steps))| (ts_utc.clone(), ts.clone(), *steps))
-        .collect()
-}
 
 /// Blood-oxygen samples from Google's `oxygen-saturation`, keyed by instant (a
 /// reading served under two offsets is one reading), and the unreadable count.

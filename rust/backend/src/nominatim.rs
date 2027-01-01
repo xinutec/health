@@ -185,7 +185,7 @@ pub async fn reverse(client: &reqwest::Client, lat: f64, lon: f64, zoom: i64) ->
             ("format", "json".into()),
             ("zoom", zoom.to_string()),
         ])
-        .header("User-Agent", crate::overpass::USER_AGENT)
+        .header("User-Agent", crate::http::USER_AGENT)
         .send()
         .await
         .context("asking Nominatim")?;

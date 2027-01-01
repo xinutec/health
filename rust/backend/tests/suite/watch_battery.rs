@@ -14,7 +14,7 @@ fn row(offset: i64, level: i64, device: Option<&str>) -> Value {
 }
 
 fn watch(rows: &[Value]) -> Vec<(i64, i64)> {
-    lean::watch_battery_series(rows, D0, D1)
+    lean::watch_battery_series(rows, D0, D1, false)
         .expect("watchbattery answers")
         .into_iter()
         .map(|(ts, l)| (ts - D0, l))

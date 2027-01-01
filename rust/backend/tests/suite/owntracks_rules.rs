@@ -124,3 +124,15 @@ fn wandering_at_walking_pace_is_not_walking() {
     let d = lean::owntracks_config(&history, Some("transit"), Some(12)).expect("decide");
     assert_eq!(d.profile, "transit", "jitter must not read as a walk");
 }
+
+/// Two of the hourly fixes asked for at night have not come: the phone is silent since the
+/// last one. One that comes late is no silence.
+#[test]
+fn a_phone_is_silent_after_two_missed_hours() {
+    init();
+    let last = 1_770_000_000;
+    let since = |now: i64| lean::phone_silent_since(last, now).expect("judge");
+    assert_eq!(since(last + 30), None);
+    assert_eq!(since(last + 2 * 3600), None);
+    assert_eq!(since(last + 2 * 3600 + 1), Some(last));
+}

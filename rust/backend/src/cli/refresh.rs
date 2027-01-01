@@ -1025,7 +1025,16 @@ pub(crate) async fn refresh_routes(mode: &str, dry_run: bool) -> Result<()> {
     // A key the plan can no longer emit will never be refreshed, so retiring
     // it needs only the plan.
     if !dry_run {
-        retire_unplannable(&pool, &plan, mode).await?;
+        let planned = plan.tiles.iter().map(backend::lean::tile_key).collect();
+        let retired =
+            backend::route_mirror::retire_unplannable(&pool, mode, &planned, ORPHAN_RETIRE_DAYS)
+                .await?;
+        // Logged even at zero: a run that retires nothing and one that never
+        // reached the retirement must look different.
+        eprintln!(
+            "{mode}: retired {retired} unplannable row(s) across {} planned tile(s)",
+            planned.len()
+        );
     }
 
     let due = due_tiles(&pool, mode, &plan).await?;
@@ -1077,91 +1086,6 @@ pub(crate) async fn refresh_routes(mode: &str, dry_run: bool) -> Result<()> {
     if let Some(why) = backend::lean::mirror_staleness(rows, stale, plan.tiles.len(), STALE_DAYS)? {
         anyhow::bail!("{why}");
     }
-    Ok(())
-}
-
-/// Retire the rows no future run can reach. The tile grid moves with the mined
-/// places, so a shifted bbox renames every tile, and the per-tile `DELETE` names
-/// only current keys; old rows would reach the bus matcher forever. Independent
-/// of coverage, so it runs before the refusal.
-pub(crate) async fn retire_unplannable(
-    pool: &sqlx::MySqlPool,
-    plan: &backend::lean::MirrorPlan,
-    mode: &str,
-) -> Result<()> {
-    use backend::lean;
-    let planned: std::collections::BTreeSet<String> =
-        plan.tiles.iter().map(lean::tile_key).collect();
-    let mut tx = pool.begin().await.context("opening the retirement")?;
-
-    // The table name cannot be bound and the SQL must stay literal for
-    // `DL-SQLX-SCHEMA-TRUTH`, so each arm names its own statements.
-    let present: Vec<String> = match mode {
-        "bus" => sqlx::query_scalar(
-            "SELECT DISTINCT tile_key FROM bus_route_cache WHERE tile_key IS NOT NULL",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        .context("listing bus_route_cache tiles")?,
-        _ => sqlx::query_scalar(
-            "SELECT DISTINCT tile_key FROM rail_stops_cache WHERE tile_key IS NOT NULL",
-        )
-        .fetch_all(&mut *tx)
-        .await
-        .context("listing rail_stops_cache tiles")?,
-    };
-
-    let mut retired = 0u64;
-    for key in present.iter().filter(|k| !planned.contains(*k)) {
-        let n = match mode {
-            "bus" => sqlx::query(
-                "DELETE FROM bus_route_cache WHERE tile_key = ? \
-                 AND computed_at < DATE_SUB(NOW(), INTERVAL ? DAY)",
-            ),
-            _ => sqlx::query(
-                "DELETE FROM rail_stops_cache WHERE tile_key = ? \
-                 AND computed_at < DATE_SUB(NOW(), INTERVAL ? DAY)",
-            ),
-        }
-        .bind(key)
-        .bind(ORPHAN_RETIRE_DAYS)
-        .execute(&mut *tx)
-        .await
-        .with_context(|| format!("retiring orphaned tile {key}"))?
-        .rows_affected();
-        if n > 0 {
-            eprintln!("  retired {n} row(s) under orphaned tile {key}");
-            retired += n;
-        }
-    }
-
-    let n = match mode {
-        "bus" => sqlx::query(
-            "DELETE FROM bus_route_cache WHERE tile_key IS NULL \
-             AND computed_at < DATE_SUB(NOW(), INTERVAL ? DAY)",
-        ),
-        _ => sqlx::query(
-            "DELETE FROM rail_stops_cache WHERE tile_key IS NULL \
-             AND computed_at < DATE_SUB(NOW(), INTERVAL ? DAY)",
-        ),
-    }
-    .bind(ORPHAN_RETIRE_DAYS)
-    .execute(&mut *tx)
-    .await
-    .context("retiring pre-tile_key rows")?
-    .rows_affected();
-    if n > 0 {
-        eprintln!("  retired {n} row(s) written before tile_key existed");
-        retired += n;
-    }
-
-    tx.commit().await.context("committing the retirement")?;
-    // Logged even at zero: a run that retires nothing and one that never
-    // reached the retirement must look different.
-    eprintln!(
-        "{mode}: retired {retired} unplannable row(s) across {} planned tile(s)",
-        planned.len()
-    );
     Ok(())
 }
 

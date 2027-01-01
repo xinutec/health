@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clockAt, type Clocked, clockTicks, wallClockAt, wallClockInZone } from "./time-utils";
+import { clockAt, type Clocked, clockTicks, seenAt, wallClockAt, wallClockInZone } from "./time-utils";
 
 const HOUR = 3_600_000;
 
@@ -33,6 +33,14 @@ describe("clockAt", () => {
 		expect(clockAt(night, Date.parse("2026-06-01T00:59:00Z"))).toBe("02:59");
 		expect(clockAt(night, Date.parse("2026-06-01T01:00:00Z"))).toBe("02:00");
 		expect(clockAt([], 0)).toBe("");
+	});
+});
+
+describe("seenAt", () => {
+	it("says the day he was last seen when it is not today", () => {
+		const ts = Date.parse("2026-02-10T09:30:00Z") / 1000;
+		expect(seenAt(ts, "Europe/London", "2026-02-10")).toBe("09:30");
+		expect(seenAt(ts, "Europe/London", "2026-02-11")).toBe("10 Feb, 09:30");
 	});
 });
 

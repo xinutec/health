@@ -100,6 +100,8 @@ export class SpeedChartComponent implements OnDestroy {
 			// Draw speed line
 			ctx.strokeStyle = c.line;
 			ctx.lineWidth = 1.5;
+			// A pointed corner reaches past its value, below zero too.
+			ctx.lineJoin = "round";
 			ctx.beginPath();
 			for (let i = 0; i < points.length; i++) {
 				const x = xPos(points[i].ts);

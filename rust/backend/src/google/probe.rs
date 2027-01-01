@@ -87,6 +87,7 @@ const CANDIDATES: &[&str] = &[
 ];
 
 /// The sorted key paths of one JSON value — the testable face of [`shape`].
+// dev-lint: allow-test-only the face of `shape` a test can look at
 pub fn shape_of(v: &serde_json::Value) -> Vec<String> {
     let mut out = BTreeSet::new();
     shape(v, "", &mut out);

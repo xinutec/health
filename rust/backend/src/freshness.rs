@@ -1,6 +1,8 @@
 //! Has each stream actually stopped arriving? A stream can stop with every run
 //! exiting 0, so this checks that rows arrive rather than matching errors.
 
+use anyhow::Result;
+
 /// How stale one stream may be before something is wrong.
 pub struct Freshness {
     pub table: &'static str,
@@ -114,4 +116,23 @@ pub fn stale_reason(table: &str, lag: Option<i64>) -> Option<String> {
         )),
         Some(_) => None,
     }
+}
+
+/// Why the phone's fixes are not arriving, or `None` if they are. It reports at least
+/// once an hour, so it is stale within hours (`Verified.Owntracks.silentSince`), where
+/// every other stream has days.
+pub fn phone_reason(last: Option<i64>, now: i64) -> Result<Option<String>> {
+    let Some(last) = last else {
+        return Ok(Some("phone: EMPTY, no fix at all".to_string()));
+    };
+    Ok(crate::lean::phone_silent_since(last, now)?.map(|since| {
+        format!(
+            "phone: no fix for {} hours (since {})",
+            (now - since) / 3600,
+            chrono::DateTime::from_timestamp(since, 0).map_or_else(
+                || since.to_string(),
+                |t| t.format("%F %H:%M UTC").to_string()
+            ),
+        )
+    }))
 }

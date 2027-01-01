@@ -20,7 +20,8 @@ this picks the interval inside it and escalates a phone in Significant.
    hourly, still in Move, so a night walk escalates at the next fix. It spares
    data, not battery.
 
-Pure and total. UNPROVEN; the guards pin the thresholds and the night window.
+Pure and total. UNPROVEN but for when a phone counts as silent (`not_silent`); the
+guards pin the thresholds and the night window.
 -/
 namespace Verified.Owntracks
 
@@ -251,6 +252,19 @@ def configFor : Profile → (Int × Option Int)
   | .walking => (2, some 30)
   | .night => (2, some 3600)
 
+/-- The longest any profile lets a phone wait between two fixes (s). -/
+def LONGEST_INTERVAL_S : Int := 3600
+
+/-- The last fix of a phone that has gone silent since: two of the longest intervals have
+passed without another. One fix may come late, or not at all. -/
+def silentSince (last now : Int) : Option Int :=
+  if now - last > 2 * LONGEST_INTERVAL_S then some last else none
+
+/-- A phone that misses one fix, whatever its profile asks of it, is not called silent. -/
+theorem not_silent (p : Profile) (last now : Int)
+    (h : now - last ≤ 2 * ((configFor p).2.getD 0)) : silentSince last now = none := by
+  cases p <;> simp [configFor, silentSince, LONGEST_INTERVAL_S] at h ⊢ <;> omega
+
 /-- The whole decision: signals in, a concrete profile out, never "no change".
 The full config is pushed on every fix and applied idempotently, so no anti-flap
 timer or per-device state is needed and a failure recovers on the next fix. -/
@@ -340,5 +354,9 @@ def decideRemoteConfig (s : Signals) (prev : Option Profile) : Profile :=
 -- A train at night is still a train: speed wins everywhere.
 #guard decideRemoteConfig { localHour := some 2, monitoringMode := some 2, reportedVelKmh := 60 }
          (some Profile.night) == Profile.transit
+
+-- Two hours without a word, to the second.
+#guard silentSince 1000 (1000 + 7200) == none
+#guard silentSince 1000 (1000 + 7201) == some 1000
 
 end Verified.Owntracks

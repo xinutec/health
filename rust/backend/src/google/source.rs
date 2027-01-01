@@ -7,6 +7,7 @@
 
 /// Where a stream's rows come from today.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// dev-lint: allow-test-only the record of where each stream comes from, held against the writers by its test
 pub enum Owner {
     /// Google Health carries it and we have proven so against the live account.
     Google,
@@ -14,6 +15,7 @@ pub enum Owner {
 
 /// One biometric stream and its current owner; `why` is the measurement
 /// behind the date its history changes source.
+// dev-lint: allow-test-only the record of where each stream comes from, held against the writers by its test
 pub struct Stream {
     pub name: &'static str,
     pub owner: Owner,
@@ -22,6 +24,7 @@ pub struct Stream {
 
 /// The roster, measured against the live Google account and prod; each `why`
 /// carries its own measurement.
+// dev-lint: allow-test-only the record of where each stream comes from, held against the writers by its test
 pub const STREAMS: &[Stream] = &[
     Stream {
         name: "body",
@@ -142,6 +145,7 @@ pub const STREAMS: &[Stream] = &[
 
 /// The streams something in `google::sync` writes, by hand rather than derived
 /// from `STREAMS`, so the pairing test can catch a stream nobody serves.
+// dev-lint: allow-test-only the writers, held against the record of streams by its test
 pub const HAS_WRITER: &[&str] = &[
     "body",
     "daily_activity",
@@ -160,6 +164,7 @@ pub const HAS_WRITER: &[&str] = &[
 ];
 
 /// True when `google::sync` (or `google::body`) writes this stream.
+// dev-lint: allow-test-only the writers, held against the record of streams by its test
 pub fn has_writer(name: &str) -> bool {
     HAS_WRITER.contains(&name)
 }

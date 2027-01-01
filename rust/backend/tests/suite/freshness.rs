@@ -1,6 +1,6 @@
 //! The freshness check must fail, not only pass: in prod it usually passes.
 
-use backend::freshness::{FRESHNESS, stale_reason};
+use backend::freshness::{FRESHNESS, phone_reason, stale_reason};
 
 #[test]
 fn a_stream_within_its_bound_is_fine() {
@@ -85,4 +85,22 @@ mod a_migrated_column_is_watched_separately_from_its_table {
         let why = stale_reason("daily_activity.steps", None).expect("must be stale");
         assert!(why.contains("EMPTY"), "{why}");
     }
+}
+
+/// The phone reports once an hour even at night, and may miss one: two hours without a fix
+/// are its last word, where the other streams have days.
+#[test]
+fn a_silent_phone_is_stale_within_hours() {
+    backend::lean::init().expect("lean host");
+    let last = 1_770_000_000;
+    assert_eq!(phone_reason(Some(last), last + 7_200).expect("judge"), None);
+    let why = phone_reason(Some(last), last + 38 * 3_600)
+        .expect("judge")
+        .expect("38 hours without a fix are a silence");
+    assert!(why.contains("38 hours"), "{why}");
+    assert!(why.contains("2026-02-02 02:40 UTC"), "{why}");
+    let never = phone_reason(None, last)
+        .expect("judge")
+        .expect("no fix at all is stale");
+    assert!(never.contains("EMPTY"), "{never}");
 }

@@ -1,28 +1,24 @@
 //! The fetch queue's drain, running continuously beside the serving pod.
 //!
 //! The fold records each lookup it has no data for in `osm_fetch_queue`
-//! (`fetch_queue`); this drains both halves, Nominatim and Overpass, on demand
-//! rather than on a daily cron (the user's call). [`watch`] polls every few
-//! seconds, so a day served with declines is complete on its next view, and
-//! queues the ground around fixes arriving since its last tick (`motion_log`),
-//! so a travel day is right the first time it is opened.
+//! (`fetch_queue`); this fetches the street names among them from Nominatim, on
+//! demand rather than on a daily cron (the user's call): [`watch`] polls every few
+//! seconds, so a name is there on the day's next view. The map questions wait for the
+//! hourly extract (`extract_drain`), and [`watch`] queues the ground around fixes
+//! arriving since its last tick (`motion_log`), so that it is there when the day is read.
 //!
-//! A sidecar of the `health-auth` pod (kubes `dhall/apps/health.dhall`), not the
-//! serving process: an Overpass body is ~5 MB of JSON and a fold peaks near
-//! 320 MiB under a 512 MiB limit, so they must not share a cgroup. Polite as the
-//! old CronJobs were: Nominatim one request a second (`nominatim::MIN_INTERVAL`,
-//! slept before each), an Overpass slot asked per box, and a failed key retried
-//! after a rest that grows with each failure, never in a loop: an attempt is
-//! counted and its rest set before it is made, so a crash rests the key too
-//! (`fetch_queue::claim`, `retry_wait_s`).
-//! `backend fetch-osm` and `fetch-geocodes` call these same drains.
+//! A sidecar of the `health-auth` pod (kubes `dhall/apps/health.dhall`). Polite:
+//! Nominatim one request a second (`nominatim::MIN_INTERVAL`, slept before each), and
+//! a failed key retried after a rest that grows with each failure, never in a loop: an
+//! attempt is counted and its rest set before it is made, so a crash rests the key too
+//! (`fetch_queue::claim`, `retry_wait_s`). `backend fetch-geocodes` calls the same drain.
 
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use sqlx::MySqlPool;
 
-use crate::{fetch_queue, lean, nominatim, osm_mirror, overpass};
+use crate::{fetch_queue, lean, nominatim, osm_mirror};
 
 /// How far back the first tick looks for fixes after a start. A restart happens
 /// on every deploy; an hour re-asks the coverage gate for the ground he has
@@ -38,18 +34,9 @@ pub const PRECOVER_RADIUS_M: f64 = 500.0;
 /// latitude, well inside any box the question fetches.
 pub const FIX_CELL_DEG: f64 = 0.01;
 
-/// Keys per bucket per tick. One box usually clears many keys, and the Overpass
-/// endpoint has two slots; the same bound `backend fetch-osm` defaults to.
-pub const OSM_KEYS_PER_TICK: i64 = 40;
-
 /// Geocodes per zoom per tick: at one request per second this is the longest a
 /// tick spends on names before it looks at the queue again.
 pub const GEOCODE_KEYS_PER_TICK: i64 = 200;
-
-/// The longest one box waits for an Overpass slot, bounded by the view's
-/// five-minute window: a box without a slot in two minutes fails and is tried
-/// on a later tick.
-pub const SLOT_WAIT_CAP_S: u64 = 120;
 
 /// What one geocode drain did.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -61,25 +48,6 @@ pub struct GeocodeDrain {
 }
 
 impl GeocodeDrain {
-    #[must_use]
-    pub fn is_quiet(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
-/// What one Overpass drain did.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct OsmDrain {
-    pub fetched: usize,
-    pub rows_written: u64,
-    /// Keys a box fetched earlier (this run or before) already answered.
-    pub covered_already: usize,
-    pub failed: usize,
-    /// Permanent refusals, retired rather than retried.
-    pub refused: usize,
-}
-
-impl OsmDrain {
     #[must_use]
     pub fn is_quiet(&self) -> bool {
         *self == Self::default()
@@ -164,137 +132,6 @@ pub async fn drain_geocodes(
     Ok(out)
 }
 
-/// Drain `osm_fetch_queue`'s Overpass half, filling the base mirror with areas
-/// the serving path could not answer. After each fetch every key is re-asked
-/// `osm_covered`, the serving path's own gate, so dozens of nearby declines
-/// collapse into a few requests; a covered key is `done`, not `failed`. The
-/// first fetch every mirror fails ends the run: against a struggling endpoint
-/// the keys after it would fail the same way, and each rests on its own
-/// (`fetch_queue::retry_wait_s`), so a tick asks a failing Overpass once.
-/// `only` limits the run to one kind; `dry_run` lists without fetching.
-pub async fn drain_osm(
-    pool: &MySqlPool,
-    client: &reqwest::Client,
-    venue_tags: &[(String, Vec<String>)],
-    limit: i64,
-    only: Option<&str>,
-    dry_run: bool,
-) -> Result<OsmDrain> {
-    let mut out = OsmDrain::default();
-    let vocab = osm_mirror::venue_vocab(venue_tags);
-
-    // The buckets come from the queue, not from a loop over `BUCKETS`: a
-    // bucket with nothing due must not cost a coverage read.
-    let due: std::collections::BTreeSet<String> = fetch_queue::census(pool)
-        .await?
-        .into_iter()
-        .filter_map(|c| {
-            (c.due > 0 && only.is_none_or(|o| o == c.kind))
-                .then(|| osm_mirror::bucket_of(&c.kind).map(str::to_string))
-                .flatten()
-        })
-        .collect();
-
-    for bucket in due {
-        let kind = osm_mirror::queue_kind(&bucket);
-        let pending = fetch_queue::due(pool, &kind, limit).await?;
-        if pending.is_empty() {
-            continue;
-        }
-        tracing::info!("{kind}: {} key(s) to fetch", pending.len());
-        if dry_run {
-            continue;
-        }
-        // Read once per bucket and extended in memory as boxes land, so a key
-        // the run has just covered is recognised without a second round trip.
-        let bucket_vocab = osm_mirror::vocab_for(&bucket, &vocab);
-        let mut boxes = osm_mirror::coverage_rows(pool, &bucket, bucket_vocab).await?;
-
-        for p in pending {
-            let attempt = fetch_queue::claim(pool, &kind, &p.key).await?;
-            // A key that does not parse and a question wider than its bucket's
-            // cap are retired, not failed: retrying is the invisible loop.
-            let Some((lat, lon, radius_m)) = osm_mirror::parse_queue_key(&p.key) else {
-                attempt.retire("unparseable key").await?;
-                out.failed += 1;
-                continue;
-            };
-            let now_ms = chrono::Utc::now().timestamp_millis();
-            // `has_local_data: false`: the serving probe's short-circuit on a
-            // sibling bucket's stray rows would stop the drain filling the area.
-            if lean::osm_covered(lat, lon, radius_m, &boxes, now_ms, false)? {
-                attempt.done().await?;
-                out.covered_already += 1;
-                continue;
-            }
-            let half_width_m = match osm_mirror::half_width_for(&bucket, radius_m) {
-                Ok(w) => w,
-                Err(e) => {
-                    attempt.retire(&e.to_string()).await?;
-                    out.failed += 1;
-                    continue;
-                }
-            };
-            let bbox = osm_mirror::fetch_bbox_around(lat, lon, half_width_m);
-            let query = osm_mirror::overpass_query(&bucket, &bbox, venue_tags)?;
-
-            overpass::wait_for_slot(client, SLOT_WAIT_CAP_S).await;
-            let outcome =
-                overpass::fetch_attempt(client, &query, overpass::MIRROR_TIMEOUT_MS, 0).await;
-            let body = match outcome {
-                overpass::Outcome::Ok(b) => b,
-                overpass::Outcome::Permanent { status } => {
-                    // Retired, not merely failed. A non-429 4xx is a malformed
-                    // query and will be malformed tomorrow too.
-                    attempt
-                        .retire(&format!("HTTP {status} — a permanent refusal, not retried"))
-                        .await?;
-                    out.refused += 1;
-                    continue;
-                }
-                overpass::Outcome::AllFailed { errors, .. } => {
-                    attempt.failed(&errors.join("; ")).await?;
-                    out.failed += 1;
-                    return Ok(out);
-                }
-            };
-
-            // An answer that does not read is this fetch failing, like a
-            // mirror that did not answer: the key rests with the reason.
-            let features = match osm_mirror::features_from_body(&body, venue_tags) {
-                Ok(f) => f,
-                Err(e) => {
-                    attempt.failed(&format!("{e:#}")).await?;
-                    out.failed += 1;
-                    return Ok(out);
-                }
-            };
-            drop(body);
-            let written = osm_mirror::upsert_features(pool, &features).await?;
-            // After the rows. A coverage row is a promise the area can be
-            // answered from the mirror; written first, a crash mid-insert would
-            // look like a fetched area with no roads in it.
-            osm_mirror::record_coverage(pool, &bucket, &bbox, bucket_vocab).await?;
-            boxes.push(lean::CoverageRow {
-                min_lat: bbox.min_lat,
-                max_lat: bbox.max_lat,
-                min_lon: bbox.min_lon,
-                max_lon: bbox.max_lon,
-                fetched_at: Some(now_ms),
-            });
-            attempt.done().await?;
-            out.fetched += 1;
-            out.rows_written += written;
-            tracing::info!(
-                "  {bucket} {lat:.4},{lon:.4} r={radius_m:.0}m box={half_width_m:.0}m \
-                 features={} rows={written}",
-                features.len(),
-            );
-        }
-    }
-    Ok(out)
-}
-
 /// A fix the proxy recorded: `(recorded_at` as Unix seconds`, lat, lon)`.
 pub type Fix = (i64, f64, f64);
 
@@ -343,9 +180,9 @@ pub async fn fixes_since(pool: &MySqlPool, since_s: i64) -> Result<Vec<Fix>> {
 
 /// Queue the ground around every fix after `since_s` for every bucket the
 /// coverage gate lacks, returning `(newest recorded_at, questions queued)`. Same
-/// queue and key vocabulary as the fold's declines, so [`drain_osm`] fetches
-/// them politely in one place. A fix in the same second after the read is
-/// missed by the strict `>`; the fold's decline catches it.
+/// queue and key vocabulary as the fold's declines, so the extract answers both in one
+/// place ([`crate::extract_drain`]). A fix in the same second after the read is missed
+/// by the strict `>`; the fold's decline catches it.
 pub async fn precover(
     pool: &MySqlPool,
     venue_tags: &[(String, Vec<String>)],
@@ -376,18 +213,9 @@ pub async fn precover(
 }
 
 /// Run the drain until SIGTERM: every `interval`, the ground around new
-/// fixes, then the Overpass half, then Nominatim. A failed tick is logged and
-/// the next runs (the queue holds the work). Quiet when idle, so a failure line
-/// is not skimmed past.
-/// `overpass`: whether this process fetches from Overpass. Off, the queue still
-/// fills (`precover`, a fold's declines) and another host drains it
-/// (`backend fetch-osm`): an address Overpass refuses must stop asking.
-pub async fn watch(
-    pool: &MySqlPool,
-    client: &reqwest::Client,
-    interval: Duration,
-    overpass: bool,
-) -> Result<()> {
+/// fixes, then Nominatim. A failed tick is logged and the next runs (the queue
+/// holds the work). Quiet when idle, so a failure line is not skimmed past.
+pub async fn watch(pool: &MySqlPool, client: &reqwest::Client, interval: Duration) -> Result<()> {
     let venue_tags = lean::venue_tags()?;
     let mut since_s = chrono::Utc::now().timestamp() - PRECOVER_LOOKBACK_S;
     let mut ticker = tokio::time::interval(interval);
@@ -395,14 +223,9 @@ pub async fn watch(
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .context("installing the SIGTERM handler")?;
     tracing::info!(
-        "fetch-queue watch: every {}s, {}m around new fixes{}",
+        "fetch-queue watch: every {}s, {}m around new fixes",
         interval.as_secs(),
         PRECOVER_RADIUS_M,
-        if overpass {
-            ""
-        } else {
-            "; Overpass fetched elsewhere"
-        }
     );
     loop {
         tokio::select! {
@@ -420,23 +243,6 @@ pub async fn watch(
                 }
             }
             Err(e) => tracing::error!(error = %format!("{e:#}"), "precover failed"),
-        }
-        let osm = if overpass {
-            drain_osm(pool, client, &venue_tags, OSM_KEYS_PER_TICK, None, false).await
-        } else {
-            Ok(OsmDrain::default())
-        };
-        match osm {
-            Ok(d) if d.is_quiet() => {}
-            Ok(d) => tracing::info!(
-                "osm: fetched {} box(es), {} row(s) · {} already covered · {} failed · {} refused",
-                d.fetched,
-                d.rows_written,
-                d.covered_already,
-                d.failed,
-                d.refused
-            ),
-            Err(e) => tracing::error!(error = %format!("{e:#}"), "osm drain failed"),
         }
         match drain_geocodes(pool, client, GEOCODE_KEYS_PER_TICK, false).await {
             Ok(d) if d.is_quiet() => {}

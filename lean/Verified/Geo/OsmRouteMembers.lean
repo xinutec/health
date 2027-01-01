@@ -15,8 +15,8 @@ to nothing.
 
 namespace Verified.Geo.OsmRouteMembers
 
-/-- A relation member, as Overpass returns it. Everything is optional because
-Overpass omits what does not apply, and a member missing any of the three fields
+/-- A relation member, as the extract gives it. Everything is optional because
+what does not apply is left out, and a member missing any of the three fields
 this cares about is skipped rather than defaulted. -/
 structure Member where
   type : Option String := none
@@ -62,7 +62,7 @@ def stopsForRoles (members : Array Member) (nodes : Array (Nat × ResolvedNode))
   let mut stops : Array RouteStop := #[]
   for m in members do
     -- A member is skipped, never defaulted, when it is not a node, carries no
-    -- ref, or carries no role: all three are how Overpass says "not this".
+    -- ref, or carries no role: all three say "not this".
     if m.type != some "node" then continue
     let some ref := m.ref | continue
     let some role := m.role | continue

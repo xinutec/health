@@ -345,6 +345,20 @@ test("Map tab — a walk's unbacked stretch draws dashed", async ({ page }, test
 	await expect(page.locator(".leaflet-popup-content")).not.toContainText("dashed:");
 });
 
+// The widest the notice gets: a day before today, on two lines.
+test("Day tab — a silent phone is told of @ phone width", async ({ page }, testInfo) => {
+	await mockApi(page);
+	await page.route("**/api/velocity*", (r) =>
+		r.fulfill({ json: { ...VELOCITY, phoneSilentSince: DAY0 - 41_700 } satisfies VelocityData }),
+	);
+	await page.goto("/");
+	const note = page.getByText("No position from the phone since");
+	await note.scrollIntoViewIfNeeded();
+	await expectIconFontLoaded(page);
+	await expectCleanLayout(page, testInfo);
+	await page.locator("app-timeline").screenshot({ path: testInfo.outputPath("silent-phone.png") });
+});
+
 test("dashboard Trends tab — no text overlaps @ phone width", async ({ page }, testInfo) => {
 	await mockApi(page);
 	await page.goto("/");

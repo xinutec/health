@@ -100,6 +100,7 @@ impl Folded {
     }
 
     /// `(answered, declined)` for one table.
+    // dev-lint: allow-test-only how the tests read the tally of asks
     pub fn count(&self, what: &str) -> (u64, u64) {
         self.asks
             .iter()
@@ -111,6 +112,7 @@ impl Folded {
     }
 
     /// `(answered, declined)` across the three matcher reads.
+    // dev-lint: allow-test-only how the tests read the tally of asks
     pub fn osm_counts(&self) -> (u64, u64) {
         OSM_READS.iter().fold((0, 0), |(h, m), w| {
             let (a, d) = self.count(w);

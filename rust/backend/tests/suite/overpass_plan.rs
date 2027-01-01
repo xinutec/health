@@ -1,6 +1,5 @@
-//! The mirrors' decisions through the Lean FFI: which region, which tiles,
-//! whether to write, and the breaker. Each changes what a cron does to
-//! production data.
+//! The mirrors' decisions through the Lean FFI: which region, which tiles. Each
+//! changes what a cron does to production data.
 
 use backend::lean::{self, MirrorTile, tile_key};
 
@@ -129,57 +128,4 @@ fn shifting_the_bbox_renames_every_tile() {
         tile_key(&retired),
         "0.0001 of longitude is a different owner, not a rounding detail"
     );
-}
-
-#[test]
-fn a_query_names_the_tile_and_the_right_route_types() {
-    setup();
-    let t = MirrorTile {
-        min_lat: 51.5,
-        max_lat: 51.6,
-        min_lon: -0.2,
-        max_lon: -0.1,
-    };
-    let rail = lean::overpass_query("rail", &t).unwrap();
-    assert_eq!(
-        rail,
-        "[out:json][timeout:180];relation[route~\"^(subway|train|light_rail|tram)$\"](51.5,-0.2,51.6,-0.1);out body;node(r);out body;"
-    );
-    let bus = lean::overpass_query("bus", &t).unwrap();
-    assert_eq!(
-        bus,
-        "[out:json][timeout:180];relation[route=bus](51.5,-0.2,51.6,-0.1);out body;node(r);out body;"
-    );
-    // `node(r)` is what makes small tiles safe: a relation touching the tile
-    // comes back with its full stop list, so tiling finds routes rather than
-    // clipping them.
-    assert!(rail.contains("node(r)") && bus.contains("node(r)"));
-}
-
-#[test]
-fn the_breaker_trips_on_a_burst_and_not_on_a_trickle() {
-    setup();
-    let t0: u64 = 1_000_000;
-
-    let mut st = lean::BreakerState::new();
-    for i in 0..3 {
-        st = lean::breaker_step(&st, "failure", t0 + i * 10).unwrap();
-    }
-    assert!(st.open, "three failures inside the window trip it");
-
-    // A success while open must not close it — the cooldown is the recovery
-    // window, and reopening on the first lucky response invites the storm back.
-    let after = lean::breaker_step(&st, "success", t0 + 100).unwrap();
-    assert!(after.open);
-
-    // Past the cooldown it is closed again.
-    let later = lean::breaker_step(&st, "check", t0 + 20 + 60_000).unwrap();
-    assert!(!later.open);
-
-    // A trickle spread beyond the 30s window never trips.
-    let mut st = lean::BreakerState::new();
-    for i in 0..3 {
-        st = lean::breaker_step(&st, "failure", t0 + i * 30_001).unwrap();
-    }
-    assert!(!st.open, "pruned failures must not accumulate");
 }

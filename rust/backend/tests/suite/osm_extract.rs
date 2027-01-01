@@ -116,40 +116,51 @@ fn a_venue_box_answers_nodes_inside_it() {
     assert!(a.boxes[1].is_empty());
 }
 
-/// The filters render the Overpass query the mirror has always sent.
+/// A filter in a line: the element, its key and values, and whether it must be named.
+fn shown(f: &backend::osm_mirror::TagFilter) -> String {
+    let values = f
+        .values
+        .as_ref()
+        .map_or(String::new(), |vs| format!("={}", vs.join("|")));
+    let named = if f.named { ", named" } else { "" };
+    format!("{} {}{values}{named}", f.kind, f.key)
+}
+
+/// What the mirror has always asked for: rows from another filter would be missing whole
+/// kinds of things.
 #[test]
-fn the_filters_render_the_query_overpass_was_sent() {
+fn the_filters_ask_for_what_the_mirror_holds() {
     let r: Vec<String> = tag_filters("railway", &[])
         .expect("railway")
         .iter()
-        .map(|f| f.render())
+        .map(shown)
         .collect();
     assert_eq!(
         r,
         [
-            r#"node["railway"~"^(station|subway_entrance|halt|stop|tram_stop)$"]"#,
-            r#"way["railway"~"^(rail|subway|light_rail|tram|narrow_gauge)$"]"#,
+            "node railway=station|subway_entrance|halt|stop|tram_stop",
+            "way railway=rail|subway|light_rail|tram|narrow_gauge",
         ]
     );
     let venue = vec![("building".to_string(), vec!["hotel".to_string()])];
     let l: Vec<String> = tag_filters("landmark", &venue)
         .expect("landmark")
         .iter()
-        .map(|f| f.render())
+        .map(shown)
         .collect();
     assert_eq!(
         l,
         [
-            r#"node["amenity"]"#,
-            r#"node["shop"]"#,
-            r#"node["tourism"]"#,
-            r#"node["leisure"]"#,
-            r#"way["amenity"]"#,
-            r#"way["shop"]"#,
-            r#"way["tourism"]"#,
-            r#"way["leisure"]"#,
-            r#"node["building"~"^(hotel)$"]["name"]"#,
-            r#"way["building"~"^(hotel)$"]["name"]"#,
+            "node amenity",
+            "node shop",
+            "node tourism",
+            "node leisure",
+            "way amenity",
+            "way shop",
+            "way tourism",
+            "way leisure",
+            "node building=hotel, named",
+            "way building=hotel, named",
         ]
     );
 }

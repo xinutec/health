@@ -3,7 +3,7 @@ import { NgTemplateOutlet } from "@angular/common";
 import { MatCardModule } from "@angular/material/card";
 import { MatIconModule } from "@angular/material/icon";
 import { modeStyle } from "../../modes";
-import { todayLocal } from "../../time-utils";
+import { browserTimezone, seenAt, todayLocal } from "../../time-utils";
 import type { DayState, ServedJourney, VelocityData } from "../../services/health.service";
 
 interface TimelineEntry {
@@ -98,6 +98,13 @@ export class TimelineComponent {
    * this is the only place the honesty was missing.
    */
   readonly stillRecording = computed(() => this.referenceDate() === todayLocal());
+
+  /** Since when the phone has sent no position, on the reader's clock. The rows after it
+   *  are then a guess, and only he can wake the phone. */
+  readonly silentSince = computed(() => {
+    const since = this.data()?.phoneSilentSince;
+    return since === undefined ? null : seenAt(since, browserTimezone(), todayLocal());
+  });
 
   readonly rows = computed<TimelineRow[]>(() => {
     const v = this.data();

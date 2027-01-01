@@ -351,3 +351,27 @@ describe("TimelineComponent walk labels", () => {
 		expect(labels).toEqual(["on Example Rise · 10m", "changing at Alpha Central · 3m", "5m"]);
 	});
 });
+
+// The rows after a silent phone's last position are a guess, and only he can wake it.
+describe("TimelineComponent silent phone", () => {
+	const note = (since: number | undefined, states: DayState[] = commuteDay()): string => {
+		const fixture = setup(states, [], todayLocal());
+		fixture.componentRef.setInput("data", { segments: [], states, phoneSilentSince: since });
+		fixture.detectChanges();
+		return (fixture.nativeElement as HTMLElement).querySelector(".provisional")?.textContent ?? "";
+	};
+	const at = (iso: string) => Date.parse(iso) / 1000;
+
+	it("says since when, with the day where that is not today", () => {
+		expect(note(at("2026-02-10T12:25:00Z"))).toMatch(/No position from the phone since 10 Feb, \d\d:\d\d\./);
+	});
+
+	it("says so on a day without rows too", () => {
+		expect(note(at("2026-02-10T12:25:00Z"), [])).toContain("No position from the phone");
+	});
+
+	it("says nothing of a phone that reports", () => {
+		expect(note(undefined)).toContain("Still being recorded");
+		expect(note(undefined)).not.toContain("No position");
+	});
+});

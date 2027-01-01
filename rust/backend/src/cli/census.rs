@@ -9,8 +9,8 @@ use backend::db;
 /// An outcome check, not an error check: a stream can stop with every run
 /// exiting 0 and one unread error line in a pod log, and a stream that writes
 /// nothing looks the same from outside. `DATEDIFF` in SQL measures against the
-/// database's today, and every bound is in days, so a wall-clock table's
-/// sub-day offset cannot change the verdict.
+/// database's today, and every table's bound is in days, so a wall-clock table's
+/// sub-day offset cannot change the verdict. The phone's is in hours, over instants.
 pub(crate) async fn freshness() -> Result<()> {
     use sqlx::Row as _;
     let cfg = backend::config::Config::from_env().context("reading configuration")?;
@@ -60,6 +60,24 @@ pub(crate) async fn freshness() -> Result<()> {
                 "{t:<22}  ok: {} days behind",
                 lag.map_or_else(|| "?".into(), |d| d.to_string())
             ),
+        }
+    }
+
+    // The phone's own stream, in hours (`backend::freshness::phone_reason`).
+    let users: Vec<String> = sqlx::query_scalar("SELECT user_id FROM nc_tokens")
+        .fetch_all(&pool)
+        .await
+        .context("listing users")?;
+    let now = chrono::Utc::now().timestamp();
+    for user in &users {
+        let last = backend::classification_inputs::last_report(&pool, user).await?;
+        checked += 1;
+        match backend::freshness::phone_reason(last, now)? {
+            Some(why) => {
+                println!("  ⚠ {why}");
+                stale.push("phone".to_string());
+            }
+            None => println!("{:<22}  ok: its last fix is under two hours old", "phone"),
         }
     }
 

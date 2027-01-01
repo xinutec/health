@@ -185,6 +185,7 @@ impl Config {
     /// credential is empty and the database points nowhere, so a test cannot
     /// reach a real service by accident.
     #[doc(hidden)]
+    // dev-lint: allow-test-only a configuration without an environment, for the tests
     pub fn for_test() -> Self {
         Config {
             db: DbConfig {

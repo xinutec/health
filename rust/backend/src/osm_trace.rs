@@ -371,6 +371,7 @@ pub fn capture_inputs() -> Value {
 
 /// Refuse a fixture captured under inputs this build no longer uses. An absent
 /// stamp (older fixtures) passes; only a present, different one refuses.
+// dev-lint: allow-test-only what a replay asks of a fixture before it believes it
 pub fn check_capture_inputs(meta: &Value) -> Result<(), String> {
     let Some(stamped) = meta.get("captureInputs").and_then(Value::as_object) else {
         return Ok(());

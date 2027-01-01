@@ -367,9 +367,9 @@ pub fn osm_coverage(
 }
 
 /// The tags whose named features are places (`Verified.Geo.Landmarks.VENUE_TAGS`):
-/// `(key, values)`, e.g. `("natural", ["beach"])`. The mirror's fetch asks once
-/// per run and hands the list to [`crate::osm_mirror::parse_element`] and
-/// [`crate::osm_mirror::overpass_query`]; the rule is Lean's.
+/// `(key, values)`, e.g. `("natural", ["beach"])`. An extract run asks once and
+/// hands the list to [`crate::osm_mirror::parse_element`] and
+/// [`crate::osm_mirror::tag_filters`]; the rule is Lean's.
 pub fn venue_tags() -> Result<Vec<(String, Vec<String>)>> {
     #[derive(Deserialize)]
     struct Answer {
@@ -445,18 +445,9 @@ pub fn clip_future(states: &[serde_json::Value], now_ts: i64) -> Result<Vec<serd
 ///
 /// `rows` are `[ts|null, level, deviceVersion|null]` with the instant already
 /// resolved; a `null` instant is dropped, not guessed. Row order matters: of
-/// two rows at one instant, the later is kept.
+/// two rows at one instant, the later is kept. `keep_last` keeps the latest sync
+/// at an unchanged level too: what a forecast counts from.
 pub fn watch_battery_series(
-    rows: &[serde_json::Value],
-    start_utc: i64,
-    end_utc: i64,
-) -> Result<Vec<(i64, i64)>> {
-    watch_battery_series_with(rows, start_utc, end_utc, false)
-}
-
-/// [`watch_battery_series`], with `keep_last` keeping the latest sync at an
-/// unchanged level: what a forecast counts from.
-pub fn watch_battery_series_with(
     rows: &[serde_json::Value],
     start_utc: i64,
     end_utc: i64,
@@ -607,6 +598,7 @@ pub fn row_shapes(sql_types: &[&str]) -> Result<Vec<Option<RowShape>>> {
 /// day of intraday heart rate is thousands of values and a host call each would
 /// be thousands of round trips. This exists so the test can hold that inline
 /// formatter against Lean over a corpus.
+// dev-lint: allow-test-only the rule `row_json`'s own formatter is held against
 pub fn format_date_iso(y: i64, m: i64, d: i64) -> Result<String> {
     #[derive(Deserialize)]
     struct Wire {
@@ -618,6 +610,7 @@ pub fn format_date_iso(y: i64, m: i64, d: i64) -> Result<String> {
 
 /// `Verified.RowShape.formatDateTimeIso`. See [`format_date_iso`] on why this is
 /// not what serves.
+// dev-lint: allow-test-only the rule `row_json`'s own formatter is held against
 pub fn format_date_time_iso(
     y: i64,
     m: i64,
@@ -657,6 +650,7 @@ pub const TAIL_TTL_MS: i64 = 10_000;
 
 /// `Verified.LocationTail`'s constants, from Lean. Used by the test that pins
 /// the consts above.
+// dev-lint: allow-test-only the rule the constants above are held against
 pub fn location_policy() -> Result<(i64, i64, i64)> {
     #[derive(Deserialize)]
     struct Wire {
@@ -672,6 +666,7 @@ pub fn location_policy() -> Result<(i64, i64, i64)> {
 }
 
 /// `Verified.LocationTail.tailAfter` — the reference tail, for the drift test.
+// dev-lint: allow-test-only the rule `location_cache::tail_after` is held against
 pub fn tail_after_ref(tss: &[i64], since: i64) -> Result<Vec<i64>> {
     #[derive(Deserialize)]
     struct Wire {
@@ -1312,6 +1307,15 @@ pub fn owntracks_config(
     })
 }
 
+/// `Verified.Owntracks.silentSince`: the last fix of a phone that has gone silent
+/// since, `None` while it reports as it is asked to.
+pub fn phone_silent_since(last: i64, now: i64) -> Result<Option<i64>> {
+    let r: OptInt = call_json(&serde_json::json!({
+        "op": "phoneSilentSince", "last": last, "now": now,
+    }))?;
+    Ok(r.value)
+}
+
 /// How long a device's OwnTracks fix history is kept, in seconds.
 pub fn owntracks_history_max_age_sec() -> i64 {
     600
@@ -1877,6 +1881,7 @@ pub fn rail_match(
 ///
 /// `Ok(None)` is the degenerate case Lean reports (no viable path), an answer
 /// distinct from an error.
+// dev-lint: allow-test-only the decode by itself, which a stored day is written from with more beside it
 pub fn assemble_segments(input: &impl Serialize) -> Result<Option<serde_json::Value>> {
     Ok(assemble_response(input)?.map(|v| v["segments"].clone()))
 }
@@ -2206,7 +2211,7 @@ pub struct DecodeRequest {
 }
 
 // ---------------------------------------------------------------------------
-// The two Overpass mirrors. Every decision (region, tiles, query, which
+// The two route mirrors. Every decision (region, tiles, which
 // relations survive, whether a run may write) is `Verified.Geo.Osm*`'s; these
 // wrappers move bytes.
 
@@ -2295,25 +2300,6 @@ pub fn mirror_region(
     }))
 }
 
-/// The Overpass QL for one tile. `mode` is `"rail"` or `"bus"`. Coordinates are
-/// rendered here (Lean has no shortest round-trip float printer); fine for a
-/// query string.
-pub fn overpass_query(mode: &str, t: &MirrorTile) -> Result<String> {
-    #[derive(Deserialize)]
-    struct Wire {
-        value: String,
-    }
-    let w: Wire = call_json(&serde_json::json!({
-        "op": "overpassQuery",
-        "mode": mode,
-        "minLat": t.min_lat.to_string(),
-        "minLon": t.min_lon.to_string(),
-        "maxLat": t.max_lat.to_string(),
-        "maxLon": t.max_lon.to_string(),
-    }))?;
-    Ok(w.value)
-}
-
 /// A stop, as Lean resolved it. `seq` is the position in the route direction.
 #[derive(Debug, Clone, Serialize)]
 pub struct RouteStop {
@@ -2338,7 +2324,7 @@ pub struct ExtractedRoute {
     pub stops: Vec<RouteStop>,
 }
 
-/// Parse one tile's Overpass response and keep the relations worth mirroring.
+/// Parse one tile's answer and keep the relations worth mirroring.
 /// The raw body goes to Lean, which owns what an element is.
 pub fn extract_routes(mode: &str, body: &str) -> Result<Vec<ExtractedRoute>> {
     let elements = crate::overpass::elements(body)?;
@@ -2427,47 +2413,4 @@ pub fn mirror_staleness(
         .get("refusal")
         .and_then(|x| x.as_str())
         .map(str::to_string))
-}
-
-/// The circuit breaker's state, opaque to Rust — Lean owns its shape.
-#[derive(Debug, Clone)]
-pub struct BreakerState {
-    inner: serde_json::Value,
-    pub open: bool,
-}
-
-impl BreakerState {
-    pub fn new() -> Self {
-        BreakerState {
-            inner: serde_json::json!({ "failures": [], "openUntilMs": 0 }),
-            open: false,
-        }
-    }
-}
-
-impl Default for BreakerState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// Step the breaker. `event` is `"failure"`, `"success"`, or `"check"`.
-pub fn breaker_step(st: &BreakerState, event: &str, now_ms: u64) -> Result<BreakerState> {
-    let v: serde_json::Value = call_json(&serde_json::json!({
-        "op": "breaker",
-        "event": event,
-        "nowMs": now_ms,
-        "state": st.inner,
-    }))?;
-    let val = v.get("value").context("breaker returned no value")?;
-    Ok(BreakerState {
-        inner: val
-            .get("state")
-            .cloned()
-            .context("breaker returned no state")?,
-        open: val
-            .get("open")
-            .and_then(|x| x.as_bool())
-            .context("breaker returned no open")?,
-    })
 }

@@ -43,6 +43,13 @@ export function wallClockInZone(instantMs: number, tz: string | undefined): stri
   );
 }
 
+/** When he was last seen: the time, and the day where that is not today. */
+export function seenAt(ts: number, timeZone: string | undefined, today: string): string {
+  const at = new Date(ts * 1000);
+  const day = formatDateInTz(at, timeZone) === today ? {} : ({ day: "numeric", month: "short" } as const);
+  return at.toLocaleString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone, ...day });
+}
+
 /** One of the watch's rows, in time. */
 export interface Clocked {
   ts_utc: string;

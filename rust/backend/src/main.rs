@@ -133,16 +133,6 @@ async fn main() -> Result<()> {
         // The serving path records what it could not geocode; this fetches it.
         // Never inline.
         C::FetchGeocodes { dry_run, limit } => fetch_geocodes(dry_run, limit).await,
-        // The Overpass half of the same queue. Its default limit is lower than
-        // the geocode drain's: ~5 MB requests against a two-slot public
-        // endpoint, and one box usually clears many keys.
-        C::FetchOsm {
-            dry_run,
-            limit,
-            kind,
-        } => fetch_osm(dry_run, limit, kind.as_deref()).await,
-        // Both halves, continuously, beside the serving pod: what a fold
-        // declined, and the ground around fixes as they arrive.
         C::ExtractOsm {
             dir,
             dry_run,
@@ -158,8 +148,8 @@ async fn main() -> Result<()> {
         C::RefreshSuperseded { bucket, dry_run } => refresh_superseded(&bucket, dry_run).await,
         C::WatchFetchQueue {
             interval_s,
-            no_overpass,
-        } => watch_fetch_queue(interval_s, no_overpass).await,
+            no_overpass: _,
+        } => watch_fetch_queue(interval_s).await,
         // The decodes, continuously, beside the serving pod: what a read
         // found stale, then the newest stale day held; one process per day.
         C::WatchDecodeQueue { interval_s } => watch_decode_queue(interval_s).await,
@@ -506,7 +496,7 @@ async fn check() -> Result<()> {
         );
     };
 
-    let buses = classification_inputs::bus_route_cache(&pool).await?;
+    let buses = classification_inputs::bus_route_cache(&pool, &check_date).await?;
     let rail_stops = classification_inputs::rail_stops_cache(&pool).await?;
     let decode = classification_inputs::hsmm_decode(&pool, &user, &check_date).await?;
     let sleeps = classification_inputs::sleep_windows(&pool, &user, &check_date).await?;

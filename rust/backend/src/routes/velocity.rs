@@ -6,7 +6,9 @@
 //! # The clip is applied after the cache, per request
 //!
 //! The cached value is the full deterministic day; clipping before seating would
-//! freeze the horizon, and a live day would assert a future already past.
+//! freeze the horizon, and a live day would assert a future already past. Since when the
+//! phone is silent (`Verified.Owntracks.silentSince`) is told per request for the same
+//! reason.
 
 use anyhow::{Context, Result};
 use axum::extract::{Query, State};
@@ -47,6 +49,7 @@ pub async fn fold_slot() -> tokio::sync::SemaphorePermit<'static> {
 }
 
 /// Whether a fold could start right now without waiting.
+// dev-lint: allow-test-only how a test sees that there is one slot
 pub fn fold_slot_free() -> bool {
     FOLD_SLOT.available_permits() > 0
 }
@@ -204,7 +207,24 @@ async fn run(st: &AppState, session: &UserSession, p: Params) -> Result<Response
 
     let mut out = cached;
     out["states"] = Value::Array(states);
+    // Only for the owner, and only of the day under way: a past day's gaps are in it.
+    if date == today && session.share_viewer.is_none() {
+        match phone_silent_since(st, &session.user_id, now_s).await {
+            Ok(Some(since)) => out["phoneSilentSince"] = json!(since),
+            Ok(None) => {}
+            // The day stands without it.
+            Err(e) => tracing::warn!(error = %format!("{e:#}"), "phone's last fix not read"),
+        }
+    }
     Ok(Json(out).into_response())
+}
+
+/// The phone's last fix, where it has gone silent since.
+async fn phone_silent_since(st: &AppState, user_id: &str, now_s: i64) -> Result<Option<i64>> {
+    match classification_inputs::last_report(&st.pool, user_id).await? {
+        Some(last) => lean::phone_silent_since(last, now_s),
+        None => Ok(None),
+    }
 }
 
 /// After a start, fold each user's today and yesterday once in the background,

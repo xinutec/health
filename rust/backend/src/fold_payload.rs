@@ -4,7 +4,7 @@
 //! fixture's recorded trace into the answers.
 //!
 //! Floats cross as their bit pattern (`bits`): formatting the number silently
-//! changes coordinate precision. `tests/suite/fold_payload.rs` compares the
+//! changes coordinate precision. `tests/suite/fold_env.rs` compares the
 //! encoding byte for byte with frozen output, since a wrong field name still
 //! makes a well-formed request.
 
@@ -61,106 +61,6 @@ fn opt_str_at(v: Option<&Value>) -> Value {
 /// values), which is why this is `raw` and not `int`.
 fn raw(o: &Map<String, Value>, k: &str) -> Value {
     o.get(k).cloned().unwrap_or(Value::Null)
-}
-
-/// A `{lat, lon, ts}` path as the fold's triples of bit patterns, or `null`.
-fn path(v: Option<&Value>) -> Value {
-    match v.and_then(Value::as_array) {
-        None => Value::Null,
-        Some(pts) => Value::Array(
-            pts.iter()
-                .map(|p| {
-                    let o = p.as_object();
-                    let g = |k: &str| {
-                        o.and_then(|o| o.get(k))
-                            .and_then(Value::as_f64)
-                            .map(bits)
-                            .map_or(Value::Null, Value::String)
-                    };
-                    json!([g("lat"), g("lon"), g("ts")])
-                })
-                .collect(),
-        ),
-    }
-}
-
-/// One segment in the shape `Day.parseSeg` reads.
-///
-/// Thirty fields, and the tail is the easy half to miss. A short encoding
-/// is no parse error in Lean: absent fields take `Seg`'s defaults, and the fold
-/// answers about a segment that has lost its enrichment.
-pub fn encode_seg(seg: &Value) -> Value {
-    let Some(o) = seg.as_object() else {
-        return Value::Null;
-    };
-    json!({
-        "startTs": raw(o, "startTs"),
-        "endTs": raw(o, "endTs"),
-        "mode": opt_str(o, "mode"),
-        "refinedMode": opt_str(o, "refinedMode"),
-        "confidence": num_bits(o, "confidence"),
-        "confidenceMargin": num_bits(o, "confidenceMargin"),
-        "avgSpeed": num_bits(o, "avgSpeed"),
-        "maxSpeed": num_bits(o, "maxSpeed"),
-        "linearity": num_bits(o, "linearity"),
-        "pointCount": raw(o, "pointCount"),
-        "place": opt_str(o, "place"),
-        "city": opt_str(o, "city"),
-        "wayName": opt_str(o, "wayName"),
-        "refinedReason": opt_str(o, "refinedReason"),
-        // Absent becomes `[]`, not `null`: Lean reads a list.
-        "refinedKinds": o.get("refinedKinds").cloned().unwrap_or_else(|| json!([])),
-        "centroidLat": num_bits(o, "centroidLat"),
-        "centroidLon": num_bits(o, "centroidLon"),
-        // `Option Int` in Lean: a non-numeric id is dropped, not coerced to
-        // NaN.
-        "focusPlaceId": focus_place_id(o.get("focusPlaceId")),
-        "needsReenrich": o.get("needsReenrich").and_then(Value::as_bool).unwrap_or(false),
-        "needsRename": o.get("needsRename").and_then(Value::as_bool).unwrap_or(false),
-        "vehicleKind": opt_str(o, "vehicleKind"),
-        "roadCorridorFraction": num_bits(o, "roadCorridorFraction"),
-        "displayTz": opt_str(o, "displayTz"),
-        "snappedPath": path(o.get("snappedPath")),
-        "matchedPath": path(o.get("matchedPath")),
-        "walkMatchedPath": path(o.get("walkMatchedPath")),
-        "walkSmoothedPath": path(o.get("walkSmoothedPath")),
-        "biometrics": encode_biometrics(o.get("biometrics")),
-    })
-}
-
-/// `string | number | undefined` → `Option Int`. Anything not a number is
-/// dropped rather than coerced to NaN.
-fn focus_place_id(v: Option<&Value>) -> Value {
-    match v {
-        Some(Value::Number(n)) => Value::Number(n.clone()),
-        Some(Value::String(s)) => s
-            .parse::<f64>()
-            .ok()
-            .filter(|f| !f.is_nan())
-            .and_then(serde_json::Number::from_f64)
-            .map_or(Value::Null, Value::Number),
-        _ => Value::Null,
-    }
-}
-
-/// The per-segment biometric summary, or `null` when the segment carries none.
-///
-/// `sleepFraction` is `bits`, not `opt_bits`: a segment with biometrics always
-/// has one.
-fn encode_biometrics(v: Option<&Value>) -> Value {
-    let Some(b) = v.and_then(Value::as_object) else {
-        return Value::Null;
-    };
-    json!({
-        "hrMean": num_bits(b, "hrMean"),
-        "hrMin": num_bits(b, "hrMin"),
-        "hrMax": num_bits(b, "hrMax"),
-        "hrStd": num_bits(b, "hrStd"),
-        "sampleCount": raw(b, "sampleCount"),
-        "overlapsSleep": b.get("overlapsSleep").cloned().unwrap_or(Value::Null),
-        "sleepFraction": num_bits(b, "sleepFraction"),
-        "stepsTotal": num_bits(b, "stepsTotal"),
-    })
 }
 
 /// A `[ts, bits(lat), bits(lon)]` fixture list — the shape both cross-day
@@ -264,25 +164,6 @@ pub fn encode_obs_and_tail(obs: &Value, tail: Option<&Value>) -> Map<String, Val
     m.insert("dayTz".into(), opt_str_at(tg("dayTz")));
     m.insert("bracketPlace".into(), opt_str_at(tg("bracketPlace")));
     m
-}
-
-/// The mined `mode_biometrics` rows, as the eleven-tuple `env.modeStats` takes.
-pub fn encode_mode_stats(v: Option<&Value>) -> Value {
-    arr_map(v, |m| {
-        json!([
-            opt_str(m, "mode"),
-            num_bits(m, "hrMean"),
-            num_bits(m, "hrStd"),
-            raw(m, "hrSampleCount"),
-            num_bits(m, "cadenceMean"),
-            num_bits(m, "cadenceStd"),
-            raw(m, "cadenceSampleCount"),
-            num_bits(m, "speedMean"),
-            num_bits(m, "speedStd"),
-            raw(m, "speedSampleCount"),
-            raw(m, "sampleCount"),
-        ])
-    })
 }
 
 /// A required float field: `bits`, with a default when absent.

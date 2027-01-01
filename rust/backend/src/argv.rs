@@ -195,16 +195,6 @@ pub enum Command {
         #[arg(required = true)]
         dates: Vec<String>,
     },
-    /// fill the OSM mirror where the fold found no coverage
-    FetchOsm {
-        #[arg(long)]
-        dry_run: bool,
-        #[arg(long, default_value_t = 40)]
-        limit: i64,
-        /// only this queue kind (`osm_railway`, …); every kind when absent
-        #[arg(long)]
-        kind: Option<String>,
-    },
     /// queue a refresh of every box of a bucket filed under an older vocabulary
     /// (a changed road filter), behind every question a day needs
     RefreshSuperseded {
@@ -250,9 +240,8 @@ pub enum Command {
         /// seconds between looks at the queue
         #[arg(long, default_value_t = 15)]
         interval_s: u64,
-        /// queue map questions and fetch geocodes, but fetch nothing from
-        /// Overpass: the queue is drained elsewhere (`fetch-osm`)
-        #[arg(long)]
+        /// says nothing any more; the running manifest still passes it
+        #[arg(long, hide = true)]
         no_overpass: bool,
     },
     /// decode stale days continuously: what the reads queued, then the newest stale stored day

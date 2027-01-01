@@ -1,37 +1,4 @@
-//! `encode_seg` against frozen reference output (`fixtures/encode-seg-ts.json`,
-//! the retired encoder over corpus segments), not hand-written expectations.
-//!
-//! Lean's `Seg` defaults absent fields, so a short encoding is answered as a
-//! well-formed segment that lost its enrichment: whole objects are compared.
-
-use backend::fold_payload::encode_seg;
-use serde_json::Value;
-
-#[test]
-fn every_captured_segment_encodes_as_the_typescript_does() {
-    let raw = include_str!("../fixtures/encode-seg-ts.json");
-    let cases: Vec<Value> = serde_json::from_str(raw).expect("fixture parses");
-    assert!(
-        cases.len() >= 100,
-        "fixture shrank to {} segments — regenerate it",
-        cases.len()
-    );
-
-    let mut checked = 0usize;
-    for (i, case) in cases.iter().enumerate() {
-        let input = case.get("in").expect("case has an input");
-        let want = case.get("out").expect("case has an expected encoding");
-        let got = encode_seg(input);
-        assert_eq!(
-            &got,
-            want,
-            "segment {i} encodes differently\n  in: {}",
-            serde_json::to_string(input).unwrap_or_default()
-        );
-        checked += 1;
-    }
-    assert_eq!(checked, cases.len());
-}
+//! A float crosses to Lean as its bit pattern.
 
 /// The float encoding, pinned on its own: a decimal coordinate instead of its
 /// bit pattern is a silent precision change that would look like an algorithm

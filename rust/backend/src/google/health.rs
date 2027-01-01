@@ -511,14 +511,6 @@ pub fn rfc3339_to_utc_datetime(s: &str) -> Option<String> {
         .map(|dt| dt.naive_utc().format("%Y-%m-%d %H:%M:%S").to_string())
 }
 
-/// A UTC `DATETIME` string as the RFC-3339 instant a `filter` wants, for turning
-/// a stored `MAX(ts_utc)` into a bound. Parsed, so a bad readout is `None`.
-pub fn utc_datetime_to_rfc3339(s: &str) -> Option<String> {
-    chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S")
-        .ok()
-        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
-}
-
 /// A physical instant plus its protobuf-Duration offset (`"3600s"`) as the local
 /// wall-clock `DATETIME`. Sleep sessions and step intervals carry no civil
 /// fields, and physical + utcOffset is Google's intended derivation. Both parsed,

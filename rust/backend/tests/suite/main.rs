@@ -76,7 +76,6 @@ mod osm_trace;
 mod overpass;
 mod overpass_extract;
 mod overpass_plan;
-mod overpass_status;
 mod owntracks_rules;
 mod phonetrack_parse;
 mod phonetrack_split;

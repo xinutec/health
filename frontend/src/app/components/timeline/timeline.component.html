@@ -8,10 +8,16 @@
     }
   </mat-card-header>
   <mat-card-content>
+    @if (silentSince(); as since) {
+      <p class="provisional">
+        <mat-icon class="provisional-icon">location_off</mat-icon>
+        <span>No position from the phone since {{ since }}. Is OwnTracks running?</span>
+      </p>
+    }
     @if (rows().length === 0) {
       <p class="no-data">No timeline data available</p>
     } @else {
-      @if (stillRecording()) {
+      @if (stillRecording() && silentSince() === null) {
         <p class="provisional">
           <mat-icon class="provisional-icon">schedule</mat-icon>
           <span>Still being recorded — recent rows can change as data arrives.</span>

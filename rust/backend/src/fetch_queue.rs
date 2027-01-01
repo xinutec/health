@@ -3,8 +3,9 @@
 //! The fold declines a lookup it has no data for ("nothing is there" would be a
 //! claim), and without a record the same coordinate went unanswered on every
 //! fold. Fetching inline would put a network round trip on the serving path, so
-//! the request records and `crate::fetch_drain` fetches within seconds: the day
-//! is blank once and right on its next view.
+//! the request records it: a street name is fetched within seconds
+//! (`crate::fetch_drain`), a map question by the hourly extract
+//! (`crate::extract_drain`).
 //!
 //! `kind` is `osm_cache.query_type`, so the drain writes into the cache the
 //! fold reads.
@@ -13,8 +14,8 @@
 //! failure rather than fail a page; the next fold records the miss again.
 //!
 //! Every decline comes through `MirrorSource`'s coverage gate, the one writer.
-//! The drain runs in the `health-fetch` sidecar, or by hand as
-//! `backend fetch-osm` / `fetch-geocodes`.
+//! The names' drain runs in the `health-fetch` sidecar, or by hand as
+//! `backend fetch-geocodes`.
 
 use anyhow::{Context, Result};
 use sqlx::{MySqlPool, Row};
@@ -51,7 +52,7 @@ pub fn parse_queue_key(key: &str) -> Option<(f64, f64, f64)> {
 
 /// The wait after a first failed attempt, in seconds; each later failure waits
 /// [`RETRY_FACTOR`] times longer, up to [`RETRY_CAP_S`]. A count of quick
-/// retries ran out inside one Overpass outage and retired every key asked in
+/// retries ran out inside one outage and retired every key asked in
 /// it; a wait outlasts the outage, and a key that never succeeds costs one
 /// request a day and stays visible with its count and error.
 pub const RETRY_BASE_S: i64 = 60;

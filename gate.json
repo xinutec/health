@@ -108,7 +108,7 @@
         "rust/Cargo.toml",
         "--workspace",
         "-E",
-        "not (binary(=corpus_gate) | binary(=hsmm_decode_corpus))"
+        "not (binary(=corpus_gate) | binary(=hsmm_decode_corpus) | binary(=database))"
       ],
       "artifacts": [],
       "cwd": ".",
@@ -116,6 +116,42 @@
         "HEALTH_MODE_TRACE": "1"
       },
       "name": "rust workspace tests",
+      "timeout_s": 1800
+    },
+    {
+      "argv": [
+        "nix",
+        "develop",
+        "--no-warn-dirty",
+        "--command",
+        "nix",
+        "run",
+        "git+file:../dev-lint?ref=HEAD#with-test-db",
+        "--",
+        "--database",
+        "health",
+        "--user",
+        "health",
+        "--password",
+        "health",
+        "--url-env",
+        "HEALTH_TEST_DATABASE_URL",
+        "--",
+        "scripts/dev",
+        "cargo",
+        "nextest",
+        "run",
+        "--manifest-path",
+        "rust/Cargo.toml",
+        "-p",
+        "backend",
+        "--test",
+        "database"
+      ],
+      "artifacts": [],
+      "cwd": ".",
+      "env": {},
+      "name": "database tests (against a real MariaDB)",
       "timeout_s": 1800
     },
     {

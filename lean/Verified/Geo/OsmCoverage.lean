@@ -14,7 +14,7 @@ here, so an empty answer would be a false claim.
 * A row with no `fetchedAt` (legacy) is fresh, or the whole mirror refetches.
 
 `hasLocalData` short-circuits all of it, staleness included, so a city already
-brought back as overflow does not loop on Overpass timeouts. The host reads a
+brought back as overflow is not asked for again and again. The host reads a
 landmark box only under its fetch vocabulary (`osm_mirror::coverage_rows`)
 and never asks `hasLocalData` for landmarks (`mirror_source`).
 

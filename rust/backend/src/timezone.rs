@@ -49,15 +49,6 @@ pub fn wall_clock_to_unix(s: &str, tz: &str) -> Option<i64> {
     }
 }
 
-/// A wall clock plus its zone as a UTC `YYYY-MM-DD HH:MM:SS` for storage;
-/// `None` without a zone rather than a guess.
-pub fn wall_clock_to_utc_string(wall_clock: &str, tz: Option<&str>) -> Option<String> {
-    let tz = tz?;
-    let unix = wall_clock_to_unix(wall_clock, tz)?;
-    let dt = chrono::DateTime::from_timestamp(unix, 0)?;
-    Some(dt.format("%Y-%m-%d %H:%M:%S").to_string())
-}
-
 /// The half-open UTC instant range `[start_utc, end_utc)` a civil date covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DayBounds {

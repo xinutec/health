@@ -80,6 +80,7 @@ pub struct Called {
 
 impl Called {
     /// The asks nothing answered.
+    // dev-lint: allow-test-only how the tests read what a call asked
     pub fn declined(&self) -> Vec<Ask> {
         self.asks
             .iter()
@@ -89,6 +90,7 @@ impl Called {
     }
 
     /// `(answered, declined)` for the asks of one table.
+    // dev-lint: allow-test-only how the tests read what a call asked
     pub fn count(&self, what: &str) -> (u64, u64) {
         self.asks
             .iter()

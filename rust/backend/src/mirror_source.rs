@@ -595,8 +595,7 @@ impl MirrorSource {
                 .with_context(|| format!("coverage gate for {bucket} with local data"))?;
             crate::fold::LEDGER.charge("cover", t0.elapsed().as_nanos() as u64);
         }
-        // Recorded for the drain, not fetched here: an Overpass round trip has
-        // no place inside a fold. Inside the memo, so one question is recorded
+        // Recorded for the hourly extract, not fetched here. Inside the memo, so one question is recorded
         // once even though `nearbyWays` asks four buckets per coordinate.
         if !covered
             && self.misses == Misses::Queue

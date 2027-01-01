@@ -1,11 +1,9 @@
-//! The OSM mirror's write half: the Overpass fetch filling `osm_lines`,
-//! `osm_points` and `osm_coverage` ([`crate::mirror_source`] reads).
+//! The OSM mirror's write half: what the extracts give ([`crate::extract_drain`]),
+//! into `osm_lines`, `osm_points` and `osm_coverage` ([`crate::mirror_source`] reads).
 //!
 //! The tag filters, bucket precedence and WKT shapes match the rows already in
 //! the mirror: a mirror half-filled by two definitions of `highway` is worse
-//! than one half-empty. It runs in the drain beside the pod
-//! ([`crate::fetch_drain`]), with no request waiting and its own memory, so the
-//! box is sized to the question ([`half_width_for`]).
+//! than one half-empty. A box is sized to the question ([`half_width_for`]).
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Map, Value};
@@ -82,9 +80,7 @@ pub fn fetch_bbox_around(lat: f64, lon: f64, half_width_m: f64) -> Bbox {
 }
 
 /// One tag filter of a bucket: an element kind, a key, the values it must hold
-/// (any, when `None`), and whether the element must be named. The Overpass query
-/// renders these ([`TagFilter::render`]) and the extract reader matches them
-/// ([`TagFilter::matches`]), so the two cannot disagree.
+/// (any, when `None`), and whether the element must be named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TagFilter {
     /// `node` or `way`.
@@ -111,20 +107,6 @@ impl TagFilter {
             values: Some(values.iter().map(|v| (*v).to_string()).collect()),
             named: false,
         }
-    }
-
-    /// The Overpass QL selector, without its bbox.
-    #[must_use]
-    pub fn render(&self) -> String {
-        let mut out = format!("{}[\"{}\"", self.kind, self.key);
-        if let Some(vs) = &self.values {
-            out.push_str(&format!("~\"^({})$\"", vs.join("|")));
-        }
-        out.push(']');
-        if self.named {
-            out.push_str("[\"name\"]");
-        }
-        out
     }
 
     /// Does an element of `kind` with `tag` (a lookup) pass this filter?
@@ -221,7 +203,7 @@ pub fn tag_filters(
     })
 }
 
-/// Every bucket this module can fetch. The drain walks them in this order.
+/// Every bucket of the mirror.
 pub const BUCKETS: [&str; 7] = [
     "highway",
     "railway",
@@ -231,32 +213,6 @@ pub const BUCKETS: [&str; 7] = [
     "waterway",
     "aeroway",
 ];
-
-/// The Overpass query body for one bucket over a box. Overpass's bbox is
-/// `(south, west, north, east)`, the opposite of WKT's `(lon, lat)`. The landmark
-/// fetch also asks for named features with [`crate::lean::venue_tags`].
-pub fn overpass_query(
-    feature_type: &str,
-    bbox: &Bbox,
-    venue_tags: &[(String, Vec<String>)],
-) -> Result<String> {
-    let Some(filters) = tag_filters(feature_type, venue_tags) else {
-        bail!("no Overpass filter is defined for feature_type={feature_type}");
-    };
-    let filters: Vec<String> = filters.iter().map(TagFilter::render).collect();
-    let b = format!(
-        "{},{},{},{}",
-        bbox.min_lat, bbox.min_lon, bbox.max_lat, bbox.max_lon
-    );
-    let stanzas = filters
-        .iter()
-        .map(|f| format!("  {f}({b});"))
-        .collect::<Vec<_>>()
-        .join("\n");
-    Ok(format!(
-        "[out:json][timeout:25];\n(\n{stanzas}\n);\nout tags geom;"
-    ))
-}
 
 /// Tag precedence for the bucket a fetched element lands in: the first match
 /// wins, so a way tagged `highway` and `railway` is rail (the rarer signal), and a
@@ -326,30 +282,28 @@ impl Feature {
     }
 }
 
-/// One Overpass element, typed: as a `Value` tree a dense box's answer is over
-/// ten times its body. An absent or `null` field drops the element; a field of
-/// the wrong type fails the whole answer.
-#[derive(Debug, Default, serde::Deserialize)]
+/// One map element as the extract reader gives it ([`crate::osm_extract`]), typed: as a
+/// `Value` tree a dense box is over ten times its size. One that lacks a field is dropped.
+#[derive(Debug, Default)]
 pub struct Element {
-    #[serde(rename = "type")]
+    /// `node`, `way` or `relation`.
     pub kind: Option<String>,
     pub id: Option<OsmId>,
     pub lat: Option<f64>,
     pub lon: Option<f64>,
     /// Insertion order, as `tags_json` has always been written.
-    #[serde(default)]
     pub tags: Map<String, Value>,
     pub geometry: Option<Vec<Option<LatLon>>>,
 }
 
 /// One vertex of a way's `geometry`.
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug)]
 pub struct LatLon {
     pub lat: f64,
     pub lon: f64,
 }
 
-/// Translate one Overpass element, or `None` without a bucketed tag or usable
+/// Translate one element, or `None` without a bucketed tag or usable
 /// geometry. Relations are dropped (neither table holds one). A named feature
 /// with a [`crate::lean::venue_tags`] tag and no venue tag is a landmark (a
 /// hotel mapped as the building alone, a beach).
@@ -420,17 +374,6 @@ pub fn parse_element(el: &Element, venue_tags: &[(String, Vec<String>)]) -> Opti
         tags_json: serde_json::to_string(tags).ok()?,
         geom_wkt,
     })
-}
-
-/// Every feature in one Overpass answer.
-pub fn features_from_body(
-    body: &str,
-    venue_tags: &[(String, Vec<String>)],
-) -> Result<Vec<Feature>> {
-    Ok(crate::overpass::elements_as::<Element>(body)?
-        .iter()
-        .filter_map(|el| parse_element(el, venue_tags))
-        .collect())
 }
 
 /// How many rows go into one INSERT.

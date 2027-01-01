@@ -5,7 +5,7 @@ use serde_json::json;
 
 use backend::google::health::{
     SleepLogId, civil_datetime, numeric, parse_sleep_point, rfc3339_to_utc_datetime,
-    utc_datetime_to_rfc3339, wall_clock_from_physical,
+    wall_clock_from_physical,
 };
 
 #[test]
@@ -65,27 +65,6 @@ fn a_quoted_number_reads_and_a_non_numeric_string_still_does_not() {
     // Not a permissive fallback: a value we cannot read is not one we guess.
     assert_eq!(numeric(&json!("n/a")), None);
     assert_eq!(numeric(&json!(null)), None);
-}
-
-/// The high-water mark crosses from `MAX(ts_utc)` back into a `filter` bound.
-/// A splice instead of a parse would happily emit a filter from a mangled
-/// readout; the round trip below is the property the sync path leans on.
-#[test]
-fn a_stored_utc_datetime_round_trips_into_a_filter_bound() {
-    assert_eq!(
-        utc_datetime_to_rfc3339("2026-09-01 06:05:09").as_deref(),
-        Some("2026-09-01T06:05:09Z")
-    );
-    assert_eq!(
-        utc_datetime_to_rfc3339("2026-09-01 06:05:09")
-            .as_deref()
-            .and_then(rfc3339_to_utc_datetime)
-            .as_deref(),
-        Some("2026-09-01 06:05:09"),
-        "the two converters must be inverses on the stored format"
-    );
-    assert_eq!(utc_datetime_to_rfc3339("2026-09-01T06:05:09Z"), None);
-    assert_eq!(utc_datetime_to_rfc3339("not a time"), None);
 }
 
 /// A synthetic sleep point exercising every trap at once: quoted minutes, a

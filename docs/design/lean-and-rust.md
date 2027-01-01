@@ -73,7 +73,7 @@ Rust, already holding the data, and the Lean route is three times the work.
 This is not fixed by intending to do better. It was measured on 2026-09-12 and
 the session that measured it had itself added three new rules to the Rust side
 in two days while the identical kind of rule sat in Lean beside it
-(`coverageRefusal` is in Lean; `OverpassBreaker` is in Lean).
+(`coverageRefusal` is in Lean).
 
 Expect the gradient. Budget for it.
 

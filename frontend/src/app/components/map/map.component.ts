@@ -17,8 +17,8 @@ import { MatCheckboxModule } from "@angular/material/checkbox";
 import * as L from "leaflet";
 import { modeStyle } from "../../modes";
 import { displayTzAt, type EpisodeGeometry, type LatestFix, type VelocityData } from "../../services/health.service";
-import { todayLocal } from "../../time-utils";
-import { INFERRED_NOTE, WALLED_NOTE, seenAt, sourceLabel, type When, whenThere } from "./map.labels";
+import { seenAt, todayLocal } from "../../time-utils";
+import { INFERRED_NOTE, WALLED_NOTE, sourceLabel, type When, whenThere } from "./map.labels";
 import { goesOn, lineRuns } from "./map.lines";
 
 /** Longest gap (m) between two episodes' drawn ends that still joins the next

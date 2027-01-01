@@ -31,7 +31,7 @@ use crate::osm_mirror::{Bbox, Element, LatLon, OsmId, TagFilter};
 pub const CELL_DEG: f64 = 0.05;
 
 /// The route values each mode's relations carry, as
-/// `Verified.Geo.OsmBusRoutes` / `OsmRailStops` query them.
+/// `Verified.Geo.OsmBusRoutes` / `OsmRailStops` keep them.
 pub fn route_values(mode: &str) -> Option<&'static [&'static str]> {
     match mode {
         "bus" => Some(&["bus"]),
