@@ -18,9 +18,9 @@
 		[busy]="dataLoading()"
 		(refresh)="reloadAll()"
 		(refreshingChange)="pullRefreshing.set($event)">
-	@if (missingTables(); as names) {
+	@if (notice(); as sentence) {
 		<div class="load-error">
-			<p>Couldn't load {{ names }}.</p>
+			<p>{{ sentence }}</p>
 			<button mat-stroked-button (click)="reloadAll()">Retry</button>
 		</div>
 	}

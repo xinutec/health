@@ -596,7 +596,32 @@ describe("DashboardComponent — a page left open", () => {
 		expect(cmp.activity(), "the Trends chart").toHaveLength(1);
 		expect(cmp.intradayHr()).toHaveLength(1);
 		expect(cmp.velocity()).toBe(shown);
-		expect((fixture.nativeElement as HTMLElement).querySelector(".load-error")?.textContent).toContain("activity");
+		const notice = (): string | undefined =>
+			(fixture.nativeElement as HTMLElement).querySelector(".load-error p")?.textContent?.trim();
+		expect(notice()).toBe("Couldn't refresh. This is from 09:00.");
+
+		cmp.reloadAll();
+		await pump(fixture);
+		expect(cmp.velocity(), "pulled down in vain").toBe(shown);
+		expect(notice()).toBe("Couldn't refresh. This is from 09:00.");
+
+		cmp.changeDay(-1);
+		await pump(fixture);
+		expect(notice(), "a day never read").toMatch(/^Couldn't load .*heart rate.*activity.*sleep/);
+		expect(cmp.velocityError()).toBe(true);
+		cmp.changeDay(1);
+		await pump(fixture);
+
+		const online = makeHealthMock({ activity: [activity("2026-06-16", 8000)] });
+		Object.assign(mock.health, online.health);
+		vi.setSystemTime(at(16, 19));
+		window.dispatchEvent(new Event("online"));
+		await pump(fixture);
+		await pump(fixture);
+		online.pending.get("2026-06-16")?.resolve(vel());
+		await pump(fixture);
+		expect(cmp.latestActivity()?.steps, "the network is back").toBe(8000);
+		expect(notice()).toBeUndefined();
 	});
 
 	it("shows the last known position until the first new one", async () => {

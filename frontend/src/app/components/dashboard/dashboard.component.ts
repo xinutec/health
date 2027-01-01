@@ -43,7 +43,7 @@ import {
 	type BatteryForecasts,
 	type VelocityData,
 } from "../../services/health.service";
-import { browserTimezone, formatDateInTz, todayLocal, untilMidnight } from "../../time-utils";
+import { browserTimezone, formatDateInTz, seenAt, todayLocal, untilMidnight } from "../../time-utils";
 
 /** How often to poll for the latest PhoneTrack fix while today's Map
  *  tab is open. */
@@ -112,13 +112,13 @@ interface WindowData {
 	failed: readonly string[];
 }
 
-/** A table that failed to load keeps the rows it `had`, none the first time,
- *  and is named in `failed`: the view tells a failed load from an empty week,
- *  and rows read earlier from those of now. An abort is a superseded load, not
- *  a failure. */
-function missing<T>(failed: string[], name: string, had: T): (e: unknown) => T {
+/** What failed to load keeps what it `had`, nothing the first time, and is
+ *  named in `failed`: the view tells a failed load from an empty week, and
+ *  what was read earlier from what is so now. An abort is a superseded load,
+ *  not a failure. */
+function missing<T>(failed: string[], had: T, ...names: string[]): (e: unknown) => T {
 	return (e: unknown) => {
-		if (!(e instanceof DOMException && e.name === "AbortError")) failed.push(name);
+		if (!(e instanceof DOMException && e.name === "AbortError")) failed.push(...names);
 		return had;
 	};
 }
@@ -282,12 +282,12 @@ export class DashboardComponent implements OnInit, OnDestroy {
 			const had = untracked(this.windowData.value);
 			const bodyBeforeP = this.health.getBodyBefore(days, abortSignal).catch(() => had.bodyBefore);
 			const [[activity, tActivity], [sleep, tSleep], [hrv, tHrv], [body, tBody], [breathing, tBreathing], [spo2, tSpo2]] = await Promise.all([
-				timed(this.health.getActivity(days, abortSignal).catch(missing(failed, "activity", had.activity))),
-				timed(this.health.getSleep(days, abortSignal).catch(missing(failed, "sleep", had.sleep))),
-				timed(this.health.getHrv(days, abortSignal).catch(missing(failed, "HRV", had.hrv))),
-				timed(this.health.getBody(days, abortSignal).catch(missing(failed, "weight", had.body))),
-				timed(this.health.getBreathing(days, abortSignal).catch(missing(failed, "breathing rate", had.breathing))),
-				timed(this.health.getSpo2(days, abortSignal).catch(missing(failed, "SpO₂", had.spo2))),
+				timed(this.health.getActivity(days, abortSignal).catch(missing(failed, had.activity, "activity"))),
+				timed(this.health.getSleep(days, abortSignal).catch(missing(failed, had.sleep, "sleep"))),
+				timed(this.health.getHrv(days, abortSignal).catch(missing(failed, had.hrv, "HRV"))),
+				timed(this.health.getBody(days, abortSignal).catch(missing(failed, had.body, "weight"))),
+				timed(this.health.getBreathing(days, abortSignal).catch(missing(failed, had.breathing, "breathing rate"))),
+				timed(this.health.getSpo2(days, abortSignal).catch(missing(failed, had.spo2, "SpO₂"))),
 			]);
 			const bodyBefore = await bodyBeforeP;
 			this.timings.update((t) => ({
@@ -333,12 +333,13 @@ export class DashboardComponent implements OnInit, OnDestroy {
 				return p.then((v) => [v, performance.now() - start] as [T, number]);
 			};
 			const [[stages, tStages], [hr, tHr], [velocity, tVelocity]] = await Promise.all([
-				timed(this.health.getSleepStages(date, abortSignal).catch(missing(failed, "sleep stages", had.stages))),
-				timed(this.health.getHeartRateIntraday(date, abortSignal).catch(missing(failed, "heart rate", had.hr))),
+				timed(this.health.getSleepStages(date, abortSignal).catch(missing(failed, had.stages, "sleep stages"))),
+				timed(this.health.getHeartRateIntraday(date, abortSignal).catch(missing(failed, had.hr, "heart rate"))),
 				timed(
 					!this.showsLocation()
 						? Promise.resolve(null)
 						: this.health.getVelocity(date, abortSignal, walkMatch).catch((e: unknown) => {
+						if (had.velocity !== null) return missing(failed, had.velocity, "your day")(e);
 						// Distinguish a genuine load failure from an empty day so the
 						// view can offer a retry instead of silently rendering "no
 						// data". An aborted request (superseded day-navigation) is not
@@ -366,7 +367,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 			const failed: string[] = [];
 			const day = await this.health
 				.getDay(date, abortSignal)
-				.catch(missing(failed, "activity and sleep", untracked(this.daySummary.value)));
+				.catch(missing(failed, untracked(this.daySummary.value), "activity", "sleep"));
 			return { ...day, failed };
 		},
 	});
@@ -408,13 +409,20 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	readonly batteryForecast = signal<BatteryForecasts | null>(null);
 	/** Background fetches in a row since the day last loaded or was returned to. */
 	private readonly quietTries = signal(0);
-	/** When the whole day on screen was read, ms. */
-	private readAt = 0;
+	/** Which day was last read without a failure, and when, ms. */
+	private readonly read = signal({ date: "", at: 0 });
 	readonly velocity = computed(() => this.displayedDay().velocity);
-	/** The tables this view failed to load, as a phrase, or "" when none did. */
-	readonly missingTables = computed(() =>
-		listOf([...this.displayedDay().failed, ...this.daySummary.value().failed, ...this.windowData.value().failed]),
-	);
+	/** What could not be read, as a sentence, or "" when all was. Nothing at all,
+	 *  as without a network: then how old the page is says more than its parts. */
+	readonly notice = computed(() => {
+		const failed = [this.displayedDay().failed, this.daySummary.value().failed, this.windowData.value().failed];
+		const names = new Set(failed.flat());
+		if (names.size === 0) return "";
+		const { date, at } = this.read();
+		if (date === this.displayedDate() && failed.every((part) => part.length > 0))
+			return `Couldn't refresh. This is from ${seenAt(at / 1000, undefined, this.today())}.`;
+		return `Couldn't load ${listOf([...names])}.`;
+	});
 
 	/** Set when a velocity load rejected (network/server error), cleared at
 	 *  the start of each load. Lets the view tell "this day's location data
@@ -502,7 +510,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 			if (this.dayData.status() === "resolved") {
 				this.lastDay.set(this.dayData.value());
 				this.quietTries.set(0);
-				this.readAt = Date.now();
+				if (this.dayData.value().failed.length === 0) this.read.set({ date: this.selectedDate(), at: Date.now() });
 				this.hasLoadedOnce.set(true);
 				// The resolved value is for the current request key (selectedDate),
 				// so this is the date now on screen. Drives the map's fit key.
@@ -547,7 +555,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 			this.retryAuth();
 			if (!this.dataReady()) return;
 			this.turnDay();
-			if (this.dayData.isLoading() || Date.now() - this.readAt < RETURN_REFRESH_AFTER_MS) return;
+			if (this.dayData.isLoading() || Date.now() - this.read().at < RETURN_REFRESH_AFTER_MS) return;
 			this.quietTries.set(0);
 			this.reloadTables();
 			void this.quietRefresh("day");
@@ -746,23 +754,26 @@ export class DashboardComponent implements OnInit, OnDestroy {
 
 	/** Read the day on screen again without the loading state: the whole of it,
 	 *  or its velocity alone where a newer decode is on its way. What arrives
-	 *  replaces what is shown, if the reader is still on that day. A failure
-	 *  leaves what is shown. */
+	 *  replaces what is shown, if the reader is still on that day. */
 	private async quietRefresh(what: "day" | "velocity"): Promise<void> {
 		const date = this.selectedDate();
 		const walkMatch = this.walkMatch();
+		const show = (read: Partial<DayData>): void => {
+			if (date !== this.selectedDate() || walkMatch !== this.walkMatch() || this.dayData.isLoading()) return;
+			const day = { ...this.dayData.value(), ...read };
+			this.dayData.set(day);
+			this.lastDay.set(day);
+		};
 		try {
 			const [velocity, rest] = await Promise.all([
 				this.showsLocation() ? this.health.getVelocity(date, undefined, walkMatch) : null,
 				what === "day" ? Promise.all([this.health.getSleepStages(date), this.health.getHeartRateIntraday(date)]) : null,
 			]);
-			if (date !== this.selectedDate() || walkMatch !== this.walkMatch() || this.dayData.isLoading()) return;
-			const day = { ...this.dayData.value(), velocity, ...(rest && { stages: rest[0], hr: rest[1], failed: [] }) };
-			this.dayData.set(day);
-			this.lastDay.set(day);
-			if (rest) this.readAt = Date.now();
+			show({ velocity, ...(rest && { stages: rest[0], hr: rest[1], failed: [] }) });
+			if (rest) this.read.set({ date, at: Date.now() });
 		} catch {
-			// What is on screen stands; the next visit asks again.
+			// What is on screen stands, and is named; the next visit asks again.
+			if (what === "day") show({ failed: ["your day"] });
 		}
 	}
 

@@ -473,6 +473,26 @@ test("without a network the page says so, and asks nobody to sign in @ phone wid
 	await expect(page.locator(".day-label:visible")).toHaveText("Today");
 });
 
+test("come back to without a network, the page keeps what it shows and says so @ phone width", async ({ page }, testInfo) => {
+	await page.clock.install({ time: new Date(`${day(0)}T12:00:00`) });
+	await mockApi(page);
+	let network = true;
+	await page.route("**/api/**", (r) => (network ? r.fallback() : r.abort()));
+	await page.goto("/");
+	await expect(page.getByText("8,421")).toBeVisible();
+	network = false;
+	await page.clock.fastForward("05:00");
+	await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+	await expect(page.getByText("Couldn't refresh. This is from 12:00.")).toBeVisible();
+	await expect(page.getByText("8,421")).toBeVisible();
+	await expect(page.getByText("University College Hospital").first()).toBeVisible();
+	await expectCleanLayout(page, testInfo);
+	await page.screenshot({ path: testInfo.outputPath("came-back-offline.png") });
+	network = true;
+	await page.evaluate(() => window.dispatchEvent(new Event("online")));
+	await expect(page.getByText("Couldn't refresh")).toHaveCount(0);
+});
+
 // The phone's app keeps the page over night: it must not call yesterday today then.
 test("a page left open over night shows the new day in the morning", async ({ page }) => {
 	const asked: (string | null)[] = [];
