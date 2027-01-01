@@ -19,6 +19,7 @@ import type {
 	BodyBefore,
 	BodyDay,
 	BreathingDay,
+	DayRows,
 	HeartRatePoint,
 	HrvDay,
 	RestHrDay,
@@ -201,6 +202,11 @@ async function mockApi(page: Page): Promise<void> {
 	await page.route("**/api/**", (r) => r.fulfill({ status: 204, body: "" }));
 	await page.route("**/api/me", (r) => r.fulfill({ json: ME }));
 	await page.route("**/api/activity*", (r) => r.fulfill({ json: ACTIVITY }));
+	await page.route("**/api/day?*", (r) => {
+		const date = new URL(r.request().url()).searchParams.get("date");
+		const of = <T extends { date: string }>(rows: T[]): T[] => rows.filter((row) => row.date === date);
+		return r.fulfill({ json: { activity: of(ACTIVITY), sleep: of(SLEEP) } satisfies DayRows });
+	});
 	await page.route("**/api/hrv*", (r) => r.fulfill({ json: HRV }));
 	await page.route("**/api/body*", (r) => r.fulfill({ json: BODY }));
 	await page.route("**/api/body/before*", (r) => r.fulfill({ json: BODY_BEFORE }));
@@ -427,6 +433,66 @@ test("the page lives on when the day changes behind the Map tab", async ({ page 
 	await page.waitForLoadState("networkidle");
 	await page.getByRole("tab", { name: "Day" }).click();
 	await expect(page.locator("app-intraday-hr canvas")).toBeVisible();
+});
+
+test("Map tab — a day that could not be loaded is not called one without location", async ({ page }) => {
+	await mockApi(page);
+	let network = false;
+	await page.route("**/api/velocity*", (r) => (network ? r.fulfill({ json: VELOCITY }) : r.abort()));
+	await page.goto("/?tab=map");
+	await expect(page.getByText("Couldn't load your location").filter({ visible: true })).toBeVisible();
+	await expect(page.getByText("No location data for this day")).toHaveCount(0);
+	network = true;
+	await page.getByRole("button", { name: "Retry" }).filter({ visible: true }).click();
+	await expect(page.locator("app-map")).toBeVisible();
+});
+
+test("Map tab — shows where he is when the day could not be loaded", async ({ page }) => {
+	await mockApi(page);
+	await page.route("**/api/velocity*", (r) => r.abort());
+	await page.route(/tile\.openstreetmap\.org/, (r) => r.abort());
+	await page.route("**/api/location/latest", (r) =>
+		r.fulfill({ json: { lat: 51.5, lon: -0.1, ts: Date.now() / 1000, accuracy: 10 } satisfies LatestFix }),
+	);
+	await page.goto("/?tab=map");
+	await expect(page.getByText("Couldn't load your location").filter({ visible: true })).toBeVisible();
+	await expect(page.getByText("Last seen")).toBeVisible();
+});
+
+test("without a network the page says so, and asks nobody to sign in @ phone width", async ({ page }, testInfo) => {
+	await mockApi(page);
+	let network = false;
+	await page.route("**/api/me", (r) => (network ? r.fulfill({ json: ME }) : r.abort()));
+	await page.goto("/");
+	await expect(page.getByText("No connection to the server")).toBeVisible();
+	await expect(page.getByText("Sign in")).toHaveCount(0);
+	await expectCleanLayout(page, testInfo);
+	await page.screenshot({ path: testInfo.outputPath("no-connection.png") });
+	network = true;
+	await page.getByRole("button", { name: "Try again" }).click();
+	await expect(page.locator(".day-label:visible")).toHaveText("Today");
+});
+
+// The phone's app keeps the page over night: it must not call yesterday today then.
+test("a page left open over night shows the new day in the morning", async ({ page }) => {
+	const asked: (string | null)[] = [];
+	await page.clock.install({ time: new Date(`${day(0)}T22:00:00`) });
+	await mockApi(page);
+	await page.route("**/api/velocity*", (r) => {
+		asked.push(new URL(r.request().url()).searchParams.get("date"));
+		return r.fulfill({ json: VELOCITY });
+	});
+	await page.goto("/");
+	const heading = page.locator(".day-label:visible");
+	await expect(heading).toHaveText("Today");
+	await expect(page.getByText("8,421")).toBeVisible();
+	await page.clock.fastForward("10:00:00");
+	await expect.poll(() => asked.at(-1)).toBe(day(1));
+	await expect(heading).toHaveText("Today");
+	await expect(page.getByText("8,421"), "yesterday's steps are not today's").toBeHidden();
+	await page.getByRole("button", { name: "Previous day" }).click();
+	await expect(heading).toHaveText("Yesterday");
+	await expect(page.getByText("8,421")).toBeVisible();
 });
 
 test("every chart is drawn again when the phone goes dark", async ({ page }) => {

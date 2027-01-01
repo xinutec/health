@@ -1,8 +1,16 @@
 import { type ComponentFixture, TestBed } from "@angular/core/testing";
 import { signal } from "@angular/core";
 import { provideRouter, Router } from "@angular/router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { type ActivityDay, HealthService, type SleepLog, type VelocityData } from "../../services/health.service";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	type ActivityDay,
+	type Auth,
+	type DayRows,
+	HealthService,
+	type HeartRatePoint,
+	type SleepLog,
+	type VelocityData,
+} from "../../services/health.service";
 import { todayLocal } from "../../time-utils";
 import { DashboardComponent } from "./dashboard.component";
 
@@ -76,9 +84,10 @@ function makeHealthMock(
 	opts: {
 		activity?: ActivityDay[];
 		sleep?: SleepLog[];
+		heartRate?: HeartRatePoint[];
 		/** What `/api/day` holds, when it differs from the Trends window (a day
 		 *  older than the window). */
-		dayRows?: { activity: ActivityDay[]; sleep: SleepLog[] };
+		dayRows?: DayRows;
 		shareWindow?: { from: string; to: string; location: boolean };
 	} = {},
 ): HealthMock {
@@ -90,16 +99,16 @@ function makeHealthMock(
 		// The real service is async; these stubs only have to satisfy that
 		// signature, so they return a settled promise rather than pretending to
 		// await something.
-		checkAuth: () => Promise.resolve(true),
+		checkAuth: () => Promise.resolve<Auth>("in"),
 		clientLog: () => Promise.resolve(),
 		syncPhoneTrackFilter: () => Promise.resolve(),
 		getLatestFix: () => Promise.resolve(null),
 		getBatteryForecast: () => Promise.resolve(null),
 		getActivity: (days: number) => {
 			activityDaysSeen.push(days);
-			return Promise.resolve(opts.activity ?? []);
+			return Promise.resolve([...(opts.activity ?? [])]);
 		},
-		getSleep: () => Promise.resolve(opts.sleep ?? []),
+		getSleep: () => Promise.resolve([...(opts.sleep ?? [])]),
 		getHrv: () => Promise.resolve([]),
 		getRestHr: () => Promise.resolve([]),
 		getBody: () => Promise.resolve([]),
@@ -114,7 +123,7 @@ function makeHealthMock(
 				sleep: (opts.dayRows?.sleep ?? opts.sleep ?? []).filter((s) => s.date.startsWith(date)),
 			}),
 		getSleepStages: () => Promise.resolve([]),
-		getHeartRateIntraday: () => Promise.resolve([]),
+		getHeartRateIntraday: () => Promise.resolve([...(opts.heartRate ?? [])]),
 		getVelocity: (date: string) => {
 			const d = deferred<VelocityData>();
 			pending.set(date, d);
@@ -185,6 +194,17 @@ describe("DashboardComponent — selected-day summary cards", () => {
 
 		expect(cmp.latestSleep()).toBeNull();
 		expect(cmp.latestActivity()?.date).toBe(today);
+	});
+
+	it("shows the day's own row where the Trends window holds an older one", async () => {
+		const today = todayLocal();
+		const mock = makeHealthMock({
+			activity: [activity(today, 200)],
+			dayRows: { activity: [activity(today, 8000)], sleep: [] },
+		});
+		const fixture = setup(mock);
+		await boot(fixture);
+		expect(fixture.componentInstance.latestActivity()?.steps).toBe(8000);
 	});
 
 	it("shows a day older than the Trends window from its own fetch", async () => {
@@ -314,6 +334,73 @@ describe("DashboardComponent — loading UX (rendered DOM)", () => {
 		expect(q(fixture, ".day-body.stale"), "un-stale after load").toBeFalsy();
 		expect(q(fixture, ".day-body-overlay"), "overlay gone after load").toBeFalsy();
 	});
+
+	it("the dimmed day keeps its own rows' days until the new one lands", async () => {
+		const mock = makeHealthMock();
+		const fixture = setup(mock);
+		const cmp = fixture.componentInstance;
+		const noonOf = (date: string): VelocityData => {
+			const startTs = new Date(`${date}T12:00:00`).getTime() / 1000;
+			return { ...vel(), states: [{ startTs, endTs: startTs + 600, mode: "stationary", place: date }] };
+		};
+		const timeline = () => q(fixture, "app-timeline")?.textContent ?? "";
+		const today = todayLocal();
+		await boot(fixture);
+		mock.pending.get(today)?.resolve(noonOf(today));
+		await pump(fixture);
+
+		cmp.changeDay(-2);
+		await pump(fixture);
+		expect(q(fixture, ".day-body.stale"), "the day before is still loading").toBeTruthy();
+		expect(timeline(), "today's row").toContain(today);
+		expect(q(fixture, "app-timeline .day-offset"), "a row of its own day").toBeFalsy();
+
+		mock.pending.get(cmp.selectedDate())?.resolve(noonOf(cmp.selectedDate()));
+		await pump(fixture);
+		expect(timeline(), "the row of the day asked for").toContain(cmp.selectedDate());
+		expect(q(fixture, "app-timeline .day-offset"), "a row of its own day").toBeFalsy();
+	});
+});
+
+describe("DashboardComponent — who is reading", () => {
+	beforeEach(() => TestBed.resetTestingModule());
+
+	const page = (fixture: ComponentFixture<unknown>): HTMLElement => fixture.nativeElement as HTMLElement;
+	const SIGN_IN = "Sign in to view your health data";
+
+	it("says nothing of a sign-in until the server has answered", async () => {
+		const mock = makeHealthMock();
+		const answer = deferred<Auth>();
+		Object.assign(mock.health, { checkAuth: () => answer.promise });
+		const fixture = setup(mock);
+		await boot(fixture);
+		expect(page(fixture).textContent).not.toContain(SIGN_IN);
+		expect(page(fixture).querySelector(".app-loading")).toBeTruthy();
+		answer.resolve("out");
+		await pump(fixture);
+		expect(page(fixture).textContent).toContain(SIGN_IN);
+	});
+
+	it("without a network says that, not that he is signed out, and goes on once there is one", async () => {
+		const mock = makeHealthMock();
+		let reachable = false;
+		Object.assign(mock.health, { checkAuth: () => Promise.resolve<Auth>(reachable ? "in" : "unreachable") });
+		const fixture = setup(mock);
+		await boot(fixture);
+		expect(page(fixture).textContent).not.toContain(SIGN_IN);
+		expect(page(fixture).textContent).toContain("No connection to the server");
+
+		page(fixture).querySelector<HTMLButtonElement>(".prompt button")?.click();
+		await pump(fixture);
+		expect(page(fixture).textContent, "tried again in vain").toContain("No connection to the server");
+
+		reachable = true;
+		window.dispatchEvent(new Event("online"));
+		await boot(fixture);
+		mock.pending.get(todayLocal())?.resolve(vel());
+		await pump(fixture);
+		expect(page(fixture).querySelector(".view-tabs")).toBeTruthy();
+	});
 });
 
 describe("DashboardComponent — Trends window control", () => {
@@ -428,6 +515,146 @@ describe("DashboardComponent — velocity load failure", () => {
 		expect(cmp.velocityError(), "error cleared after successful retry").toBe(false);
 		expect(q(fixture, ".velocity-error"), "retry banner gone").toBeFalsy();
 		expect(q(fixture, "app-timeline"), "timeline chart restored").toBeTruthy();
+	});
+});
+
+describe("DashboardComponent — a page left open", () => {
+	const at = (day: number, hour: number, minute = 0): Date => new Date(2026, 5, day, hour, minute);
+	const bpm = (n: number): HeartRatePoint => ({ ts_utc: "2026-06-16T08:00:00", bpm: n, utc_offset_min: "0" });
+
+	beforeEach(() => {
+		TestBed.resetTestingModule();
+		vi.useFakeTimers({ toFake: ["Date"], now: at(16, 9) });
+		vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+	});
+	afterEach(() => {
+		TestBed.resetTestingModule();
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	/** The page with today on it, and the reader away until `back`. */
+	async function opened(mock: HealthMock): Promise<ComponentFixture<DashboardComponent>> {
+		const fixture = setup(mock);
+		await boot(fixture);
+		mock.pending.get(todayLocal())?.resolve(vel());
+		await pump(fixture);
+		return fixture;
+	}
+	async function comesBack(fixture: ComponentFixture<unknown>, back: Date): Promise<void> {
+		vi.setSystemTime(back);
+		document.dispatchEvent(new Event("visibilitychange"));
+		await pump(fixture);
+	}
+	const label = (fixture: ComponentFixture<unknown>): string =>
+		(fixture.nativeElement as HTMLElement).querySelector(".day-label")?.textContent?.trim() ?? "";
+
+	it("reads the whole of today again when it is come back to, without the loading state", async () => {
+		const rows = { activity: [activity("2026-06-16", 200)], sleep: [], heartRate: [bpm(50)] };
+		const mock = makeHealthMock(rows);
+		const fixture = await opened(mock);
+		const cmp = fixture.componentInstance;
+		expect(cmp.latestActivity()?.steps).toBe(200);
+
+		rows.activity = [activity("2026-06-16", 8000)];
+		rows.heartRate = [bpm(50), bpm(60)];
+		await comesBack(fixture, at(16, 18));
+		expect(cmp.dayLoading(), "nothing dims").toBe(false);
+		const newer = vel();
+		mock.pending.get("2026-06-16")?.resolve(newer);
+		await pump(fixture);
+		expect(cmp.latestActivity()?.steps, "the steps of now").toBe(8000);
+		expect(cmp.intradayHr(), "the heart rate up to now").toHaveLength(2);
+		expect(cmp.velocity(), "the timeline of now").toBe(newer);
+	});
+
+	it("reads the cards again when it is pulled down", async () => {
+		const rows = { activity: [activity("2026-06-16", 200)], sleep: [] };
+		const mock = makeHealthMock(rows);
+		const fixture = await opened(mock);
+		rows.activity = [activity("2026-06-16", 8000)];
+		fixture.componentInstance.reloadAll();
+		await pump(fixture);
+		expect(fixture.componentInstance.latestActivity()?.steps).toBe(8000);
+	});
+
+	it("keeps what it shows, and says so, when it is come back to without a network", async () => {
+		const mock = makeHealthMock({ activity: [activity("2026-06-16", 200)], heartRate: [bpm(50)] });
+		const fixture = await opened(mock);
+		const cmp = fixture.componentInstance;
+		const shown = cmp.velocity();
+		const offline = (): Promise<never> => Promise.reject(new TypeError("Failed to fetch"));
+		Object.assign(mock.health, {
+			getActivity: offline,
+			getSleep: offline,
+			getDay: offline,
+			getHeartRateIntraday: offline,
+			getVelocity: offline,
+		});
+		await comesBack(fixture, at(16, 18));
+		expect(cmp.latestActivity()?.steps).toBe(200);
+		expect(cmp.activity(), "the Trends chart").toHaveLength(1);
+		expect(cmp.intradayHr()).toHaveLength(1);
+		expect(cmp.velocity()).toBe(shown);
+		expect((fixture.nativeElement as HTMLElement).querySelector(".load-error")?.textContent).toContain("activity");
+	});
+
+	it("shows the last known position until the first new one", async () => {
+		const fix = { lat: 51.5, lon: -0.1, ts: at(16, 8, 59).getTime() / 1000, accuracy: 10 };
+		localStorage.setItem("health:live-fix", JSON.stringify(fix));
+		try {
+			const fixture = await opened(makeHealthMock());
+			expect(fixture.componentInstance.liveFix()).toEqual(fix);
+			fixture.componentInstance.changeDay(-1);
+			await pump(fixture);
+			expect(fixture.componentInstance.liveFix(), "today is still on screen").toEqual(fix);
+		} finally {
+			localStorage.clear();
+		}
+	});
+
+	it("shows the new day the next morning, not yesterday as today", async () => {
+		const rows = { activity: [activity("2026-06-16", 200)], sleep: [] };
+		const mock = makeHealthMock(rows);
+		const fixture = await opened(mock);
+		rows.activity = [activity("2026-06-17", 31), activity("2026-06-16", 9000)];
+		await comesBack(fixture, at(17, 8));
+		const cmp = fixture.componentInstance;
+		expect(cmp.selectedDate()).toBe("2026-06-17");
+		mock.pending.get("2026-06-17")?.resolve(vel());
+		await pump(fixture);
+		expect(label(fixture)).toBe("Today");
+		expect(cmp.latestActivity()?.steps).toBe(31);
+		cmp.changeDay(-1);
+		await pump(fixture);
+		expect(label(fixture), "the day left open").toBe("Yesterday");
+		expect(cmp.canGoRight()).toBe(true);
+	});
+
+	it("goes on to the new day at midnight while it is being read", async () => {
+		vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: at(16, 23, 59), shouldAdvanceTime: true });
+		const fixture = await opened(makeHealthMock());
+		expect(fixture.componentInstance.selectedDate()).toBe("2026-06-16");
+		vi.advanceTimersByTime(66_000);
+		await pump(fixture);
+		expect(fixture.componentInstance.selectedDate()).toBe("2026-06-17");
+		vi.advanceTimersByTime(24 * 3_600_000);
+		await pump(fixture);
+		expect(fixture.componentInstance.selectedDate(), "and at the one after").toBe("2026-06-18");
+	});
+
+	it("keeps a day that was chosen, and calls it what it is by then", async () => {
+		const mock = makeHealthMock();
+		const fixture = await opened(mock);
+		const cmp = fixture.componentInstance;
+		cmp.changeDay(-1);
+		await pump(fixture);
+		mock.pending.get("2026-06-15")?.resolve(vel());
+		await pump(fixture);
+		expect(label(fixture)).toBe("Yesterday");
+		await comesBack(fixture, at(17, 8));
+		expect(cmp.selectedDate()).toBe("2026-06-15");
+		expect(label(fixture)).toBe("Mon, Jun 15");
 	});
 });
 

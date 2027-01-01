@@ -1,22 +1,27 @@
-@if (!authenticated()) {
-	<div class="prompt">
-		<h2>Sign in to view your health data</h2>
-		<a mat-flat-button href="/login">Sign in with Nextcloud</a>
-	</div>
-} @else if (loading()) {
+@if (loading()) {
 	<div class="app-loading">
 		<mat-spinner diameter="48"></mat-spinner>
 		<p>Loading your health data...</p>
 	</div>
+} @else if (auth() === "out") {
+	<div class="prompt">
+		<h2>Sign in to view your health data</h2>
+		<a mat-flat-button href="/login">Sign in with Nextcloud</a>
+	</div>
+} @else if (auth() === "unreachable") {
+	<div class="prompt">
+		<h2>No connection to the server</h2>
+		<button mat-flat-button (click)="retryAuth()">Try again</button>
+	</div>
 } @else {
 	<app-pull-to-refresh
 		[busy]="dataLoading()"
-		(refresh)="reloadCurrent()"
+		(refresh)="reloadAll()"
 		(refreshingChange)="pullRefreshing.set($event)">
 	@if (missingTables(); as names) {
 		<div class="load-error">
 			<p>Couldn't load {{ names }}.</p>
-			<button mat-stroked-button (click)="retryAll()">Retry</button>
+			<button mat-stroked-button (click)="reloadAll()">Retry</button>
 		</div>
 	}
 	<mat-tab-group
@@ -58,16 +63,13 @@
 						@if (!showsLocation()) {
 							<!-- The owner shares health only: no timeline to draw. -->
 						} @else if (velocityError()) {
-							<div class="section velocity-note velocity-error">
-								<p>Couldn't load your location, transport and timeline for this day.</p>
-								<button mat-stroked-button (click)="retryDay()">Retry</button>
-							</div>
+							<ng-container [ngTemplateOutlet]="dayFailed" />
 						} @else {
 							<div class="section">
 								<app-speed-chart [data]="velocity()" />
 							</div>
 							<div class="section">
-								<app-battery-chart [data]="velocity()" [forecast]="isToday() ? batteryForecast() : null" />
+								<app-battery-chart [data]="velocity()" [forecast]="showsToday() ? batteryForecast() : null" />
 							</div>
 							@if (dayDecoding()) {
 								<div class="section velocity-note velocity-decoding">
@@ -75,7 +77,7 @@
 								</div>
 							} @else {
 								<div class="section">
-									<app-timeline [data]="velocity()" [referenceDate]="selectedDate()" />
+									<app-timeline [data]="velocity()" [referenceDate]="displayedDate()" />
 								</div>
 							}
 						}
@@ -186,9 +188,15 @@
 						(navigate)="changeDay($event)" />
 					<div class="day-body-wrap">
 						<div class="day-body" [class.stale]="dayLoading()">
-							<div class="section">
-								<app-map [data]="velocity()" [live]="isToday()" [liveFix]="liveFix()" [liveTail]="liveTail()" [dayKey]="displayedDate()" [(walkMatch)]="walkMatch" />
-							</div>
+							@if (velocityError()) {
+								<ng-container [ngTemplateOutlet]="dayFailed" />
+							}
+							<!-- Where he is now does not hang on the day. -->
+							@if (!velocityError() || liveFix()) {
+								<div class="section">
+									<app-map [data]="velocity()" [live]="showsToday()" [liveFix]="liveFix()" [liveTail]="liveTail()" [dayKey]="displayedDate()" [(walkMatch)]="walkMatch" />
+								</div>
+							}
 						</div>
 						@if (dayLoading() && !pullRefreshing()) {
 							<div class="day-body-overlay" aria-hidden="true">
@@ -203,3 +211,10 @@
 	</mat-tab-group>
 	</app-pull-to-refresh>
 }
+
+<ng-template #dayFailed>
+	<div class="section velocity-note velocity-error">
+		<p>Couldn't load your location, transport and timeline for this day.</p>
+		<button mat-stroked-button (click)="retryDay()">Retry</button>
+	</div>
+</ng-template>

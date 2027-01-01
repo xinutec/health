@@ -27,6 +27,11 @@ export function todayLocal(): string {
   return formatDateInTz(new Date(), browserTimezone());
 }
 
+/** How long the reader's day goes on from `now`, ms. */
+export function untilMidnight(now: Date): number {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime();
+}
+
 /** The clock on his wall at an instant, `offsetMin` ahead of UTC there and then. A row
  *  brings its own offset: the watch tells the clock it showed, and names no zone. */
 export function wallClockAt(instantMs: number, offsetMin: number): string {

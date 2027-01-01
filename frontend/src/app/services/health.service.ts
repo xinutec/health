@@ -413,6 +413,15 @@ function yesterday(): string {
   return localDay(d);
 }
 
+/** One date's own rows, `/api/day`. */
+export interface DayRows {
+  activity: ActivityDay[];
+  sleep: SleepLog[];
+}
+
+/** Who is reading: signed in, signed out, or unknown, as no answer came. */
+export type Auth = "in" | "out" | "unreachable";
+
 @Injectable({ providedIn: "root" })
 export class HealthService {
   readonly user = signal<UserInfo | null>(null);
@@ -449,26 +458,30 @@ export class HealthService {
     return (await res.json()) as T;
   }
 
-  async checkAuth(): Promise<boolean> {
+  /** Only the server can say that nobody is signed in. Without a network (504
+   *  from the service worker), or from a server that cannot tell (500), there is
+   *  no answer: a login would fail too, and he may well be signed in. */
+  async checkAuth(): Promise<Auth> {
     try {
       const res = await this.fetch("/api/me");
-      if (res.ok) {
-        const info = await HealthService.body<UserInfo>(res);
-        this.user.set(info);
-        // Seed connection-state from /api/me so the banner can render on
-        // app-load without waiting for the first 409 from a data endpoint.
-        //
-        // ⚠ NO FALLBACK when `connections` is absent: the handler always sends
-        // it, and defaulting to "active" would fail OPEN — a healthy banner for
-        // an account that may need reauth, the wrong direction to guess in.
-        this.connection.setNextcloudStatus(info.connections.nextcloud.status);
-        return true;
+      if (res.status >= 500) return "unreachable";
+      if (!res.ok) {
+        this.user.set(null);
+        return "out";
       }
+      const info = await HealthService.body<UserInfo>(res);
+      this.user.set(info);
+      // Seed connection-state from /api/me so the banner can render on
+      // app-load without waiting for the first 409 from a data endpoint.
+      //
+      // ⚠ NO FALLBACK when `connections` is absent: the handler always sends
+      // it, and defaulting to "active" would fail OPEN — a healthy banner for
+      // an account that may need reauth, the wrong direction to guess in.
+      this.connection.setNextcloudStatus(info.connections.nextcloud.status);
+      return "in";
     } catch {
-      // not authenticated
+      return "unreachable";
     }
-    this.user.set(null);
-    return false;
   }
 
   // The optional `signal` on each per-day/window fetch lets a caller —
@@ -525,10 +538,10 @@ export class HealthService {
   }
 
   /** One date's activity row and sleep rows, whatever the Trends window. */
-  async getDay(date: string, signal?: AbortSignal): Promise<{ activity: ActivityDay[]; sleep: SleepLog[] }> {
+  async getDay(date: string, signal?: AbortSignal): Promise<DayRows> {
     const res = await this.fetch(`/api/day?date=${date}`, { signal });
     if (!res.ok) throw new Error("Failed to fetch the day");
-    return HealthService.body<{ activity: ActivityDay[]; sleep: SleepLog[] }>(res);
+    return HealthService.body<DayRows>(res);
   }
 
   async getSleepStages(date = today(), signal?: AbortSignal): Promise<SleepStage[]> {

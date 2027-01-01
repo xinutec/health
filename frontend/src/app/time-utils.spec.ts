@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { clockAt, type Clocked, clockTicks, seenAt, wallClockAt, wallClockInZone } from "./time-utils";
+import {
+	clockAt,
+	type Clocked,
+	clockTicks,
+	formatDateInTz,
+	seenAt,
+	untilMidnight,
+	wallClockAt,
+	wallClockInZone,
+} from "./time-utils";
 
 const HOUR = 3_600_000;
 
@@ -89,5 +98,21 @@ describe("clockTicks", () => {
 
 	it("strikes the hours of a zone half an hour off", () => {
 		expect(read(3, 300, 330).map((t) => t.label)).toEqual(["11:30", "12:00", "12:30", "13:00", "13:30", "14:00", "14:30"]);
+	});
+});
+
+describe("untilMidnight", () => {
+	it("is what is left of the day", () => {
+		expect(untilMidnight(new Date(2026, 5, 16, 23, 59))).toBe(60_000);
+	});
+
+	// A day has 23 or 25 hours where the clocks change.
+	it("ends every day of the year at its own midnight", () => {
+		for (let d = 1; d <= 365; d++) {
+			const now = new Date(2026, 0, d, 0, 30);
+			const end = now.getTime() + untilMidnight(now);
+			expect(formatDateInTz(new Date(end - 1))).toBe(formatDateInTz(now));
+			expect(formatDateInTz(new Date(end))).toBe(formatDateInTz(new Date(2026, 0, d + 1, 12)));
+		}
 	});
 });

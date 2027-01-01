@@ -1,8 +1,10 @@
 import {
 	Component,
+	DestroyRef,
 	DOCUMENT,
 	type OnDestroy,
 	type OnInit,
+	type ResourceRef,
 	computed,
 	effect,
 	inject,
@@ -11,7 +13,7 @@ import {
 	untracked,
 	ChangeDetectionStrategy,
 } from "@angular/core";
-import { DecimalPipe, KeyValuePipe } from "@angular/common";
+import { DecimalPipe, KeyValuePipe, NgTemplateOutlet } from "@angular/common";
 import { ActivatedRoute, Router } from "@angular/router";
 import { Subscription } from "rxjs";
 import { numberField } from "../../narrow";
@@ -24,6 +26,7 @@ import { MatTabsModule } from "@angular/material/tabs";
 import { FormsModule } from "@angular/forms";
 import {
 	type ActivityDay,
+	type Auth,
 	type BodyBefore,
 	type BodyDay,
 	HealthService,
@@ -31,6 +34,7 @@ import {
 	type HrvDay,
 	type RestHrDay,
 	type BreathingDay,
+	type DayRows,
 	type Spo2Day,
 	type LatestFix,
 	type TrackTailPoint,
@@ -39,7 +43,7 @@ import {
 	type BatteryForecasts,
 	type VelocityData,
 } from "../../services/health.service";
-import { browserTimezone, formatDateInTz, todayLocal } from "../../time-utils";
+import { browserTimezone, formatDateInTz, todayLocal, untilMidnight } from "../../time-utils";
 
 /** How often to poll for the latest PhoneTrack fix while today's Map
  *  tab is open. */
@@ -88,9 +92,7 @@ interface DayData {
 }
 
 /** One date's activity and sleep rows (`/api/day`). */
-interface DaySummary {
-	activity: ActivityDay[];
-	sleep: SleepLog[];
+interface DaySummary extends DayRows {
 	failed: readonly string[];
 }
 
@@ -110,13 +112,14 @@ interface WindowData {
 	failed: readonly string[];
 }
 
-/** A table that failed to load: drawn empty, but named in `failed`, so the
- *  view does not tell a failed load apart from an empty week by nothing at
- *  all. An abort is a superseded load, not a failure. */
-function missing<T>(failed: string[], name: string, empty: T): (e: unknown) => T {
+/** A table that failed to load keeps the rows it `had`, none the first time,
+ *  and is named in `failed`: the view tells a failed load from an empty week,
+ *  and rows read earlier from those of now. An abort is a superseded load, not
+ *  a failure. */
+function missing<T>(failed: string[], name: string, had: T): (e: unknown) => T {
 	return (e: unknown) => {
 		if (!(e instanceof DOMException && e.name === "AbortError")) failed.push(name);
-		return empty;
+		return had;
 	};
 }
 
@@ -168,8 +171,18 @@ const DECODING_RETRY_MS = 30_000;
  *  again in the background: three minutes, then a failed decode is left to the
  *  next visit. */
 const QUIET_REFRESH_MAX = 6;
-/** Coming back to the app refetches today when what is shown is older. */
+/** Coming back to the page reads the day again when what is shown is older. */
 const RETURN_REFRESH_AFTER_MS = 60_000;
+/** A timer's hours are not quite the clock's: one that ended early would find
+ *  the old day. */
+const PAST_MIDNIGHT_MS = 5_000;
+
+/** The calendar day `delta` days from `date`. */
+function dayFrom(date: string, delta: number): string {
+	const d = new Date(`${date}T12:00:00`); // noon to avoid DST edge
+	d.setDate(d.getDate() + delta);
+	return formatDateInTz(d, browserTimezone());
+}
 
 @Component({
 	selector: "app-dashboard",
@@ -177,6 +190,7 @@ const RETURN_REFRESH_AFTER_MS = 60_000;
 	imports: [
 		DecimalPipe,
 		KeyValuePipe,
+		NgTemplateOutlet,
 		FormsModule,
 		MatButtonModule,
 		MatButtonToggleModule,
@@ -210,7 +224,9 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	readonly view = signal<"today" | "trends" | "map">("today");
 	/** Tab index for `<mat-tab-group [selectedIndex]>`, derived from `view`. */
 	readonly tabIndex = computed(() => (this.view() === "today" ? 0 : this.view() === "trends" ? 1 : 2));
-	readonly selectedDate = signal(todayLocal());
+	/** The reader's today. A clock is no signal: `turnDay` looks at it again. */
+	private readonly today = signal(todayLocal());
+	readonly selectedDate = signal(this.today());
 	/** False on a share link whose owner turned location off: no Map tab, no
 	 *  day timeline, and none of their requests (the server refuses them). */
 	readonly showsLocation = computed(() => this.health.user()?.shareWindow?.location ?? true);
@@ -223,11 +239,10 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	 *  Drives the `windowData` resource, so changing it refetches. */
 	readonly trendDays = signal(DEFAULT_TREND_DAYS);
 
-	// The auth gate. `dataReady` flips true once we know the user is signed
-	// in — only then do the resources load.
-	readonly authReady = signal(false);
-	readonly authenticated = signal(false);
-	private readonly dataReady = computed(() => this.authenticated());
+	/** Null until the server has been asked. The resources load once it says
+	 *  that he is signed in. */
+	readonly auth = signal<Auth | null>(null);
+	private readonly dataReady = computed(() => this.auth() === "in");
 
 	readonly health = inject(HealthService);
 	private readonly route = inject(ActivatedRoute);
@@ -249,7 +264,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	 *  keyed on `trendDays`, so it loads once per session at the default
 	 *  span and refetches only when the user changes the Trends range —
 	 *  never on day-navigation. */
-	private readonly windowData = resource<WindowData, number | undefined>({
+	private readonly windowData: ResourceRef<WindowData> = resource<WindowData, number | undefined>({
 		// `undefined` keeps the resource idle until the user is ready; the
 		// `trendDays` key thereafter means it reloads only when the span
 		// changes.
@@ -264,14 +279,15 @@ export class DashboardComponent implements OnInit, OnDestroy {
 			// Started first so it runs alongside the tables. Not in the timings
 			// panel: one indexed row read, and it is not a table.
 			const failed: string[] = [];
-			const bodyBeforeP = this.health.getBodyBefore(days, abortSignal).catch(() => null);
+			const had = untracked(this.windowData.value);
+			const bodyBeforeP = this.health.getBodyBefore(days, abortSignal).catch(() => had.bodyBefore);
 			const [[activity, tActivity], [sleep, tSleep], [hrv, tHrv], [body, tBody], [breathing, tBreathing], [spo2, tSpo2]] = await Promise.all([
-				timed(this.health.getActivity(days, abortSignal).catch(missing(failed, "activity", [] as ActivityDay[]))),
-				timed(this.health.getSleep(days, abortSignal).catch(missing(failed, "sleep", [] as SleepLog[]))),
-				timed(this.health.getHrv(days, abortSignal).catch(missing(failed, "HRV", [] as HrvDay[]))),
-				timed(this.health.getBody(days, abortSignal).catch(missing(failed, "weight", [] as BodyDay[]))),
-				timed(this.health.getBreathing(days, abortSignal).catch(missing(failed, "breathing rate", [] as BreathingDay[]))),
-				timed(this.health.getSpo2(days, abortSignal).catch(missing(failed, "SpO₂", [] as Spo2Day[]))),
+				timed(this.health.getActivity(days, abortSignal).catch(missing(failed, "activity", had.activity))),
+				timed(this.health.getSleep(days, abortSignal).catch(missing(failed, "sleep", had.sleep))),
+				timed(this.health.getHrv(days, abortSignal).catch(missing(failed, "HRV", had.hrv))),
+				timed(this.health.getBody(days, abortSignal).catch(missing(failed, "weight", had.body))),
+				timed(this.health.getBreathing(days, abortSignal).catch(missing(failed, "breathing rate", had.breathing))),
+				timed(this.health.getSpo2(days, abortSignal).catch(missing(failed, "SpO₂", had.spo2))),
 			]);
 			const bodyBefore = await bodyBeforeP;
 			this.timings.update((t) => ({
@@ -302,7 +318,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	/** The selected day's stages / intraday HR / velocity. Keyed on the
 	 *  day, so it reloads — and supersedes — on navigation. `undefined`
 	 *  params keep it idle until the user is ready. */
-	private readonly dayData = resource<DayData, { date: string; walkMatch: boolean } | undefined>({
+	private readonly dayData: ResourceRef<DayData> = resource<DayData, { date: string; walkMatch: boolean } | undefined>({
 		params: () => (this.dataReady() ? { date: this.selectedDate(), walkMatch: this.walkMatch() } : undefined),
 		defaultValue: { stages: [], hr: [], velocity: null, failed: [] },
 		loader: async ({ params: { date, walkMatch }, abortSignal }) => {
@@ -311,13 +327,14 @@ export class DashboardComponent implements OnInit, OnDestroy {
 			// retry (or a navigation to a healthy day) drops the error banner.
 			this.velocityFailed.set(false);
 			const failed: string[] = [];
+			const had = untracked(this.dayData.value);
 			const timed = <T>(p: Promise<T>): Promise<[T, number]> => {
 				const start = performance.now();
 				return p.then((v) => [v, performance.now() - start] as [T, number]);
 			};
 			const [[stages, tStages], [hr, tHr], [velocity, tVelocity]] = await Promise.all([
-				timed(this.health.getSleepStages(date, abortSignal).catch(missing(failed, "sleep stages", [] as SleepStage[]))),
-				timed(this.health.getHeartRateIntraday(date, abortSignal).catch(missing(failed, "heart rate", [] as HeartRatePoint[]))),
+				timed(this.health.getSleepStages(date, abortSignal).catch(missing(failed, "sleep stages", had.stages))),
+				timed(this.health.getHeartRateIntraday(date, abortSignal).catch(missing(failed, "heart rate", had.hr))),
 				timed(
 					!this.showsLocation()
 						? Promise.resolve(null)
@@ -342,14 +359,14 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	/** The selected day's own activity and sleep rows, fetched by date: apart
 	 *  from `dayData` so the summary never waits on the location fold, and
 	 *  apart from the Trends window so a day older than it still has one. */
-	private readonly daySummary = resource<DaySummary, string | undefined>({
+	private readonly daySummary: ResourceRef<DaySummary> = resource<DaySummary, string | undefined>({
 		params: () => (this.dataReady() ? this.selectedDate() : undefined),
 		defaultValue: { activity: [], sleep: [], failed: [] },
 		loader: async ({ params: date, abortSignal }) => {
 			const failed: string[] = [];
 			const day = await this.health
 				.getDay(date, abortSignal)
-				.catch(missing(failed, "activity and sleep", { activity: [] as ActivityDay[], sleep: [] as SleepLog[] }));
+				.catch(missing(failed, "activity and sleep", untracked(this.daySummary.value)));
 			return { ...day, failed };
 		},
 	});
@@ -366,11 +383,13 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	 *  screen — dimmed by `.stale` — until the new day lands, instead of
 	 *  blanking it. Updated in the same constructor effect. */
 	private readonly lastDay = signal<DayData>({ stages: [], hr: [], velocity: null, failed: [] });
-	/** The day payload to render: the resolved value, or the last good one
-	 *  while a new day loads. */
-	private readonly displayedDay = computed(() =>
-		this.dayData.status() === "resolved" ? this.dayData.value() : this.lastDay(),
-	);
+	/** The day payload to render: the loaded value, read again in place
+	 *  (`local`, `quietRefresh`) or not, else the last good one while a new day
+	 *  loads. */
+	private readonly displayedDay = computed(() => {
+		const status = this.dayData.status();
+		return status === "resolved" || status === "local" ? this.dayData.value() : this.lastDay();
+	});
 
 	// ─── Derived view state (never set imperatively) ────────────────
 	readonly activity = computed(() => this.windowData.value().activity);
@@ -385,25 +404,13 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	readonly spo2 = computed(() => this.windowData.value().spo2);
 	readonly sleepStages = computed(() => this.displayedDay().stages);
 	readonly intradayHr = computed(() => this.displayedDay().hr);
-	/** The day's velocity fetched again in the background (`quietRefresh`): a
-	 *  newer decode shown without the loading dim. For the day and options it
-	 *  was fetched under only, and dropped when the day loads anew. */
-	private readonly refreshed = signal<{ date: string; walkMatch: boolean; velocity: VelocityData } | null>(null);
 	/** When the phone and the watch run out, read with each velocity of today. */
 	readonly batteryForecast = signal<BatteryForecasts | null>(null);
 	/** Background fetches in a row since the day last loaded or was returned to. */
 	private readonly quietTries = signal(0);
-	/** When the velocity on screen arrived, ms. */
-	private velocityAt = 0;
-	readonly velocity = computed(() => {
-		const r = this.refreshed();
-		const current =
-			r !== null &&
-			this.dayData.status() === "resolved" &&
-			r.date === this.selectedDate() &&
-			r.walkMatch === this.walkMatch();
-		return current ? r.velocity : this.displayedDay().velocity;
-	});
+	/** When the whole day on screen was read, ms. */
+	private readAt = 0;
+	readonly velocity = computed(() => this.displayedDay().velocity);
 	/** The tables this view failed to load, as a phrase, or "" when none did. */
 	readonly missingTables = computed(() =>
 		listOf([...this.displayedDay().failed, ...this.daySummary.value().failed, ...this.windowData.value().failed]),
@@ -421,17 +428,17 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	/** The day is still being decoded: the timeline says so, and the day
 	 *  reloads itself until its states arrive. */
 	readonly dayDecoding = computed(() => this.velocity()?.decoding === true && !this.dayLoading());
-	/** From the Trends window when it holds the day (on screen at once), else
-	 *  from the day's own fetch: the window is the last N days only. */
+	/** From the day's own fetch, and until that is there from the Trends
+	 *  window, which was read earlier and ends N days back. */
 	readonly latestActivity = computed(
 		() =>
-			selectDayActivity(this.activity(), this.selectedDate()) ??
-			selectDayActivity(this.daySummary.value().activity, this.selectedDate()),
+			selectDayActivity(this.daySummary.value().activity, this.selectedDate()) ??
+			selectDayActivity(this.activity(), this.selectedDate()),
 	);
 	readonly latestSleep = computed(
 		() =>
-			selectDayMainSleep(this.sleep(), this.selectedDate()) ??
-			selectDayMainSleep(this.daySummary.value().sleep, this.selectedDate()),
+			selectDayMainSleep(this.daySummary.value().sleep, this.selectedDate()) ??
+			selectDayMainSleep(this.sleep(), this.selectedDate()),
 	);
 
 	/** In-body overlay + dim: a day's data is loading (first time or on
@@ -444,23 +451,27 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	 *  the in-body day-loading overlays so the gesture shows just one spinner. */
 	readonly pullRefreshing = signal(false);
 
-	/** Pull-to-refresh handler: refetch the data behind the current view. The
-	 *  day resource backs Day + Map + summary; the Trends tab also reads the
-	 *  multi-day window, so reload that too when it's showing. */
-	reloadCurrent(): void {
+	/** Read all that is shown again: pulled down, or retried after a failure. */
+	reloadAll(): void {
 		this.dayData.reload();
-		if (this.view() === "trends") this.windowData.reload();
+		this.reloadTables();
+	}
+
+	/** The cards' numbers and the Trends window, which keep what they show
+	 *  until the newer rows are there. */
+	private reloadTables(): void {
+		this.daySummary.reload();
+		this.windowData.reload();
+		this.restHrData.reload();
 	}
 
 	/** Full-screen boot spinner: shown only before the dashboard first has
 	 *  any data — auth still resolving, or the first day-load hasn't
 	 *  returned. Once data has loaded once, navigation uses `dayLoading`
 	 *  (the in-body overlay), never this. */
-	readonly loading = computed(() => {
-		if (!this.authReady()) return true;
-		if (!this.authenticated()) return false;
-		return !this.hasLoadedOnce() && this.dayData.isLoading();
-	});
+	readonly loading = computed(
+		() => this.auth() === null || (this.dataReady() && !this.hasLoadedOnce() && this.dayData.isLoading()),
+	);
 
 	/** Most recent PhoneTrack fix — drives the Map tab's live marker.
 	 *  Owned here, not in MapComponent, so it survives the Map tab
@@ -490,10 +501,8 @@ export class DashboardComponent implements OnInit, OnDestroy {
 		effect(() => {
 			if (this.dayData.status() === "resolved") {
 				this.lastDay.set(this.dayData.value());
-				// A full load supersedes anything fetched in the background.
-				this.refreshed.set(null);
 				this.quietTries.set(0);
-				this.velocityAt = Date.now();
+				this.readAt = Date.now();
 				this.hasLoadedOnce.set(true);
 				// The resolved value is for the current request key (selectedDate),
 				// so this is the date now on screen. Drives the map's fit key.
@@ -514,7 +523,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 		});
 		// The battery forecast follows today's day: each new velocity reads it again.
 		effect(() => {
-			if (!this.isToday() || this.velocity() === null || this.isShareView) return;
+			if (!this.showsToday() || this.velocity() === null || this.isShareView) return;
 			void this.health.getBatteryForecast().then((f) => this.batteryForecast.set(f));
 		});
 		// A day whose newer decode is on its way (`refreshing`) is fetched again
@@ -525,22 +534,42 @@ export class DashboardComponent implements OnInit, OnDestroy {
 			if (untracked(() => this.quietTries()) >= QUIET_REFRESH_MAX) return;
 			const t = setTimeout(() => {
 				this.quietTries.update((n) => n + 1);
-				void this.quietRefresh();
+				void this.quietRefresh("velocity");
 			}, DECODING_RETRY_MS);
 			onCleanup(() => clearTimeout(t));
 		});
-		// Coming back to the app on today: what is on screen was fetched when
-		// it was last looked at.
-		const onVisible = (): void => {
-			if (this.doc.visibilityState !== "visible" || !this.isToday() || !this.showsLocation()) return;
-			if (this.dayData.isLoading() || Date.now() - this.velocityAt < RETURN_REFRESH_AFTER_MS) return;
+		// Coming back to the page: what is on screen was read when it was last
+		// looked at, and that may have been another day. A window that stayed in
+		// sight only gets the focus back, and one without a network the network.
+		const seen = (): boolean => this.doc.visibilityState === "visible";
+		const onReturn = (): void => {
+			if (!seen()) return;
+			this.retryAuth();
+			if (!this.dataReady()) return;
+			this.turnDay();
+			if (this.dayData.isLoading() || Date.now() - this.readAt < RETURN_REFRESH_AFTER_MS) return;
 			this.quietTries.set(0);
-			void this.quietRefresh();
+			this.reloadTables();
+			void this.quietRefresh("day");
 		};
-		this.doc.addEventListener("visibilitychange", onVisible);
-		this.removeVisibilityListener = () => this.doc.removeEventListener("visibilitychange", onVisible);
+		const returns = [
+			[this.doc, "visibilitychange"],
+			[this.doc.defaultView, "focus"],
+			[this.doc.defaultView, "online"],
+		] as const;
+		for (const [where, what] of returns) where?.addEventListener(what, onReturn);
+		inject(DestroyRef).onDestroy(() => {
+			for (const [where, what] of returns) where?.removeEventListener(what, onReturn);
+		});
+		// A page in sight goes on at midnight; one out of it, when it is come
+		// back to. Set anew for each day.
 		effect((onCleanup) => {
-			if (!this.isToday()) {
+			this.today();
+			const t = setTimeout(() => seen() && this.turnDay(), untilMidnight(new Date()) + PAST_MIDNIGHT_MS);
+			onCleanup(() => clearTimeout(t));
+		});
+		effect((onCleanup) => {
+			if (!this.showsToday()) {
 				// A past day has no live marker or tail.
 				this.liveFix.set(null);
 				this.liveTail.set([]);
@@ -646,69 +675,92 @@ export class DashboardComponent implements OnInit, OnDestroy {
 			this.health.shareToken.set(token);
 		}
 
-		const ok = await this.health.checkAuth();
-		this.authenticated.set(ok);
-
-		if (ok) {
-			// One-shot boot context (UA, viewport, tz, locale) for future
-			// bug-correlation. Owner mode only — share-viewer's POST would
-			// 403 and the diagnostics are about the OWNER's environment.
-			if (!this.isShareView) logBootContext(this.health);
-
-			// Restore day + tab from the URL on first paint so reload —
-			// and share links like `/share/<token>?tab=map` — open on
-			// the right day and tab. Setting these before the data
-			// resources first run means a single load for the right day.
-			const initial = this.parseDateParam(this.route.snapshot.queryParamMap.get("date"));
-			if (initial !== null) this.selectedDate.set(initial);
-			const initialTab = this.parseTabParam(this.route.snapshot.queryParamMap.get("tab"));
-			if (initialTab !== null) this.view.set(initialTab);
-			const initialDays = this.parseTrendDaysParam(this.route.snapshot.queryParamMap.get("trendDays"));
-			if (initialDays !== null) this.trendDays.set(initialDays);
-
-			// Adopt query-param changes the app did not initiate itself:
-			// browser back/forward and direct URL edits. Navigation the
-			// app triggers updates the signals first, so the equality
-			// guards below make this a no-op for those.
-			this.querySub = this.route.queryParamMap.subscribe((params) => {
-				const tab = this.parseTabParam(params.get("tab"));
-				if (tab !== null && tab !== this.view()) this.view.set(tab);
-				const next = this.parseDateParam(params.get("date")) ?? todayLocal();
-				if (next !== this.selectedDate()) this.selectedDate.set(next);
-				const days = this.parseTrendDaysParam(params.get("trendDays")) ?? DEFAULT_TREND_DAYS;
-				if (days !== this.trendDays()) this.trendDays.set(days);
-			});
-
-			// Fire-and-forget: keep PhoneTrack's visualisation filter
-			// aligned with "today from 00:00 (or yesterday after
-			// midnight before 06:00)". Skip in share mode — the backend
-			// 403s, and the recipient has no business touching the
-			// owner's PhoneTrack prefs.
-			if (!this.isShareView) void this.health.syncPhoneTrackFilter();
+		const auth = await this.health.checkAuth();
+		if (auth !== "in") {
+			this.auth.set(auth);
+			return;
 		}
 
+		// One-shot boot context (UA, viewport, tz, locale) for future
+		// bug-correlation. Owner mode only — share-viewer's POST would
+		// 403 and the diagnostics are about the OWNER's environment.
+		if (!this.isShareView) logBootContext(this.health);
+
+		// Restore day + tab from the URL on first paint so reload —
+		// and share links like `/share/<token>?tab=map` — open on
+		// the right day and tab. Setting these before the data
+		// resources first run means a single load for the right day.
+		const initial = this.parseDateParam(this.route.snapshot.queryParamMap.get("date"));
+		if (initial !== null) this.selectedDate.set(initial);
+		const initialTab = this.parseTabParam(this.route.snapshot.queryParamMap.get("tab"));
+		if (initialTab !== null) this.view.set(initialTab);
+		const initialDays = this.parseTrendDaysParam(this.route.snapshot.queryParamMap.get("trendDays"));
+		if (initialDays !== null) this.trendDays.set(initialDays);
+
+		// Adopt query-param changes the app did not initiate itself:
+		// browser back/forward and direct URL edits. Navigation the
+		// app triggers updates the signals first, so the equality
+		// guards below make this a no-op for those.
+		this.querySub = this.route.queryParamMap.subscribe((params) => {
+			const tab = this.parseTabParam(params.get("tab"));
+			if (tab !== null && tab !== this.view()) this.view.set(tab);
+			const next = this.parseDateParam(params.get("date")) ?? this.today();
+			if (next !== this.selectedDate()) this.selectedDate.set(next);
+			const days = this.parseTrendDaysParam(params.get("trendDays")) ?? DEFAULT_TREND_DAYS;
+			if (days !== this.trendDays()) this.trendDays.set(days);
+		});
+
+		// Fire-and-forget: keep PhoneTrack's visualisation filter
+		// aligned with "today from 00:00 (or yesterday after
+		// midnight before 06:00)". Skip in share mode — the backend
+		// 403s, and the recipient has no business touching the
+		// owner's PhoneTrack prefs.
+		if (!this.isShareView) void this.health.syncPhoneTrackFilter();
+
 		// Data now flows reactively from the resources — no explicit load.
-		this.authReady.set(true);
+		this.auth.set("in");
+	}
+
+	/** Ask the server again who is reading, once it could not be reached. */
+	retryAuth(): void {
+		if (this.auth() !== "unreachable") return;
+		this.auth.set(null);
+		void this.init();
 	}
 
 	ngOnDestroy(): void {
 		this.querySub?.unsubscribe();
-		this.removeVisibilityListener();
 	}
 
-	private removeVisibilityListener: () => void = () => undefined;
+	/** Once the day has changed, a page that names none in its address goes on
+	 *  to the new one: it shows today, whichever day that is. The Trends window
+	 *  ends today too. */
+	private turnDay(): void {
+		const was = this.today();
+		const now = todayLocal();
+		if (now === was) return;
+		this.today.set(now);
+		if (this.selectedDate() === was && !this.route.snapshot.queryParamMap.has("date")) this.selectedDate.set(now);
+		this.reloadTables();
+	}
 
-	/** Fetch the day on screen again without the loading state: the newer
-	 *  velocity replaces the shown one when it arrives, if the reader is still
-	 *  on that day. A failure leaves what is shown. */
-	private async quietRefresh(): Promise<void> {
+	/** Read the day on screen again without the loading state: the whole of it,
+	 *  or its velocity alone where a newer decode is on its way. What arrives
+	 *  replaces what is shown, if the reader is still on that day. A failure
+	 *  leaves what is shown. */
+	private async quietRefresh(what: "day" | "velocity"): Promise<void> {
 		const date = this.selectedDate();
 		const walkMatch = this.walkMatch();
 		try {
-			const velocity = await this.health.getVelocity(date, undefined, walkMatch);
+			const [velocity, rest] = await Promise.all([
+				this.showsLocation() ? this.health.getVelocity(date, undefined, walkMatch) : null,
+				what === "day" ? Promise.all([this.health.getSleepStages(date), this.health.getHeartRateIntraday(date)]) : null,
+			]);
 			if (date !== this.selectedDate() || walkMatch !== this.walkMatch() || this.dayData.isLoading()) return;
-			this.velocityAt = Date.now();
-			this.refreshed.set({ date, walkMatch, velocity });
+			const day = { ...this.dayData.value(), velocity, ...(rest && { stages: rest[0], hr: rest[1], failed: [] }) };
+			this.dayData.set(day);
+			this.lastDay.set(day);
+			if (rest) this.readAt = Date.now();
 		} catch {
 			// What is on screen stands; the next visit asks again.
 		}
@@ -720,9 +772,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	 *  The `dayData` resource reloads off `selectedDate` and supersedes
 	 *  any in-flight load, so only the landed-on day's data is shown. */
 	changeDay(delta: number): void {
-		const d = new Date(`${this.selectedDate()}T12:00:00`); // noon to avoid DST edge
-		d.setDate(d.getDate() + delta);
-		const newDate = formatDateInTz(d, browserTimezone());
+		const newDate = dayFrom(this.selectedDate(), delta);
 		if (newDate > this.rightEdge()) return;
 		const left = this.leftEdge();
 		if (left !== null && newDate < left) return;
@@ -732,7 +782,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 		// and only rewrites the query string). The queryParamMap
 		// subscription then sees selectedDate already at newDate and
 		// skips a redundant set.
-		const queryParams = newDate === todayLocal() ? { date: null } : { date: newDate };
+		const queryParams = newDate === this.today() ? { date: null } : { date: newDate };
 		void this.router.navigate([], {
 			relativeTo: this.route,
 			queryParams,
@@ -745,12 +795,6 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	 *  no longer leaves the day stuck looking empty. */
 	retryDay(): void {
 		this.dayData.reload();
-	}
-
-	/** Re-run both loads: bound to the failed-tables banner. */
-	retryAll(): void {
-		this.dayData.reload();
-		this.windowData.reload();
 	}
 
 	/** Switch tabs and mirror the choice into `?tab=` so reload and
@@ -792,14 +836,11 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	 *
 	 * Each was bound twice in the template — the Today pane and the Trends pane
 	 * both draw the same date bar — so every change-detection pass ran the lot
-	 * of them twice over. A method cannot cache; the call sites are unchanged.
-	 *
-	 * They read `todayLocal()`, which is a clock and not a signal, so the day
-	 * boundary does not invalidate them. That was already true: in a zoneless
-	 * app nothing re-evaluates a template expression unless a signal changed, so
-	 * a method offered no freshness here either — only the redundant work. */
+	 * of them twice over. A method cannot cache; the call sites are unchanged. */
 
-	readonly isToday = computed(() => this.selectedDate() === todayLocal());
+	/** Today is on screen, or the first to be: while another day loads, the one
+	 *  before still is. */
+	readonly showsToday = computed(() => (this.displayedDate() || this.selectedDate()) === this.today());
 
 	/** Earliest navigable date. Owner mode: null (no limit). Share
 	 *  mode: shareWindow.from. */
@@ -811,7 +852,7 @@ export class DashboardComponent implements OnInit, OnDestroy {
 	 *  min(today, shareWindow.to). */
 	readonly rightEdge = computed<string>(() => {
 		const win = this.health.user()?.shareWindow;
-		const t = todayLocal();
+		const t = this.today();
 		if (!win) return t;
 		return win.to < t ? win.to : t;
 	});
@@ -825,11 +866,8 @@ export class DashboardComponent implements OnInit, OnDestroy {
 
 	readonly formatDisplayDate = computed<string>(() => {
 		const date = this.selectedDate();
-		if (date === todayLocal()) return "Today";
-		const d = new Date(`${date}T12:00:00`);
-		const yesterday = new Date();
-		yesterday.setDate(yesterday.getDate() - 1);
-		if (date === formatDateInTz(yesterday, browserTimezone())) return "Yesterday";
-		return d.toLocaleDateString("en", { weekday: "short", month: "short", day: "numeric" });
+		if (date === this.today()) return "Today";
+		if (date === dayFrom(this.today(), -1)) return "Yesterday";
+		return new Date(`${date}T12:00:00`).toLocaleDateString("en", { weekday: "short", month: "short", day: "numeric" });
 	});
 }
