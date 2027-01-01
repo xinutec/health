@@ -709,6 +709,9 @@ private def timed (ns : Array Float) (to : Leads) : Float :=
   { stepped ns with changeDur := Verified.FloatConst.floats 9 0 }.change to 1 0 3
 #guard timed #[0, 70, 70, 70] .either > timed #[0, 70, 70, 70] .another && timed #[0, 70, 70, 70] .far == ON_FOOT_FAR.least
 #guard timed #[0, 90, 550, 550] .far > -0.1 && timed #[0, 90, 550, 550] .either < -5
+-- A leap in the last minute, to the station he changes at: given back to a walk that goes on
+-- into it, and to none that begins with it or ends before.
+#guard [(2, 2), (3, 2), (1, 2), (2, 1)].map (fun (d, e) => { one with lagged := #[⟨#[0, 0, 0, 5]⟩] }.seenLate 0 d e) == [5, 5, 0, 0]
 -- A change from the far line follows that one, any other the rest.
 private def leaving : Tables :=
   { one with endKeys := #[(0, 0), (3, 2), (3, 1)], boardOf := #[3, 3, 4], walk := #[.at, .at, .at], changeFrom := #[2, 5, 5] }

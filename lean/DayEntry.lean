@@ -965,6 +965,39 @@ def atRideTimes (hmm : Array Verified.Geo.PlaceOverride.HmmSeg) :
     { startTs := 300, endTs := 900, mode := "stationary" }]).map (fun h => (h.startTs, h.endTs))
   == #[(0, 125), (125, 290), (290, 900)]
 
+/-- The fixes a phone shows late: he changes trains at a station, and it still shows the one
+before. Nobody walks the leap between (`Hsmm.Leap`), and the next train leaves from the
+station: what lies before the leap is the ride's, and no place of the walk. -/
+def lateFixes (hmm : Array Verified.Geo.PlaceOverride.HmmSeg)
+    (raw : Array Verified.Geo.PassFold.CoarseFix) : Array Int :=
+  let fixes : Array (Nat × Verified.Hsmm.Observation.ReportedFix) :=
+    raw.map fun f => (0, ⟨f.ts, f.lat, f.lon, f.accuracy⟩)
+  (hmm.zipIdx.map fun (w, i) =>
+    let came := if i == 0 then none else (hmm[i - 1]?).bind (·.alightStation)
+    let goes := ((hmm.extract (i + 1) hmm.size).find? (·.mode != "stationary")).bind (·.boardStation)
+    if w.mode != "walking" || came.isNone || came != goes then #[] else
+    let inside := (Array.range raw.size).filter fun k =>
+      raw[k]?.any fun f => decide (f.ts ≥ w.startTs) && decide (f.ts ≤ w.endTs)
+    match inside.toList.reverse.find? fun k => inside.contains (k + 1)
+        && Verified.Hsmm.Leap.tooFast fixes k && Verified.Hsmm.Leap.keeps fixes k with
+    | none => #[]
+    | some k => (inside.filter (· ≤ k)).filterMap fun n => (raw[n]?).map (·.ts)).flatten
+
+private def changeAt (to : String) : Array Verified.Geo.PlaceOverride.HmmSeg :=
+  #[{ startTs := 0, endTs := 600, mode := "train", boardStation := some "A", alightStation := some "S" },
+    { startTs := 600, endTs := 720, mode := "walking" },
+    { startTs := 720, endTs := 780, mode := "stationary", boardStation := some to },
+    { startTs := 780, endTs := 900, mode := "train", boardStation := some to, alightStation := some "B" }]
+private def shownAt (at_ : List (Int × Float)) : Array Verified.Geo.PassFold.CoarseFix :=
+  (at_.map fun (ts, north) => { ts, lat := 51.5 + north / 111320, lon := 0, accuracy := some 20 }).toArray
+private def late : List (Int × Float) :=
+  [(560, 0), (590, 30), (620, 10), (640, 40), (700, 3000), (715, 3010), (730, 3020), (760, 3010)]
+#guard lateFixes (changeAt "S") (shownAt late) == #[620, 640]
+-- Not where the next train leaves from elsewhere, nor where he walks, nor for one stray fix.
+#guard lateFixes (changeAt "T") (shownAt late) == #[]
+#guard lateFixes (changeAt "S") (shownAt [(560, 0), (590, 10), (620, 40), (640, 70), (700, 150), (715, 170), (730, 190), (760, 200)]) == #[]
+#guard lateFixes (changeAt "S") (shownAt [(560, 0), (590, 10), (620, 20), (640, 3000), (700, 30), (715, 30), (730, 40), (760, 40)]) == #[]
+
 /-- The decoder's segments as the fold's input, measured from the fixes inside
 each (mean speed, centroid, count). A train keeps `board → alight · line` as
 `wayName` when the chain named both ends, else its line; a line the decoder has
@@ -1057,7 +1090,11 @@ def dayResult (j : Json) : Json :=
     let (hmmDecode, stood) := standWhereNoRide
       (joinRidesAcrossAboardWalks env.hmmDecode env.points) accFixes env.steps
     let hmmDecode := atRideTimes hmmDecode
-    let env := { env with hmmDecode }
+    let late := lateFixes hmmDecode env.rawFixes
+    let his := fun (ts : Int) => !late.contains ts
+    let accFixes := accFixes.filter (his ·.ts)
+    let env := { env with hmmDecode, points := env.points.filter (his ·.ts)
+                          displayFixes := env.displayFixes.filter (his ·.ts), rawFixes := env.rawFixes.filter (his ·.ts) }
     let segs := decoderSegs env.hmmDecode env.points env.hsmmPlaces
     let namer ← namerOf envJson
     let enrichReads : Verified.Geo.EnrichFold.Reads :=

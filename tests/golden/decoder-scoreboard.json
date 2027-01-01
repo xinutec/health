@@ -281,9 +281,9 @@
 		"legModeScorable": 12,
 		"legModeMatching": 12,
 		"legLineScorable": 3,
-		"legLineMatching": 2,
+		"legLineMatching": 3,
 		"stationsAsserted": 5,
-		"stationsMatching": 3,
+		"stationsMatching": 4,
 		"stationsMissing": 0,
 		"phantomRides": 0
 	},

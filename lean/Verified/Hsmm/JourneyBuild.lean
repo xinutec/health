@@ -970,6 +970,20 @@ def stopTables (c : Assemble.ModelContext) (T : Nat) (g? : Option ChainGraph) (s
     stood := s.foldl (·.push ·) stood
   return (row, begun, over, stood)
 
+/-- `Journey.Tables.lagged`: nobody walks to the station he changes trains at. A leap that
+    ends there is the train's he came on, which the phone shows late. -/
+def laggedOf (c : Assemble.ModelContext) (T : Nat) (seen : Seen) (legList : Array Leg)
+    (walks : Array Journey.Walk) : Array FloatArray :=
+  let leaps := Leap.into c.obs
+  legList.zipIdx.map fun ((_, _, st?), li) => match walks[li]!, st? with
+    | .at, some (si, _) =>
+      let here := (Array.range T).map fun t => leaps.getD t false && seen.last.get! (si * T + t) ≤ journeyReachM
+      if !here.any id then FloatArray.empty else
+        (here.foldl (fun (out, sum) b =>
+          let sum := if b then sum - Assemble.NO_WALK + Leap.LAGS else sum
+          (out.push sum, sum)) (FloatArray.empty.push journeyZero, journeyZero)).1
+    | _, _ => FloatArray.empty
+
 /-- The journey's tables over the day: `legs` the leg states, `trans` and
     `firstCtx` their transitions (`buildTransitions`), `legDur` their durations
     by slot, `g?` and `rels?` the rail graph and its stop relations. -/
@@ -1060,6 +1074,7 @@ def buildTables (c : Assemble.ModelContext) (T maxJ jI : Nat)
     durOpenF := durOpen
     ahead
     standing := jp.platform.map (standingOf c T seen dark legList)
+    lagged := laggedOf c T seen legList walks
     changeDur := match jp.change with
       | none => FloatArray.empty
       | some near => [near, FAR_MIN, SAME_MIN].foldl (fun out (shape, rate) => (List.range maxJ).foldl (fun out d0 => out.push (c.weights.duration

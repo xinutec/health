@@ -1026,6 +1026,9 @@ private def encScore (bound : Nat) : Option Float → Except String Nat
     if mag > bound then throw s!"assembled score {w.toInt} exceeds envelope {bound}"
     else .ok (if w < 0 then pOff - mag else pOff + mag)
 
+-- A day of 25 hours on trains, read as one walk, is refused by its score and not by the envelope.
+#guard Verified.Hsmm.Assemble.NO_WALK.abs * 1500 * Verified.Hsmm.Quantize.SCALE < (pOB / 2).toFloat
+
 /-- Inside `±int64Lim` two `Int64`s subtract without overflow. `@[noinline]`:
 a literal ≥ 2^32 inlined into a loop is a GMP string parse per evaluation. -/
 @[noinline] private def int64Lim : Int64 := 4611686018427387904
@@ -2065,11 +2068,45 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
       Json.mkObj [("error", Json.str
         s!"path has {sts.size} states but the observation tensor has {c.obs.size} rows")]
     | some segs0 =>
-      let folded := Verified.HsmmSegments.foldRideWaits segs0
+      let obsT0 := (c.obs[0]?.map (·.ts)).getD 0
+      let minute := fun (ts : Int) => ((ts - obsT0) / 60).toNat
+      -- Where a ride that began as a leg ends, and how many stations it calls at on the way.
+      let endOf := fun (tb : Verified.Hsmm.Journey.Tables) (leg : Nat) (endTs : Int) => do
+        let cell := leg * tb.T + (minute endTs - 1)
+        if cell ≥ tb.pairCalls.size then none
+        return (← tb.alightName[cell]?.bind id, tb.pairCalls.get! cell)
+      -- The second of two rides is the train he was on: it goes on the way that one was going,
+      -- from a station where no other train of the line may stand when he leaves one.
+      let oneTrain := fun (p n : Verified.HsmmSegments.Segment) => ((do
+        let tb ← journey
+        let g ← g?
+        let line ← p.lineName
+        let a ← legAt[minute p.startTs]?.bind id
+        let b ← legAt[minute n.startTs]?.bind id
+        let to := endOf tb
+        let (here, before) ← to a p.endTs
+        let (there, through) ← to a n.endTs
+        let (on, after) ← to b n.endTs
+        guard (tb.legStation[b]?.bind id == some here && there == on && through == before + 1 + after)
+        let sv := Verified.Hsmm.JourneyStations.Served.of c rels?
+        let stations := Verified.Hsmm.JourneyStations.stationsWhere g (·.stationName == some here)
+        guard (!stations.any (sv.changesWithin line ·))) : Option Unit).isSome
+      -- No fix shows the second of two rides before its last minute, and from where the first
+      -- one ended he could be at the next fix on foot.
+      let couldWalk := fun (p n : Verified.HsmmSegments.Segment) => ((do
+        let tb ← journey
+        let (here, _) ← endOf tb (← legAt[minute p.startTs]?.bind id) p.endTs
+        let (_, lat, lon) ← tb.stationKey.find? (·.1 == here)
+        let dark ← (c.obs.extract (minute p.endTs) c.obs.size).findIdx? (!·.reported.isEmpty)
+        let next ← c.obs[minute p.endTs + dark]?.bind (·.reported.head?)
+        guard (minute n.endTs ≤ minute p.endTs + dark + 1)
+        guard (Verified.Hsmm.FloatScore.haversineMeters lat lon next.lat next.lon
+          ≤ Verified.Hsmm.Leap.AFOOT_MS * Float.ofInt (next.ts - p.endTs))) : Option Unit).isSome
+      let folded := Verified.HsmmSegments.walkInstead
+        (Verified.HsmmSegments.joinAboard (Verified.HsmmSegments.foldRideWaits segs0) oneTrain) couldWalk
       -- A decoded wait's station, from its leg at its first minute: the
       -- segment leaves as a stay at the station, so the fold's stay namer
       -- cannot name it after the venue beside it and absorb the walk.
-      let obsT0 := (c.obs[0]?.map (·.ts)).getD 0
       let waitStation : Array (Option String) := folded.map fun s =>
         if s.lineName != some Verified.Hsmm.Assemble.WAIT_MARK then none else
         match journey with
@@ -2079,12 +2116,14 @@ private def segmentsOf (j : Json) (c : Verified.Hsmm.Assemble.ModelContext)
           (legAt[t]?.bind id).bind fun l => tb.legStation[l]?.bind id
       let segs := folded.map fun s =>
         if s.lineName == some Verified.Hsmm.Assemble.WAIT_MARK then { s with lineName := none } else s
-      -- A ride's way on the map, from its leg at its last minute.
+      -- A ride's way on the map, to its last minute: from the leg it began as, or where a stay
+      -- was folded into its start, the one it ended as.
       let wayOf := fun (s : Verified.HsmmSegments.Segment) => do
         let tb ← journey
         let line ← s.lineName
-        let e := ((s.endTs - obsT0) / 60).toNat - 1
-        let cell := (← legAt[e]?.bind id) * tb.T + e
+        let e := minute s.endTs - 1
+        let leg ← (legAt[minute s.startTs]?.bind id).orElse fun _ => legAt[e]?.bind id
+        let cell := leg * tb.T + e
         if cell ≥ tb.pairPathM.size || cell ≥ tb.pairCalls.size then none
         let w : Verified.Hsmm.RideEdges.Way := ⟨line, tb.pairPathM.get! cell, tb.pairCalls.get! cell⟩
         if w.pathM < 0 || w.calls < 0 then none else some w
@@ -2438,6 +2477,8 @@ private def todayFrontier (old : TodayState) (obs : Array Verified.Hsmm.Observat
     let start : Nat × String := if same then (pd.T, "nothing") else (both - 1, "the day's end")
     let checks : List (String × (Nat → Option Nat)) :=
       ("obs", fun n => rowDiffBy (· == ·) n old.obs 0 0 obs 0 0)
+      -- Read from the fixes after the minute too.
+      :: ("leap", fun n => rowDiffBy (· == ·) n (Verified.Hsmm.Leap.into old.obs) 0 0 (Verified.Hsmm.Leap.into obs) 0 0)
       :: ("coverage", fun n => rowDiffBy (· == ·) n old.covered 0 0 covered 0 0)
       :: ("emit", fun n => blockDiff n S o.emit pd.emit)
       :: ("entry", fun n => blockDiff n S o.entry pd.entry)
@@ -2446,6 +2487,15 @@ private def todayFrontier (old : TodayState) (obs : Array Verified.Hsmm.Observat
     checks.foldl (fun (best : Nat × String) (name, d) => match d (min best.1 both) with
       | some k => if k < best.1 then (k, name) else best
       | none => best) start
+
+-- A walk's leap shows only once the fixes after it keep to their end, by when the cells of
+-- its minute are built: the day goes on from there, not from its first new minute.
+#guard
+  let day := #[0, 20, 40, 60, 900, 910, 920, 930].zipIdx.map fun ((north : Float), (t : Nat)) =>
+    { (default : Verified.Hsmm.Observation.ObsRow) with reported := [⟨t * 60, 51.5 + north / 111320, 0, some 20⟩] }
+  let none_ := fun T => Array.replicate T false
+  let pd := fun T : Nat => (⟨T, 0, 0, 0, #[], #[], #[], #[], 0, #[], #[], 0, #[], #[], #[], #[], {}⟩ : PData)
+  todayFrontier ⟨"", day.extract 0 6, none_ 6, pd 6, none, (#[], #[])⟩ day (none_ 8) (pd 8) none == (4, "leap")
 
 /-- Rows of `T` minutes laid out for a day of `T'`, the minutes past the shorter
     one `fill`. -/

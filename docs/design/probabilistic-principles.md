@@ -413,7 +413,7 @@ escape hatch (see "What impossible means" under Rule 1).
 | Constraint | Hard (the true path) | Soft (the evidence) | Escape hatch | Status |
 |---|---|---|---|---|
 | C1: train triple | A train boards and alights at stations on its line, connected on the line | Which stations a line serves, from the mirrored relations; fix-to-track distance | An unmapped line or station | Shipped (`JourneyBuild`: a named line's ride runs from station to station) |
-| C2: walking speed | True walking speed ≤ 12 km/h | GPS speed — a jumping fix is noise, not motion | — | Planned (proposal Phase 2; task #176) |
+| C2: on foot | Nobody is faster on foot than the fastest runner | GPS speed — a jumping fix is noise, not motion | A stray fix, or a phone that repeats its last place: only a leap the three fixes either side keep to counts. At a change of trains the leap may be the ride's, seen late | Shipped (`Leap`: no walk holds such a leap) |
 | C3: stationary coherence | One place for the whole stay | Fix distance to the place, heavy-tailed | An unknown venue | Planned (proposal Phase 2) |
 | C4: continuity | Adjacent segments share an endpoint — station, place or walkable handoff; no teleport | Where each endpoint is, from fixes and the map | An unmapped station or venue | Planned (proposal Phase 3) |
 | C5: sleep window | Asleep in one place, reachable from the last place before | Whether that place is a mapped lodging or residence | An unmapped residence | Partly shipped (post-midnight-place); proposal Phase 4 codifies |

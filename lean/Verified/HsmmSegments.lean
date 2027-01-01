@@ -183,4 +183,66 @@ private def sg (a b : Int) (m : String) (l : Option String := none) : Segment :=
 #guard foldRideWaits #[sg 0 600 "walking", sg 600 900 "stationary", sg 900 2000 "walking"]
   == #[sg 0 600 "walking", sg 600 900 "stationary", sg 900 2000 "walking"]
 
+/-! ## Steps aboard are no change of trains -/
+
+/-- The longest walk (s) that may have been one through a standing train. -/
+def ABOARD_MAX_S : Int := 3 * 60
+
+/-- Two rides with a short walk between are one where the second can only be the train he was
+on (`one`): he walked through it. A wait between them is a wait for the next. -/
+def joinAboard (segs : Array Segment) (one : Segment → Segment → Bool) : Array Segment := Id.run do
+  let mut out : Array Segment := #[]
+  let mut i := 0
+  while h : i < segs.size do
+    let s := segs[i]
+    match out.back?, segs[i + 1]? with
+    | some p, some n =>
+      if s.mode == "walking" && s.endTs - s.startTs ≤ ABOARD_MAX_S
+          && p.mode == "train" && n.mode == "train" && p.lineName == n.lineName && one p n then
+        out := out.pop.push { p with endTs := n.endTs }
+        i := i + 2
+      else
+        out := out.push s
+        i := i + 1
+    | _, _ =>
+      out := out.push s
+      i := i + 1
+  return out
+
+private def rides : Array Segment := #[sg 0 120 "train" (some "M"), sg 120 240 "walking", sg 240 300 "train" (some "M"), sg 300 400 "walking"]
+#guard joinAboard rides (fun _ _ => true) == #[sg 0 300 "train" (some "M"), sg 300 400 "walking"]
+#guard joinAboard rides (fun _ _ => false) == rides
+-- Twice on one train; but neither over a longer walk, nor a wait, nor to another line.
+#guard joinAboard (rides.push (sg 400 500 "train" (some "M"))) (fun _ _ => true) == #[sg 0 500 "train" (some "M")]
+#guard [#[sg 0 120 "train" (some "M"), sg 120 301 "walking", sg 301 400 "train" (some "M")],
+    #[sg 0 120 "train" (some "M"), sg 120 240 "stationary" (some "wait"), sg 240 400 "train" (some "M")],
+    #[sg 0 120 "train" (some "M"), sg 120 240 "walking", sg 240 400 "train" (some "J")]].all fun segs =>
+  joinAboard segs (fun _ _ => true) == segs
+
+/-! ## A ride nobody saw, where he could walk -/
+
+/-- Whether a segment is on the way from one train to the next: a walk, or a platform wait. -/
+def onTheWay (s : Segment) : Bool := s.mode == "walking" || (s.mode == "stationary" && s.lineName == some "wait")
+
+/-- A ride is none where nothing shows it and he could walk from where the ride before it ended
+(`walks`): the way from there to its end is that walk. -/
+def walkInstead (segs : Array Segment) (walks : Segment → Segment → Bool) : Array Segment :=
+  segs.foldl (fun out s =>
+    let before := out.size - (out.toList.reverse.takeWhile onTheWay).length
+    match (if before == 0 then none else out[before - 1]?), out.back? with
+    | some p, some last =>
+      if s.mode == "train" && p.mode == "train" && walks p s then
+        (out.extract 0 before).push { startTs := p.endTs, endTs := s.endTs, mode := "walking", placeId := none, lineName := none }
+      else if s.mode == "walking" && last.mode == "walking" then out.pop.push { last with endTs := s.endTs }
+      else out.push s
+    | _, _ => out.push s) #[]
+
+private def unseen : Array Segment := #[sg 0 180 "train" (some "M"), sg 180 300 "walking", sg 300 480 "stationary" (some "wait"),
+  sg 480 540 "train" (some "V"), sg 540 600 "walking", sg 600 900 "stationary"]
+#guard walkInstead unseen (fun _ _ => true) == #[sg 0 180 "train" (some "M"), sg 180 600 "walking", sg 600 900 "stationary"]
+#guard walkInstead unseen (fun _ _ => false) == unseen
+-- Not the first ride of a day, nor one after a stay.
+#guard [unseen.extract 1 6, #[sg 0 180 "train" (some "M"), sg 180 900 "stationary", sg 900 960 "train" (some "V")]].all fun segs =>
+  walkInstead segs (fun _ _ => true) == segs
+
 end Verified.HsmmSegments

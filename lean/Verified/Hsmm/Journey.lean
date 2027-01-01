@@ -275,6 +275,9 @@ structure Tables where
   /-- The waits against their stations; without it they may lie anywhere within
       reach. -/
   standing : Option Standing := none
+  /-- Per leg, a change of trains, what the leaps that end at its station give back, summed
+      before each minute; empty where none does. -/
+  lagged : Array FloatArray := #[]
 
 /-- Whether leg `l` is a change of trains with a duration of its own. -/
 @[inline] def Tables.changes (tb : Tables) (l : Nat) : Bool :=
@@ -349,6 +352,11 @@ def Tables.change (tb : Tables) (to : Leads) (d a b : Nat) : Float :=
   | .either => Float.log ((ONE - SAME_LINE) * Float.exp (by_ ON_FOOT) + SAME_LINE * Float.exp (by_ ON_FOOT_SAME))
   | .far => by_ ON_FOOT_FAR
 
+/-- What the leaps inside a change of trains give back that end at its station. -/
+@[inline] def Tables.seenLate (tb : Tables) (l d e : Nat) : Float :=
+  let back := tb.lagged.getD l FloatArray.empty
+  if back.size == 0 then ZERO else back.get! (e + 1) - back.get! (e + 2 - d)
+
 /-- The leg's cell: its slot's cell, with the generic duration prior replaced
     by the pair's ride-time density where the leg has a pair at `e`, or by a
     change of trains' own minutes and steps, and its calling evidence (`stopTerm`). A leg still under way has no pair: where
@@ -362,6 +370,7 @@ def Tables.change (tb : Tables) (to : Leads) (d a b : Nat) : Float :=
       (tb.expectedVar.get! (l * tb.T + e))
     else if tb.changes l then
       base - tb.durBaseF.get! (slot * tb.maxJ + (d - 1)) + tb.change (tb.changeTo.getD l .another) d (e - d) (e + 2)
+        + tb.seenLate l d e
     else base
   cell + stopTerm tb l d e + openTerm tb l d e
 

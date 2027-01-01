@@ -35,9 +35,10 @@ covers the incremental decode.
 ## The frontier
 
 `f` is the first minute at which any PER-MINUTE table differs from the
-stored run's: the observation rows, each mode's emission and entry, the
-transitions, and the journey's per-minute inputs (each leg's reach starts,
-board term, alight station, calling evidence). These are the cheap phases
+stored run's: the observation rows, the minutes no walk goes on into, each
+mode's emission and entry, the transitions, and the journey's per-minute
+inputs (each leg's reach starts, board term, alight station, calling
+evidence). These are the cheap phases
 (under a second a day); the expensive ones (duration cells, the journey
 sweeps, the trellis) are functions of them over a cell's own window, and are
 the ones reused.
@@ -52,6 +53,7 @@ inventory of who reads ahead. Rows and terms do change backwards:
 - a ride's reach start at `t` reads minute `t + 1`;
 - a pass of a station shows the slowest of its stretches, so the fix that
   prolongs it can change the calling evidence from its first minute on;
+- a walk's leap counts once the three fixes after it keep to its end;
 - `dayHasStepRows` is day-wide;
 - the phone and the watch upload late.
 

@@ -30,6 +30,7 @@ import Verified.Hsmm.Decode
 import Verified.Hsmm.Memo
 import Verified.Hsmm.Journey
 import Verified.Hsmm.JourneyBuild
+import Verified.Hsmm.Leap
 import Verified.Hsmm.JourneyPath
 import Verified.Hsmm.JourneyStations
 import Verified.Hsmm.DarkChange

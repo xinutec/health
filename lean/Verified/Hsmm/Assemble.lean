@@ -4,6 +4,7 @@ import Verified.Hsmm.RouteModel
 import Verified.Hsmm.TrainCandidates
 import Verified.Hsmm.StateSpace
 import Verified.Hsmm.SegmentEmission
+import Verified.Hsmm.Leap
 /-!
 # Model orchestration
 
@@ -299,19 +300,24 @@ def trainPairs (weight maxKmh : Float) (spans : Array (Option (Float × Float)))
   let d := fun (i : Nat) => xs[i + 1]! - xs[i]!
   d 1 < d 4 && d 4 < d 2 && d 3 == 0
 
+/-- What a pair of minutes no walk holds costs one (`Leap.into`): more than any reading, and
+    finite, as the pairs are summed. -/
+def NO_WALK : Float := -10000
+
 /-- The pair tables: per state, prefix sums of each pair's score (with the
-    mode's outlier share; a line's train by `trainPairs`); per minute, its cross-boundary pair's score,
+    mode's outlier share; a line's train by `trainPairs`; on foot no leap); per minute, its cross-boundary pair's score,
     exponential at `pairBoundaryMeanKmh`, else uniform over 0–`uMaxKmh`; the
     same where a ride ends (`ridePair`), and where a platform wait does. -/
 def pairTables (c : ModelContext) : Array (Array Float) × Array Float × Array Float × Array Float :=
   let q := c.segEm
   let spans := (Array.range c.obs.size).map (pairSpan c.obs)
+  let leapInto := Leap.into c.obs
   let pref := c.states.map fun st =>
     if st.mode == .train && st.lineName.any (!Emissions.isPlaceholderLine ·) then trainPairs c.weights.base q.p.uMaxKmh spans else
     let prior := Emissions.priorOf c.priors st
     let limited := if st.mode == .driving then q.p.drivingLimit else none
     (Array.range spans.size).foldl (fun acc t =>
-      let x := match spans[t]! with
+      let x := if st.mode == .walking && (leapInto[t + 1]?).getD false then NO_WALK else match spans[t]! with
         | some (v, noise) =>
           let g := spanScore (onRoad prior limited ((c.obs[t]?).bind (·.roadMaxKmh))) v noise
           c.weights.base * (g + SegmentEmission.speedRobust q.p st.mode g)
