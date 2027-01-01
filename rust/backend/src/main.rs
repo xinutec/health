@@ -146,10 +146,7 @@ async fn main() -> Result<()> {
             limit,
         } => extract_check(&pbf, &bucket, &within, &since, limit).await,
         C::RefreshSuperseded { bucket, dry_run } => refresh_superseded(&bucket, dry_run).await,
-        C::WatchFetchQueue {
-            interval_s,
-            no_overpass: _,
-        } => watch_fetch_queue(interval_s).await,
+        C::WatchFetchQueue { interval_s } => watch_fetch_queue(interval_s).await,
         // The decodes, continuously, beside the serving pod: what a read
         // found stale, then the newest stale day held; one process per day.
         C::WatchDecodeQueue { interval_s } => watch_decode_queue(interval_s).await,
@@ -214,7 +211,8 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Run one Google Health ingestion pass: weight, then every stream.
+/// Tell the owner of a phone gone silent, then run one Google Health ingestion pass:
+/// weight, then every stream.
 ///
 /// ⚠ It does not migrate: the server migrates on every start, and two racing
 /// migrators are worse than none. Never run this first on a fresh database.
@@ -229,6 +227,18 @@ async fn sync() -> Result<()> {
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .context("building the HTTP client")?;
+    // First, so that no slow stream holds it up. If it fails the streams run all the same.
+    if let Some(cfg_ntfy) = &cfg.ntfy {
+        let ntfy = backend::ntfy::Ntfy {
+            http: &http,
+            cfg: cfg_ntfy,
+        };
+        let now = chrono::Utc::now().timestamp();
+        if let Err(e) = backend::phone_silence::tell(&pool, &ntfy, &cfg.public_base_url, now).await
+        {
+            tracing::error!("the owner was not told about the phone: {e:#}");
+        }
+    }
     backend::google::run::run(&pool, &http).await;
     Ok(())
 }

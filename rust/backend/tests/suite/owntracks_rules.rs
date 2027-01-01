@@ -2,7 +2,7 @@
 //! journey is a hole in the record, a flat battery is not, so Significant mode is
 //! never pushed. Pinned: the locate interval inside Move, and the hourly night.
 
-use backend::lean::{self, OwntracksFix};
+use backend::lean::{self, OwntracksFix, PhoneWord};
 
 fn init() {
     lean::init().expect("lean host");
@@ -135,4 +135,22 @@ fn a_phone_is_silent_after_two_missed_hours() {
     assert_eq!(since(last + 30), None);
     assert_eq!(since(last + 2 * 3600), None);
     assert_eq!(since(last + 2 * 3600 + 1), Some(last));
+}
+
+/// The three words cross the wire: a silence told at night makes no sound, one told already
+/// is not told again, and it is taken back once the phone sends.
+#[test]
+fn what_is_said_of_a_silent_phone() {
+    init();
+    let last = 1_770_000_000;
+    let word = |after: i64, hour: Option<u32>, told: Option<i64>| {
+        lean::phone_word(last, last + after, hour, told).expect("judge")
+    };
+    let silent = |quiet| PhoneWord::Silent { since: last, quiet };
+    assert_eq!(word(7_201, Some(14), None), silent(false));
+    assert_eq!(word(7_201, Some(3), None), silent(true));
+    assert_eq!(word(7_201, None, None), silent(false));
+    assert_eq!(word(90_000, Some(14), Some(last)), PhoneWord::Nothing);
+    assert_eq!(word(30, Some(14), Some(last - 90_000)), PhoneWord::TakeBack);
+    assert_eq!(word(30, Some(14), None), PhoneWord::Nothing);
 }

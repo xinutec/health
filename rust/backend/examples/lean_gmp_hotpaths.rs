@@ -10,7 +10,7 @@
 //!     rebuilt per pass; hoist it to a module-level `def`.
 //!
 //! Reads `lean/.lake/build/ir//*.c` after a Lean build; `_init_` functions run
-//! once and are not counted.
+//! once and are not counted, nor is a file whose module is gone: lake leaves it.
 //!
 //! `lean/gmp-hotpaths.baseline` is held exact: a new or grown site fails, and so
 //! does a vanished one. Rewrite it with `GMP_HOTPATHS_BLESS=1` after judging.
@@ -111,10 +111,14 @@ fn main() -> std::process::ExitCode {
     // (module, function, pattern) -> count
     let mut now: BTreeMap<(String, String, &str), u32> = BTreeMap::new();
     for f in &files {
+        let module = f.strip_prefix(&ir).unwrap_or(f);
+        if !root().join(module).with_extension("lean").exists() {
+            continue;
+        }
         let Ok(text) = std::fs::read_to_string(f) else {
             continue;
         };
-        let module = f.strip_prefix(&ir).unwrap_or(f).display().to_string();
+        let module = module.display().to_string();
         let mut func = String::new();
         for line in text.lines() {
             if let Some(n) = opens_function(line) {

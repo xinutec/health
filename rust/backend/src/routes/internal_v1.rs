@@ -17,6 +17,7 @@ use health_api::v1::{
 use serde_json::json;
 use sqlx::Row;
 
+use crate::classification_inputs::newest_fix;
 use crate::config::{Caller, Service};
 use crate::lean;
 use crate::state::AppState;
@@ -24,18 +25,6 @@ use crate::state::AppState;
 /// An endpoint, by the name `Verified.InternalAccess` gives it.
 pub trait Endpoint {
     const NAME: &'static str;
-}
-
-/// The owner's newest fix in `motion_log`, which the OwnTracks proxy writes
-/// as each passes.
-async fn newest_fix(st: &AppState, user: &str) -> anyhow::Result<Option<FixRow>> {
-    // `ts` is INT UNSIGNED: decoded as u32, as sqlx refuses i64 for it.
-    Ok(sqlx::query_as(
-        "SELECT ts, lat, lon, acc FROM motion_log WHERE user_id = ? ORDER BY ts DESC LIMIT 1",
-    )
-    .bind(user)
-    .fetch_optional(&st.pool)
-    .await?)
 }
 
 /// `GET /internal/v1/position`.
@@ -128,22 +117,18 @@ impl<E: Endpoint> FromRequestParts<AppState> for Admitted<E> {
     }
 }
 
-/// `motion_log`: ts, lat, lon, acc.
-type FixRow = (u32, f64, f64, Option<i16>);
-
 /// `GET /internal/v1/position` → the owner's newest fix, or `null`. The
 /// OwnTracks proxy keeps every fix in `motion_log` as it passes.
 pub async fn position(
     State(st): State<AppState>,
     Admitted(c, _): Admitted<PositionRead>,
 ) -> Response {
-    let row = newest_fix(&st, &c.user).await;
-    match row {
-        Ok(fix) => Json(fix.map(|(ts, lat, lon, acc)| Position {
-            lat,
-            lon,
-            accuracy_m: acc.map(f64::from),
-            taken_at: i64::from(ts),
+    match newest_fix(&st.pool, &c.user).await {
+        Ok(fix) => Json(fix.map(|f| Position {
+            lat: f.lat,
+            lon: f.lon,
+            accuracy_m: f.acc.map(f64::from),
+            taken_at: f.ts,
         }))
         .into_response(),
         Err(e) => oops(&e, "internal v1: reading the newest fix failed"),
@@ -212,10 +197,9 @@ pub async fn now(State(st): State<AppState>, Admitted(c, _): Admitted<NowRead>) 
 }
 
 async fn now_run(st: &AppState, user: &str) -> anyhow::Result<Option<Now>> {
-    let Some((newest, ..)) = newest_fix(st, user).await? else {
+    let Some(newest) = crate::classification_inputs::last_report(&st.pool, user).await? else {
         return Ok(None);
     };
-    let newest = i64::from(newest);
     let tz = crate::sync_state::home_tz(&st.pool, user).await?;
     let today = crate::timezone::local_date_at(newest, Some(&tz))?;
     let row: Option<(String, chrono::DateTime<chrono::Utc>, Option<i64>)> = sqlx::query_as(
@@ -321,12 +305,12 @@ pub async fn place_now(
 }
 
 async fn place_now_run(st: &AppState, user: &str) -> anyhow::Result<Option<CurrentPlace>> {
-    let Some((_, lat, lon, _)) = newest_fix(st, user).await? else {
+    let Some(fix) = newest_fix(&st.pool, user).await? else {
         return Ok(None);
     };
     let places = presence_places(st, user).await?;
     Ok(
-        lean::pick_current_place(lat, lon, &places)?.map(|cp| CurrentPlace {
+        lean::pick_current_place(fix.lat, fix.lon, &places)?.map(|cp| CurrentPlace {
             id: cp.id,
             label: cp.label,
         }),

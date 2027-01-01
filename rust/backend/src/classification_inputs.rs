@@ -194,6 +194,33 @@ pub async fn last_report(pool: &MySqlPool, user_id: &str) -> Result<Option<i64>>
     Ok(newest)
 }
 
+/// A fix of the phone, as the OwnTracks proxy keeps each that passes (`motion_log`).
+#[derive(Debug, Clone, Copy)]
+pub struct PhoneFix {
+    pub ts: i64,
+    pub lat: f64,
+    pub lon: f64,
+    pub acc: Option<i16>,
+}
+
+/// The phone's newest fix.
+pub async fn newest_fix(pool: &MySqlPool, user_id: &str) -> Result<Option<PhoneFix>> {
+    // `ts` is INT UNSIGNED: decoded as u32, as sqlx refuses i64 for it.
+    let row: Option<(u32, f64, f64, Option<i16>)> = sqlx::query_as(
+        "SELECT ts, lat, lon, acc FROM motion_log WHERE user_id = ? ORDER BY ts DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .with_context(|| format!("reading the newest fix for {user_id}"))?;
+    Ok(row.map(|(ts, lat, lon, acc)| PhoneFix {
+        ts: i64::from(ts),
+        lat,
+        lon,
+        acc,
+    }))
+}
+
 /// `mode_biometrics`: the per-mode signatures the cadence and speed scorers
 /// read. A statistic without samples stays null, not zero.
 pub async fn mode_biometrics(pool: &MySqlPool, user_id: &str) -> Result<Value> {

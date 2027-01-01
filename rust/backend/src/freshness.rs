@@ -1,7 +1,7 @@
 //! Has each stream actually stopped arriving? A stream can stop with every run
 //! exiting 0, so this checks that rows arrive rather than matching errors.
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 /// How stale one stream may be before something is wrong.
 pub struct Freshness {
@@ -129,10 +129,67 @@ pub fn phone_reason(last: Option<i64>, now: i64) -> Result<Option<String>> {
         format!(
             "phone: no fix for {} hours (since {})",
             (now - since) / 3600,
-            chrono::DateTime::from_timestamp(since, 0).map_or_else(
-                || since.to_string(),
-                |t| t.format("%F %H:%M UTC").to_string()
-            ),
+            utc(since),
         )
     }))
+}
+
+/// A walk long enough to show whether its fixes carry a speed.
+const WALK_MIN_S: i64 = 300;
+const WALK_MIN_FIXES: i64 = 5;
+/// So many walks in a row without any speed say that the phone's GPS is dead. With a live
+/// one 7 of 325 walks had none, and never two in a row.
+const WALKS_WITHOUT_SPEED: i64 = 3;
+
+/// The last fix that carried a speed, and how many walks there were since. A position by
+/// Wi-Fi or cell has none, and goes on coming when the GPS is dead.
+pub async fn walks_without_speed(
+    pool: &sqlx::MySqlPool,
+    user_id: &str,
+) -> Result<Option<(i64, i64)>> {
+    let last: Option<u32> = sqlx::query_scalar(
+        "SELECT ts FROM motion_log WHERE user_id = ? AND vel IS NOT NULL ORDER BY ts DESC LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await
+    .with_context(|| format!("reading the last speed of {user_id}'s phone"))?;
+    let Some(last) = last else { return Ok(None) };
+    let walks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM decoded_days d, JSON_TABLE(d.segments_json, '$[*]' COLUMNS ( \
+             mode VARCHAR(16) PATH '$.mode', \
+             s BIGINT PATH '$.startTs', \
+             e BIGINT PATH '$.endTs')) w \
+         WHERE d.user_id = ? AND d.date >= DATE(FROM_UNIXTIME(? - 86400)) AND w.mode = 'walking' \
+           AND w.s > ? AND w.e - w.s >= ? \
+           AND (SELECT COUNT(*) FROM motion_log m \
+                WHERE m.user_id = d.user_id AND m.ts BETWEEN w.s AND w.e) >= ?",
+    )
+    .bind(user_id)
+    .bind(last)
+    .bind(last)
+    .bind(WALK_MIN_S)
+    .bind(WALK_MIN_FIXES)
+    .fetch_one(pool)
+    .await
+    .with_context(|| format!("counting {user_id}'s walks since the last speed"))?;
+    Ok(Some((i64::from(last), walks)))
+}
+
+/// Why the phone's GPS counts as dead, or `None` while it lives or too little was walked to
+/// say. A phone that never sent a speed is not judged.
+pub fn gps_reason(seen: Option<(i64, i64)>) -> Option<String> {
+    let (last, walks) = seen?;
+    (walks >= WALKS_WITHOUT_SPEED).then(|| {
+        format!(
+            "phone GPS: no fix has had a speed since {}, over {walks} walks: its positions \
+             come from Wi-Fi and cell; restarting the phone may help",
+            utc(last)
+        )
+    })
+}
+
+fn utc(ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0)
+        .map_or_else(|| ts.to_string(), |t| t.format("%F %H:%M UTC").to_string())
 }

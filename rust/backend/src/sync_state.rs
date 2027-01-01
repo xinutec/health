@@ -51,3 +51,14 @@ where
     .with_context(|| format!("writing sync_state {key} for {user_id}"))?;
     Ok(())
 }
+
+/// Drop one key, there or not.
+pub async fn forget(pool: &MySqlPool, user_id: &str, key: &str) -> Result<()> {
+    sqlx::query("DELETE FROM sync_state WHERE user_id = ? AND key_name = ?")
+        .bind(user_id)
+        .bind(key)
+        .execute(pool)
+        .await
+        .with_context(|| format!("dropping sync_state {key} for {user_id}"))?;
+    Ok(())
+}

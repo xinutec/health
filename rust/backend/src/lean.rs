@@ -1316,6 +1316,28 @@ pub fn phone_silent_since(last: i64, now: i64) -> Result<Option<i64>> {
     Ok(r.value)
 }
 
+/// What the owner is told about a silent phone (`Verified.Owntracks.Word`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "word", rename_all = "camelCase")]
+pub enum PhoneWord {
+    /// It has sent nothing since; `quiet`: without a sound.
+    Silent {
+        since: i64,
+        quiet: bool,
+    },
+    /// It sends again: what was said of its silence goes.
+    TakeBack,
+    Nothing,
+}
+
+/// `Verified.Owntracks.wordFor`: `hour` is the local one, `told` the silence last told of
+/// and not taken back.
+pub fn phone_word(last: i64, now: i64, hour: Option<u32>, told: Option<i64>) -> Result<PhoneWord> {
+    call_json(&serde_json::json!({
+        "op": "phoneWord", "last": last, "now": now, "hour": hour, "told": told,
+    }))
+}
+
 /// How long a device's OwnTracks fix history is kept, in seconds.
 pub fn owntracks_history_max_age_sec() -> i64 {
     600

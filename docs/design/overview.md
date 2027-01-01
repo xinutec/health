@@ -63,7 +63,12 @@ depends on. The entry points are subcommands of `bin/backend`; the list is
 - **`serve`** — the dashboard: the Angular build, the `/api/*` endpoints,
   Nextcloud SSO, the OwnTracks proxy.
 - **`sync`** — the CronJob: every stream of the roster (`google/source.rs`)
-  for the user the Google account belongs to.
+  for the user the Google account belongs to. First it tells the owner of a
+  phone that has sent no position for two hours (`phone_silence.rs`), since
+  only they can start OwnTracks again: one message for each silence, to the
+  ntfy topic `health`, and taken back when the phone sends again. It goes to
+  `NTFY_URL` with `NTFY_TOKEN`, about `NTFY_USER`'s phone; without these no
+  message is sent. `freshness` asks daily whether one could go.
 - **`watch-fetch-queue`** — the `health-fetch` sidecar beside `serve`: the
   street names a fold declined, fetched within seconds, and the ground around
   fixes as they arrive, queued for the extract (`fetch_drain.rs`).
@@ -127,6 +132,7 @@ rust/backend/src/
 ├── lean.rs, lean_worker.rs # the pipe to verified_cli and the worker pool
 ├── osm_mirror.rs, overpass.rs, nominatim.rs, mirror_source.rs, osm_trace.rs,
 │   rowset_answerer.rs, rowset_capture.rs   # the OSM mirror and how asks are answered
+├── ntfy.rs, phone_silence.rs   # the message about a phone gone silent
 ├── velocity_cache.rs, location_cache.rs, schema.rs, sync_state.rs, timezone.rs
 └── cli/                    # census, day, decode, google, mirror, refresh, session
 
@@ -148,7 +154,7 @@ lean/
 head, the OwnTracks rules, the caches, row rendering, and the Lean host. Count
 it rather than quote a number. `lake build` in `lean/` runs every `#guard`, so
 a value that drifts fails the build. The frontend has its own Vitest suite.
-`tests/database.rs` runs the SQL that is itself a rule against a throwaway
+`tests/database/` runs the SQL that is itself a rule against a throwaway
 MariaDB, which its gate row supplies.
 The fixtures a corpus test replays are `tests/golden/days/<date>-<user>.json`
 (`meta`, `inputs`, `expected`) and `tests/golden/decoded_days/` for the

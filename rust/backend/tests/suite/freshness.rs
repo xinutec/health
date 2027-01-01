@@ -104,3 +104,16 @@ fn a_silent_phone_is_stale_within_hours() {
         .expect("no fix at all is stale");
     assert!(never.contains("EMPTY"), "{never}");
 }
+
+/// The reason says since when and how many walks; two walks are no proof, and a phone that
+/// never sent a speed is not judged.
+#[test]
+fn a_dead_gps_is_named_with_its_last_speed() {
+    use backend::freshness::gps_reason;
+    let last = 1_770_000_000;
+    assert_eq!(gps_reason(None), None);
+    assert_eq!(gps_reason(Some((last, 2))), None);
+    let why = gps_reason(Some((last, 3))).expect("three walks");
+    assert!(why.contains("2026-02-02 02:40 UTC"), "{why}");
+    assert!(why.contains("3 walks"), "{why}");
+}

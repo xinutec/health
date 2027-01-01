@@ -11,7 +11,7 @@
     reason = "tests of from_env set and clear the process environment, unsafe under edition 2024"
 )]
 
-use backend::config::Config;
+use backend::config::{Config, NtfyConfig, ntfy};
 
 /// # Safety
 /// Called only from the single `#[test]` below, which nothing runs alongside.
@@ -225,4 +225,21 @@ fn the_config_layer_refuses_rather_than_defaults() {
     );
 
     unsafe { clear_all() };
+}
+
+/// Set in part, no message would ever come, and nobody would know.
+#[test]
+fn ntfy_is_set_whole_or_not_at_all() {
+    let set = |s: &str| Some(s.to_string());
+    assert_eq!(ntfy(None, None, None).expect("unset"), None);
+    assert_eq!(
+        ntfy(set("http://ntfy/"), set("tk"), set("her")).expect("set"),
+        Some(NtfyConfig {
+            url: "http://ntfy".into(),
+            token: "tk".into(),
+            user: "her".into(),
+        })
+    );
+    assert!(ntfy(set("http://ntfy"), None, set("her")).is_err());
+    assert!(ntfy(None, set("tk"), None).is_err());
 }

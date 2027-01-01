@@ -25,6 +25,8 @@ pub struct Config {
     /// `INTERNAL_USER`'s data. The token names the caller: a caller cannot ask
     /// for another user. None set, none admitted.
     pub callers: Vec<Caller>,
+    /// Where messages to the owner go; unset sends none.
+    pub ntfy: Option<NtfyConfig>,
     /// Where the dashboard is served from, for share URLs. Defaulted, since the
     /// serving pod does not set `PUBLIC_BASE_URL` and every share link uses it.
     pub public_base_url: String,
@@ -70,6 +72,33 @@ pub fn callers(user: Option<String>, tokens: &[(Service, Option<String>)]) -> Re
                 user: user.clone(),
             })
             .collect()),
+    }
+}
+
+/// An ntfy server, the token this app posts with, and whose phone it tells of: its topic
+/// has one reader.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NtfyConfig {
+    /// Without a trailing slash.
+    pub url: String,
+    pub token: String,
+    pub user: String,
+}
+
+/// All three or none: with one missing no message would come, and nobody would know.
+pub fn ntfy(
+    url: Option<String>,
+    token: Option<String>,
+    user: Option<String>,
+) -> Result<Option<NtfyConfig>> {
+    match (url, token, user) {
+        (None, None, None) => Ok(None),
+        (Some(url), Some(token), Some(user)) => Ok(Some(NtfyConfig {
+            url: url.trim_end_matches('/').to_string(),
+            token,
+            user,
+        })),
+        _ => anyhow::bail!("NTFY_URL, NTFY_TOKEN and NTFY_USER go together: only some are set"),
     }
 }
 
@@ -198,6 +227,7 @@ impl Config {
             nextcloud_base_url: None,
             owntracks_tokens: Vec::new(),
             callers: Vec::new(),
+            ntfy: None,
             public_base_url: "https://health.xinutec.org".to_string(),
             session_secret: None,
         }
@@ -217,6 +247,11 @@ impl Config {
                     (Service::Travel, optional("INTERNAL_TOKEN_TRAVEL")),
                     (Service::Coach, optional("INTERNAL_TOKEN_COACH")),
                 ],
+            )?,
+            ntfy: ntfy(
+                optional("NTFY_URL"),
+                optional("NTFY_TOKEN"),
+                optional("NTFY_USER"),
             )?,
             public_base_url: with_default("PUBLIC_BASE_URL", "https://health.xinutec.org"),
             session_secret: optional("SESSION_SECRET"),

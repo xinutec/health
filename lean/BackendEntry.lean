@@ -348,6 +348,16 @@ private def opPhoneSilentSince (j : Json) : Json :=
       | some s => Json.num s)]
   | _, _ => err "phoneSilentSince: last, now required"
 
+private def opPhoneWord (j : Json) : Json :=
+  match int? j "last", int? j "now" with
+  | some last, some now =>
+    match Verified.Owntracks.wordFor last now (int? j "hour") (int? j "told") with
+    | .silent since quiet =>
+      Json.mkObj [("word", "silent"), ("since", Json.num since), ("quiet", Json.bool quiet)]
+    | .takeBack => Json.mkObj [("word", "takeBack")]
+    | .nothing => Json.mkObj [("word", "nothing")]
+  | _, _ => err "phoneWord: last, now required"
+
 -- The two halves of `stationsOnLine`, with the indexed `name IN (…)` fetch in
 -- the host between them: a `LIKE '%base%'` scans every railway row (~28 s a
 -- call, and a leg can fan out fifty).
@@ -1056,6 +1066,7 @@ private def ops : Std.HashMap String (Json → Json) := Std.HashMap.ofList [
   ("nextDay", opNextDay),
   ("owntracksConfig", opOwntracksConfig),
   ("phoneSilentSince", opPhoneSilentSince),
+  ("phoneWord", opPhoneWord),
   ("lineNamesMatching", opLineNamesMatching),
   ("filterStationsByLineProximity", opFilterStationsByLineProximity),
   ("presenceRow", opPresenceRow),

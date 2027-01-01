@@ -77,6 +77,7 @@ mod overpass;
 mod overpass_extract;
 mod overpass_plan;
 mod owntracks_rules;
+mod phone_silence;
 mod phonetrack_parse;
 mod phonetrack_split;
 mod polygon_lookup;

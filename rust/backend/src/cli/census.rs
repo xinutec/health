@@ -4,7 +4,8 @@
 use anyhow::{Context, Result};
 use backend::db;
 
-/// Did every sync stream's rows actually arrive recently? Fails if one stopped.
+/// Did every sync stream's rows actually arrive recently? Fails if one stopped, and if the
+/// message about a silent phone could not go.
 ///
 /// An outcome check, not an error check: a stream can stop with every run
 /// exiting 0 and one unread error line in a pod log, and a stream that writes
@@ -79,19 +80,45 @@ pub(crate) async fn freshness() -> Result<()> {
             }
             None => println!("{:<22}  ok: its last fix is under two hours old", "phone"),
         }
+        let seen = backend::freshness::walks_without_speed(&pool, user).await?;
+        checked += 1;
+        match backend::freshness::gps_reason(seen) {
+            Some(why) => {
+                println!("  ⚠ {why}");
+                stale.push("phone GPS".to_string());
+            }
+            None => println!(
+                "{:<22}  ok: {}",
+                "phone GPS",
+                match seen {
+                    Some((_, 0)) => "a speed on the last walk".to_string(),
+                    Some((_, n)) => format!("{n} walk(s) since the last speed"),
+                    None => "no speed was ever sent".to_string(),
+                }
+            ),
+        }
     }
 
-    if stale.is_empty() {
-        println!("\nall {checked} streams fresh");
-        return Ok(());
-    }
     // Non-zero, and the names in the message. A check that reports a problem
     // by printing and exiting 0 is the failure it is meant to detect.
-    anyhow::bail!(
+    anyhow::ensure!(
+        stale.is_empty(),
         "{} stream(s) not arriving: {}",
         stale.len(),
         stale.join(", ")
-    )
+    );
+    println!("\nall {checked} streams fresh");
+
+    // A message goes a few times a year, so whether one could go is asked every day.
+    if let Some(cfg) = &cfg.ntfy {
+        let http = backend::http::client().context("building the HTTP client")?;
+        (backend::ntfy::Ntfy { http: &http, cfg })
+            .check()
+            .await
+            .context("no message would reach the phone")?;
+        println!("ntfy takes our messages");
+    }
+    Ok(())
 }
 
 /// What shape is `heart_rate_zones` in? Rows from 2010 at ~19 a day, against

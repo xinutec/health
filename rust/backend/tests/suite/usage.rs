@@ -73,10 +73,7 @@ fn every_production_argv_parses_as_it_did() {
     ));
     assert!(matches!(
         parse(&["watch-fetch-queue"]),
-        Ok(Command::WatchFetchQueue {
-            interval_s: 15,
-            no_overpass: false
-        })
+        Ok(Command::WatchFetchQueue { interval_s: 15 })
     ));
     assert!(matches!(
         parse(&["refresh-superseded", "--bucket", "highway", "--dry-run"]),
@@ -88,13 +85,6 @@ fn every_production_argv_parses_as_it_did() {
             days: 28,
             apply: false,
             ..
-        })
-    ));
-    assert!(matches!(
-        parse(&["watch-fetch-queue", "--no-overpass"]),
-        Ok(Command::WatchFetchQueue {
-            interval_s: 15,
-            no_overpass: true
         })
     ));
     match parse(&["refresh-focus-places"]) {

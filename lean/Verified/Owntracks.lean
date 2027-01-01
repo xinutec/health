@@ -20,8 +20,8 @@ this picks the interval inside it and escalates a phone in Significant.
    hourly, still in Move, so a night walk escalates at the next fix. It spares
    data, not battery.
 
-Pure and total. UNPROVEN but for when a phone counts as silent (`not_silent`); the
-guards pin the thresholds and the night window.
+Pure and total. UNPROVEN but for a silent phone: when it counts as one (`not_silent`), and
+that its owner is told once (`told_once`). The guards pin the thresholds and the night window.
 -/
 namespace Verified.Owntracks
 
@@ -265,6 +265,53 @@ theorem not_silent (p : Profile) (last now : Int)
     (h : now - last ≤ 2 * ((configFor p).2.getD 0)) : silentSince last now = none := by
   cases p <;> simp [configFor, silentSince, LONGEST_INTERVAL_S] at h ⊢ <;> omega
 
+/-- What the owner is told about a silent phone. -/
+inductive Word where
+  /-- It has sent nothing since; `quiet`: without a sound. -/
+  | silent (since : Int) (quiet : Bool)
+  /-- It sends again: what was said of its silence goes. -/
+  | takeBack
+  | nothing
+  deriving Repr, BEq, DecidableEq
+
+/-- A silence is told once, at night without a sound, and taken back when the phone sends
+again. `told` is the silence last told of and not taken back, `hour` the local one. -/
+def wordFor (last now : Int) (hour told : Option Int) : Word :=
+  match silentSince last now with
+  | some since =>
+    if told = some since then .nothing else .silent since (hour.any isNightHour)
+  | none => if told.isSome then .takeBack else .nothing
+
+/-- Nothing is said of a phone that misses one fix, whatever its profile asks of it. -/
+theorem no_word_of_one_missed_fix (p : Profile) (last now : Int) (hour : Option Int)
+    (h : now - last ≤ 2 * ((configFor p).2.getD 0)) : wordFor last now hour none = .nothing := by
+  simp [wordFor, not_silent p last now h]
+
+/-- A silence told of is not told again, however long it goes on. -/
+theorem told_once (last now later since : Int) (hour hour' told : Option Int) (quiet : Bool)
+    (said : wordFor last now hour told = .silent since quiet) (after : now ≤ later) :
+    wordFor last later hour' (some since) = .nothing := by
+  by_cases h : now - last > 2 * LONGEST_INTERVAL_S
+  · have h' : later - last > 2 * LONGEST_INTERVAL_S := by omega
+    have hs : since = last := by
+      simp only [wordFor, silentSince, if_pos h] at said
+      split at said
+      · cases said
+      · injection said with e _
+        exact e.symm
+    simp [wordFor, silentSince, if_pos h', hs]
+  · simp only [wordFor, silentSince, if_neg h] at said
+    split at said <;> cases said
+
+/-- It is taken back only once the phone sends again. -/
+theorem taken_back_when_it_sends (last now : Int) (hour told : Option Int)
+    (h : wordFor last now hour told = .takeBack) : silentSince last now = none := by
+  cases hs : silentSince last now with
+  | none => rfl
+  | some since =>
+    simp only [wordFor, hs] at h
+    split at h <;> cases h
+
 /-- The whole decision: signals in, a concrete profile out, never "no change".
 The full config is pushed on every fix and applied idempotently, so no anti-flap
 timer or per-device state is needed and a failure recovers on the next fix. -/
@@ -358,5 +405,15 @@ def decideRemoteConfig (s : Signals) (prev : Option Profile) : Profile :=
 -- Two hours without a word, to the second.
 #guard silentSince 1000 (1000 + 7200) == none
 #guard silentSince 1000 (1000 + 7201) == some 1000
+
+-- Told at the first look after two hours, by night without a sound; then not again.
+#guard wordFor 1000 (1000 + 7200) (some 14) none == Word.nothing
+#guard wordFor 1000 (1000 + 7201) (some 14) none == Word.silent 1000 false
+#guard wordFor 1000 (1000 + 7201) (some 3) none == Word.silent 1000 true
+#guard wordFor 1000 (1000 + 90000) (some 15) (some 1000) == Word.nothing
+-- It sends again, and falls silent again: another silence.
+#guard wordFor 90000 90010 (some 15) (some 1000) == Word.takeBack
+#guard wordFor 90000 90010 (some 15) none == Word.nothing
+#guard wordFor 90000 99000 (some 15) (some 1000) == Word.silent 90000 false
 
 end Verified.Owntracks

@@ -32,9 +32,11 @@ pub enum Command {
     Check,
     /// the HTTP server — health-auth runs this
     Serve,
-    /// the Google Health ingestion: weight, then every stream of the roster
+    /// tell the owner of a silent phone, then the Google Health ingestion: weight, then
+    /// every stream of the roster
     Sync,
-    /// has each stream actually arrived? exits non-zero naming the stale ones
+    /// has each stream actually arrived, and could a message go? exits non-zero naming the
+    /// stale ones
     Freshness,
     /// rows and date span per biometric table
     Coverage,
@@ -240,9 +242,6 @@ pub enum Command {
         /// seconds between looks at the queue
         #[arg(long, default_value_t = 15)]
         interval_s: u64,
-        /// says nothing any more; the running manifest still passes it
-        #[arg(long, hide = true)]
-        no_overpass: bool,
     },
     /// decode stale days continuously: what the reads queued, then the newest stale stored day
     WatchDecodeQueue {
