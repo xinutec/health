@@ -73,6 +73,12 @@ describe("clockTicks", () => {
 		expect(day[0]).toEqual({ at: midnight + 4_000, label: "00:00" });
 	});
 
+	// Without the rule the count never ends, and the page with it.
+	it("names nothing on a hidden chart, which has no width", () => {
+		expect(read(24, 0, 0)).toEqual([]);
+		expect(read(24, -48, 0)).toEqual([]);
+	});
+
 	it("strikes the hours of a zone half an hour off", () => {
 		expect(read(3, 300, 330).map((t) => t.label)).toEqual(["11:30", "12:00", "12:30", "13:00", "13:30", "14:00", "14:30"]);
 	});

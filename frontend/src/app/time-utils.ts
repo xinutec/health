@@ -75,8 +75,11 @@ export interface Tick {
 
 /** The round times a clock shows between two instants, as close together as an axis of
  *  so many pixels has room for. One less than a pixel before the first is on it; where
- *  the clock went back and says a time twice, the first stands. */
+ *  the clock went back and says a time twice, the first stands. None on an axis without
+ *  width, as a chart on a hidden tab has: a pixel of it lasts for ever, and so would the
+ *  count. */
 export function clockTicks(first: number, last: number, widthPx: number, clock: (at: number) => string): Tick[] {
+  if (!(widthPx > 0)) return [];
   const pixel = (last - first) / widthPx;
   const step = STEPS.find((m) => m * MINUTE_MS >= LABEL_PX * pixel) ?? 720;
   const quarter = STEPS[0] * MINUTE_MS;

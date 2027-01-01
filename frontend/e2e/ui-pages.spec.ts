@@ -402,6 +402,19 @@ for (const scheme of ["light", "dark"] as const) {
 	});
 }
 
+// The day's charts are drawn behind the map too, where they have no size.
+test("the page lives on when the day changes behind the Map tab", async ({ page }) => {
+	await mockApi(page);
+	await page.goto("/");
+	await expect(page.locator("app-intraday-hr canvas")).toBeVisible();
+	await page.getByRole("tab", { name: "Map" }).click();
+	await expect(page.locator("app-intraday-hr")).toBeHidden();
+	await page.getByRole("button", { name: "Previous day" }).click();
+	await page.waitForLoadState("networkidle");
+	await page.getByRole("tab", { name: "Day" }).click();
+	await expect(page.locator("app-intraday-hr canvas")).toBeVisible();
+});
+
 test("every chart is drawn again when the phone goes dark", async ({ page }) => {
 	const pixels = () =>
 		page.locator("canvas").evaluateAll((all: HTMLCanvasElement[]) => all.map((c) => c.toDataURL()));
