@@ -117,3 +117,26 @@ fn a_dead_gps_is_named_with_its_last_speed() {
     assert!(why.contains("2026-02-02 02:40 UTC"), "{why}");
     assert!(why.contains("3 walks"), "{why}");
 }
+
+/// A stream that stays stale for weeks must not hide that no message would reach the phone,
+/// nor the other way round.
+#[test]
+fn no_problem_hides_another() {
+    use backend::freshness::verdict;
+    let stale = ["phone GPS".to_string(), "sleep".to_string()];
+    let broken = anyhow::anyhow!("401 Unauthorized");
+    assert!(verdict(&[], None).is_ok());
+    let both = verdict(&stale, Some(&broken))
+        .expect_err("two problems")
+        .to_string();
+    assert!(
+        both.contains("2 stream(s) not arriving: phone GPS, sleep"),
+        "{both}"
+    );
+    assert!(
+        both.contains("no message would reach the phone: 401"),
+        "{both}"
+    );
+    assert!(verdict(&stale, None).is_err());
+    assert!(verdict(&[], Some(&broken)).is_err());
+}

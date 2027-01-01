@@ -189,6 +189,24 @@ pub fn gps_reason(seen: Option<(i64, i64)>) -> Option<String> {
     })
 }
 
+/// The day's verdict: one error that names every problem, so that none hides another.
+/// `unreachable` is why no message would reach the phone.
+pub fn verdict(stale: &[String], unreachable: Option<&anyhow::Error>) -> Result<()> {
+    let mut problems = Vec::new();
+    if !stale.is_empty() {
+        problems.push(format!(
+            "{} stream(s) not arriving: {}",
+            stale.len(),
+            stale.join(", ")
+        ));
+    }
+    if let Some(e) = unreachable {
+        problems.push(format!("no message would reach the phone: {e:#}"));
+    }
+    anyhow::ensure!(problems.is_empty(), "{}", problems.join("; "));
+    Ok(())
+}
+
 fn utc(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0)
         .map_or_else(|| ts.to_string(), |t| t.format("%F %H:%M UTC").to_string())

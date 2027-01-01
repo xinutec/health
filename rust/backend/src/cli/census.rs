@@ -99,25 +99,23 @@ pub(crate) async fn freshness() -> Result<()> {
         }
     }
 
-    // Non-zero, and the names in the message. A check that reports a problem
-    // by printing and exiting 0 is the failure it is meant to detect.
-    anyhow::ensure!(
-        stale.is_empty(),
-        "{} stream(s) not arriving: {}",
-        stale.len(),
-        stale.join(", ")
-    );
-    println!("\nall {checked} streams fresh");
-
     // A message goes a few times a year, so whether one could go is asked every day.
+    let mut unreachable = None;
     if let Some(cfg) = &cfg.ntfy {
         let http = backend::http::client().context("building the HTTP client")?;
-        (backend::ntfy::Ntfy { http: &http, cfg })
-            .check()
-            .await
-            .context("no message would reach the phone")?;
-        println!("ntfy takes our messages");
+        match (backend::ntfy::Ntfy { http: &http, cfg }).check().await {
+            Ok(()) => println!("{:<22}  ok: takes our messages", "ntfy"),
+            Err(e) => {
+                println!("  ⚠ ntfy: {e:#}");
+                unreachable = Some(e);
+            }
+        }
     }
+
+    // Non-zero, and the names in the message. A check that reports a problem
+    // by printing and exiting 0 is the failure it is meant to detect.
+    backend::freshness::verdict(&stale, unreachable.as_ref())?;
+    println!("\nall {checked} streams fresh");
     Ok(())
 }
 
