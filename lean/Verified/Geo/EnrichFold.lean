@@ -66,7 +66,12 @@ def nameStay (reads : Reads) (biom : Verified.Geo.StayEnrich.Biom)
   | none => seg
   | some (cLat, cLon) =>
   let nights := biom.sleeps.filter fun (a, b) => Verified.Geo.StayEnrich.hasOvernightPresence a b cLon
-  let beds := nights.filterMap fun (a, b) => (over fixes a b).or (over midnight a b)
+  let bedOf := fun (n : Int × Int) => (over fixes n.1 n.2).or (over midnight n.1 n.2)
+  let beds := nights.filterMap bedOf
+  -- A night spent elsewhere did not begin here, though the watch took the end of an evening out
+  -- for sleep.
+  let sleeps := biom.sleeps.filter fun n => (bedOf n).all fun (la, lo) =>
+    Verified.Hsmm.FloatScore.haversineMeters cLat cLon la lo ≤ Verified.Geo.SegmentMerge.HERE_M
   Verified.Geo.StayEnrich.enrichStay
     { stations := reads.stations
       -- The window and the zone are the segment's, so they are bound here
@@ -75,7 +80,7 @@ def nameStay (reads : Reads) (biom : Verified.Geo.StayEnrich.Biom)
       place := fun lat lon slept withStay =>
         reads.place lat lon slept
           (if withStay then some (seg.startTs, seg.endTs, reads.tzAt lat lon) else none) }
-    { biom with beds } places prev seg cLat cLon
+    { biom with beds, sleeps } places prev seg cLat cLon
 
 /-! ## Guards -/
 
@@ -88,11 +93,11 @@ private def fx (ts : Int) (lat : Float) (acc : Float) : PedFix := ⟨ts, lat, -0
 
 -- A night without a fix was where the day began: the evening back there is at that bed,
 -- whatever stands below it. One elsewhere is not, nor any where the day before is not known.
+private def bedOrShop : Reads :=
+  { ways := fun _ _ => #[], geocode := fun _ _ _ => none, stations := fun _ _ _ => #[], tzAt := fun _ _ => "UTC"
+    place := fun la _ slept _ => some { label := (if slept then "bed " else "shop ") ++ toString (decide (la > 51.501)), city := none } }
 private def asked (midnight : Array PedFix) (lat : Float) (since : Int := 57600) : Option String :=
-  let reads : Reads :=
-    { ways := fun _ _ => #[], geocode := fun _ _ _ => none, stations := fun _ _ _ => #[], tzAt := fun _ _ => "UTC"
-      place := fun la _ slept _ => some { label := (if slept then "bed " else "shop ") ++ toString (decide (la > 51.501)), city := none } }
-  (nameStay reads { sleeps := [(-7200, 28800)] } [] #[fx 60000 lat 10] none
+  (nameStay bedOrShop { sleeps := [(-7200, 28800)] } [] #[fx 60000 lat 10] none
     { startTs := since, endTs := 86400, mode := "stationary", pointCount := 1 } midnight).place
 #guard asked #[fx 0 51.5 10] 51.5001 == some "bed false"
 #guard asked #[fx 0 51.5 10] 51.502 == some "shop true"
@@ -100,5 +105,12 @@ private def asked (midnight : Array PedFix) (lat : Float) (since : Int := 57600)
 -- A stay that holds that night was there, not where its one fix from the way out lies.
 #guard asked #[fx 0 51.5 10] 51.502 0 == some "bed false"
 #guard asked #[] 51.502 0 == some "bed true"
+
+-- The watch has the night begin at 23:20, in the last hour of an evening out. Where its fixes
+-- lie says whether he was in bed there.
+private def evening (night : Float) : Option String :=
+  (nameStay bedOrShop { sleeps := [(84000, 115200)] } [] #[fx 60000 51.502 10, fx 90000 night 10] none
+    { startTs := 57600, endTs := 86400, mode := "stationary", pointCount := 1 }).place
+#guard evening 51.5021 == some "bed true" && evening 51.51 == some "shop true"
 
 end Verified.Geo.EnrichFold

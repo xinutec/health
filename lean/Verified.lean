@@ -89,6 +89,7 @@ import Verified.Geo.VenuePrior
 import Verified.Geo.SoftVenue
 import Verified.Geo.PlacePrior
 import Verified.Geo.FocusPlaces
+import Verified.Geo.PlaceMap
 import Verified.Geo.BiometricWindows
 import Verified.Geo.BiometricLabels
 import Verified.Geo.ServedJourneys

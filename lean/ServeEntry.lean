@@ -2982,20 +2982,20 @@ private def headResult (j : Json) : Json :=
   | .error e => Json.mkObj [("error", Json.str e)]
   | .ok out => out
 
-/-! ## Focus-place mining (`verified_cli focus`)
+/-! ## Focus-place mining (`focus`, `focusplaces`, `placesaround`)
 
-`Verified.Geo.FocusPlaces` + `Verified.Geo.FocusIdentity`: the weekly mining
-job's pure core, in its call order.
+`Verified.Geo.FocusPlaces` and `Verified.Geo.FocusIdentity`: the weekly relearning in two halves,
+since the map names the spots between them, and the list a day is read with.
 
-  { "points":       [[ts, latBits, lonBits, accBits|null], …],
-    "sleepWindows": [[startTs, endTs], …],
-    "clusters":     [{ id, lat, lon, dwell, stays: [[…], …] }, …],
-    "old":          [[id, latBits, lonBits, firstSeenTs], …] }
+  focus       { "points": [[ts, latBits, lonBits, accBits|null], …], "stops": [[startTs, endTs], …],
+                "walks": [[startTs, endTs], …], "kept": [visit, …],
+                "sleepWindows": [[startTs, endTs], …], "habitsFrom": ts }
+  focusplaces { "spots": [{ id, visits }, …], "names": [[spot id, name], …],
+                "sleepWindows", "old": [[id, latBits, lonBits, firstSeenTs], …], "asOf": ts }
+  placesaround { "visits": [[place id, startTs, endTs, latBits, lonBits], …], "fromUnix", "toUnix",
+                 "now": [[place id, name], …] }
 
-`points` drives `detectFocusPlaces`; `clusters` are already-built clusters for
-`splitCluster` (captured cases no single day's points reproduce); `old` drives
-`matchClusters`, the re-mining identity map. Every cluster comes back as a
-report: its fields plus every derived value the job reads. -/
+A visit is `[startTs, endTs, latBits, lonBits, fixes, seconds]`. -/
 
 /-! ## `stationchain` — the chained-triple resolver
 
@@ -3635,6 +3635,8 @@ def dispatch (j : Json) : Json :=
       (Verified.Geo.NameConfidence.COUNTS.map fun (src, r, n) =>
         Json.arr #[Json.str src, Lean.toJson r, Lean.toJson n]).toArray)]
   | .ok "focus" => Focus.focusResult j
+  | .ok "focusplaces" => Focus.focusPlacesResult j
+  | .ok "placesaround" => Focus.placesAroundResult j
   | .ok "battery" => batteryResult j
   | .ok "osmspatial" => osmSpatialResult j
   | .ok "osmcoverage" => osmCoverageResult j

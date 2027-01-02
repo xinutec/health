@@ -30,6 +30,7 @@ pub mod head;
 pub mod http;
 pub mod lean;
 pub mod lean_worker;
+pub mod learned_places;
 pub mod location_cache;
 pub mod mirror_source;
 pub mod nextcloud;

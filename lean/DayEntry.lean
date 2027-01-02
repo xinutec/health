@@ -1243,13 +1243,9 @@ private def parseStay (j : Json) : Except String Stay := do
            centroidLat := ← jBits (← nth a 2), centroidLon := ← jBits (← nth a 3),
            pointCount := (← (← nth a 4).getInt?).toNat, durationSec := ← (← nth a 5).getInt? }
 
-private def parseCluster (j : Json) : Except String Cluster := do
-  let stays ← (← optArr j "stays").mapM parseStay
-  return { id := ← (← j.getObjVal? "id").getInt?,
-           centroidLat := ← jBits (← j.getObjVal? "lat"),
-           centroidLon := ← jBits (← j.getObjVal? "lon"),
-           stays := stays.toList,
-           totalDwellSec := ← (← j.getObjVal? "dwell").getInt? }
+/-- A spot on the wire: its id and its visits. -/
+private def parseSpot (j : Json) : Except String Cluster := do
+  return clusterOf (← (← j.getObjVal? "id").getInt?) (← (← optArr j "visits").mapM parseStay).toList
 
 private def parseWindow (j : Json) : Except String (Int × Int) := do
   let a ← j.getArr?
@@ -1263,54 +1259,105 @@ private def encStay (s : Stay) : Json :=
   Json.arr #[Lean.toJson s.startTs, Lean.toJson s.endTs, fBits s.centroidLat, fBits s.centroidLon,
              Lean.toJson s.pointCount, Lean.toJson s.durationSec]
 
-/-- A cluster and everything the mining cron derives from it. The hour profile
-goes out serialised and re-parsed, since `serializeHourProfile` rounds to
-permille and either alone could drift unseen. -/
-private def report (windows : List (Int × Int)) (c : Cluster) : Json :=
-  let profile := serializeHourProfile (hourProfileOf c)
-  Json.mkObj [
-    ("id", Lean.toJson c.id),
-    ("lat", fBits c.centroidLat),
-    ("lon", fBits c.centroidLon),
-    ("dwell", Lean.toJson c.totalDwellSec),
-    ("stays", Json.arr ((c.stays.map encStay).toArray)),
-    ("visitSs", fBits (visitSpreadOf c)),
-    ("label", Json.str (classifyClusterLabel c)),
-    ("profile", Json.str profile),
-    ("reparsed", match parseHourProfile (some profile) with
-      | none => Json.null
-      | some xs => Json.arr ((xs.map fBits).toArray)),
-    -- `hourProfileForRange` is the runtime counterpart of `hourProfileOf` — it
-    -- scores one live stay against a mined profile — so it is exercised on the
-    -- cluster's own first stay rather than left to the guards.
-    ("firstStayProfile", match c.stays.head? with
-      | none => Json.null
-      | some s => Json.str (serializeHourProfile (hourProfileForRange s.startTs s.endTs c.centroidLon))),
-    ("sleepH", fBits (sleepHoursOf c)),
-    ("sleepFitbitH", fBits (sleepHoursFromFitbit c.stays windows)),
-    ("uniqueDays", Lean.toJson (uniqueDayCount c.stays c.centroidLon))]
+/-- `[[id, name], …]`. -/
+private def parseNames (j : Json) (key : String) : Except String (List (Int × String)) := do
+  return (← (← optArr j key).mapM fun e => do
+    let a ← e.getArr?
+    pure (← (← nth a 0).getInt?, ← (← nth a 1).getStr?)).toList
 
+/-- His sleep at a place (h): by his recorded nights, else by who is there at night. -/
+private def sleepAt (windows : List (Int × Int)) (c : Cluster) : Float :=
+  if windows.isEmpty then sleepHoursOf c else sleepHoursFromFitbit c.stays windows
+
+/-- What is not looked up on the map, nor teaches a habit: where he sleeps, and Home and Work. -/
+private def isPrivate (windows : List (Int × Int)) (intents : List (Int × String)) (c : Cluster) : Bool :=
+  intents.any (·.1 == c.id) || decide (sleepAt windows c ≥ Verified.Geo.StayEnrich.RESIDENCE_SLEEP_THRESHOLD_H)
+
+/-- `focus`: the first half of the weekly relearning. His visits, of the `stops` and `walks` the app
+read and those kept from before, by the spot they were at; which spots are Home's, Work's or a
+bed's, and the stays that teach a habit. The map names the other spots, and `focusplaces` joins them. -/
 def focusResult (j : Json) : Json :=
   let parsed : Except String Json := do
     let windows := (← (← optArr j "sleepWindows").mapM parseWindow).toList
-    let points := (← (← optArr j "points").mapM parseRawPoint).toList
-    let (stays, mined) := detectFocusPlaces points
-    let groups ← (← optArr j "clusters").mapM parseCluster
-    let old ← (← optArr j "old").mapM parseExisting
-    let identity := matchClusters old
-      ((mined.map (fun c => ({ centroidLat := c.centroidLat, centroidLon := c.centroidLon } : NewCluster))).toArray)
+    let points ← (← optArr j "points").mapM parseRawPoint
+    let stops := (← (← optArr j "stops").mapM parseWindow).toList
+    let walks := (← (← optArr j "walks").mapM parseWindow).toList
+    let kept := (← (← optArr j "kept").mapM parseStay).toList
+    let habitsFrom := ((j.getObjVal? "habitsFrom") >>= (·.getInt?)).toOption.getD 0
+    -- A kept visit that goes on into the window is there already.
+    let fresh := (visitsOf points stops walks).filter fun v =>
+      kept.all fun k => decide (k.endTs ≤ v.startTs) || decide (v.endTs ≤ k.startTs)
+    let spots := spotsOf (kept ++ fresh)
+    let intents := intentSpots spots
+    let apart := (spots.filter (isPrivate windows intents)).flatMap (·.stays)
+    let teach := (habitStays (points.toList.filter fun p => decide (habitsFrom ≤ p.ts))).filter fun s =>
+      apart.all fun v => decide (v.endTs ≤ s.startTs) || decide (s.endTs ≤ v.startTs)
     return Json.mkObj [
-      ("stays", Json.arr ((stays.map encStay).toArray)),
-      ("mined", Json.arr ((mined.map (report windows)).toArray)),
-      ("names", Json.arr (((assignDisplayNames mined).map
-        (fun (id, n) => Json.arr #[Lean.toJson id, Json.str n])).toArray)),
-      -- One entry per input cluster: the lobes `splitCluster` returned, which is
-      -- the cluster itself when it refused to split.
-      ("split", Json.arr (groups.map (fun c => Json.arr (((splitCluster c).map (report windows)).toArray)))),
+      ("habitStays", Json.arr ((teach.map encStay).toArray)),
+      ("spots", Json.arr ((spots.map fun c => Json.mkObj [
+        ("id", Lean.toJson c.id), ("visits", Json.arr ((c.stays.map encStay).toArray)),
+        ("intent", match intents.find? (·.1 == c.id) with | some (_, n) => Json.str n | none => Json.null),
+        ("private", Json.bool (isPrivate windows intents c))]).toArray))]
+  match parsed with
+  | .error e => Json.mkObj [("error", Json.str e)]
+  | .ok out => out
+
+/-- `focusplaces`: the second half. `names` is `[[spot id, name], …]`; `old` the places there are,
+whose ids go on. Each place lists its spots, the one that leads it first, and what it is to him
+at `asOf`: Home, Work, a bed. -/
+def focusPlacesResult (j : Json) : Json :=
+  let parsed : Except String Json := do
+    let windows := (← (← optArr j "sleepWindows").mapM parseWindow).toList
+    let spots := (← (← optArr j "spots").mapM parseSpot).toList
+    let names ← parseNames j "names"
+    let old ← (← optArr j "old").mapM parseExisting
+    let asOf ← (← j.getObjVal? "asOf").getInt?
+    let groups := joinSpots names spots
+    let places := groups.zipIdx.map fun (g, i) =>
+      clusterOf (Int.ofNat i) ((g.flatMap (·.stays)).mergeSort fun a b => decide (a.startTs ≤ b.startTs))
+    let shown := assignDisplayNames
+      (placesAround (places.flatMap fun c => c.stays.map ((c.id, ·))) asOf asOf)
+    let identity := matchClusters old
+      (places.map (fun c => ({ centroidLat := c.centroidLat, centroidLon := c.centroidLon } : NewCluster))).toArray
+    return Json.mkObj [
+      ("places", Json.arr (((places.zip groups).map fun (c, g) => Json.mkObj [
+        ("spots", Lean.toJson (g.map (·.id))),
+        ("lat", fBits c.centroidLat), ("lon", fBits c.centroidLon),
+        ("visits", Json.arr ((c.stays.map encStay).toArray)),
+        ("dwell", Lean.toJson c.totalDwellSec),
+        ("uniqueDays", Lean.toJson (uniqueDayCount c.stays c.centroidLon)),
+        ("profile", Json.str (serializeHourProfile (hourProfileOf c))),
+        ("sleepH", fBits (sleepAt windows c)),
+        ("displayName", match shown.find? (·.1 == c.id) with | some (_, n) => Json.str n | none => Json.null)]).toArray)),
       ("identity", Json.mkObj [
         ("assignments", Json.arr (identity.assignments.map (fun a =>
           match a.oldId with | none => Json.null | some i => Lean.toJson i))),
         ("deleted", Json.arr (identity.deletedOldIds.map Lean.toJson))])]
+  match parsed with
+  | .error e => Json.mkObj [("error", Json.str e)]
+  | .ok out => out
+
+/-- `placesaround`: the places a day `[fromUnix, toUnix)` is read with, of `visits`
+`[[place id, startTs, endTs, latBits, lonBits], …]` (`FocusPlaces.placesAround`), and what each
+was to him then; `now` is what they are today, `[[place id, name], …]`. -/
+def placesAroundResult (j : Json) : Json :=
+  let parsed : Except String Json := do
+    let visits ← (← optArr j "visits").mapM fun e => do
+      let a ← e.getArr?
+      let startTs ← (← nth a 1).getInt?
+      let endTs ← (← nth a 2).getInt?
+      pure (← (← nth a 0).getInt?, ({ startTs, endTs, centroidLat := ← jBits (← nth a 3)
+                                      centroidLon := ← jBits (← nth a 4), pointCount := 0
+                                      durationSec := endTs - startTs } : Stay))
+    let places := placesAround visits.toList (← (← j.getObjVal? "fromUnix").getInt?) (← (← j.getObjVal? "toUnix").getInt?)
+    let shown := namesAround places (← parseNames j "now")
+    return Json.mkObj [("places", Json.arr ((places.map fun c => Json.mkObj [
+      ("id", Lean.toJson c.id), ("lat", fBits c.centroidLat), ("lon", fBits c.centroidLon),
+      ("displayName", match shown.find? (·.1 == c.id) with | some (_, n) => Json.str n | none => Json.null),
+      ("visits", Lean.toJson c.stays.length), ("dwell", Lean.toJson c.totalDwellSec),
+      ("uniqueDays", Lean.toJson (uniqueDayCount c.stays c.centroidLon)),
+      ("sleepH", fBits (sleepHoursOf c)),
+      ("profile", Json.str (serializeHourProfile (hourProfileOf c)))]).toArray))]
   match parsed with
   | .error e => Json.mkObj [("error", Json.str e)]
   | .ok out => out

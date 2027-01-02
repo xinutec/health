@@ -163,8 +163,8 @@ def enrichStay (reads : Reads) (biom : Biom) (places : List NamedPlace)
     let intent := fun (p : NamedPlace) => p.displayName == some "Home" || p.displayName == some "Work"
     let winner := winner.filter fun p => !intent p || isSleepWindow
       || awayBy p < HOME_WORK_REACH_SIGMA * Verified.Geo.PlacePrior.effectiveSigmaM p.cand
-    -- Where he slept this very night he is at his bed by day too: the places are
-    -- mined of the last half year, and a flat he left before that is none of them.
+    -- Where he slept this very night he is at his bed by day too, be the place
+    -- learned yet or not.
     let bed := biom.beds.find? fun (la, lo) => Verified.Hsmm.FloatScore.haversineMeters cLat cLon la lo ≤ HERE_M
     match winner with
     | some wp =>

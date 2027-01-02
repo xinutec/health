@@ -391,11 +391,11 @@ async fn check() -> Result<()> {
     // names, bind order and every DECIMAL and nullable decode.
     // dev-lint: allow-pii the one account the service holds
     let user = std::env::var("CHECK_USER").unwrap_or_else(|_| "pippijn".into());
-    let places = classification_inputs::known_places(&pool, &user).await?;
     let modes = classification_inputs::mode_biometrics(&pool, &user).await?;
     let rail = classification_inputs::rail_route_cache(&pool).await?;
-    // Of this moment, so that no visit is the day's own: the read and the counting.
+    // Of this moment, so that no visit is the day's own: the reads and the counting.
     let now = chrono::Utc::now().timestamp();
+    let places = classification_inputs::known_places(&pool, &user, now, now).await?;
     let habits = classification_inputs::venue_habits(&pool, &user, now, now).await?;
     let len = |v: &serde_json::Value| v.as_array().map_or(0, Vec::len);
     // Values, not just counts. `focus_places.centroid_lat` is DECIMAL, which

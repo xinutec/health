@@ -9,6 +9,7 @@
 //! defaulting: a defaulted centroid is a plausible wrong place.
 
 use anyhow::{Context, Result};
+use health_api::v1::PlaceId;
 use serde_json::{Map, Value, json};
 use sqlx::{MySqlPool, Row, TypeInfo as _, ValueRef as _};
 
@@ -79,9 +80,21 @@ fn num_json(row: &sqlx::mysql::MySqlRow, col: &str) -> Result<Value> {
     Ok(num_opt(row, col)?.map_or(Value::Null, js_num))
 }
 
-/// `focus_places`, as the place snapper and picker read them. `hour_profile`
-/// is comma-separated per-mille integers ([`parse_hour_profile`]).
-pub async fn known_places(pool: &MySqlPool, user_id: &str) -> Result<Value> {
+/// How far from a day a visit may lie and still be read: a day past what Lean keeps
+/// (`FocusPlaces.VISITS_REACH_S`), which decides.
+const VISITS_READ_S: i64 = 181 * 86_400;
+
+/// The learned places as the day `[start_unix, end_unix)` is read with them: where his visits
+/// were of the half year either side of it, on other days than it; on a lone day, without
+/// another in that time, where he was on any. Until the first relearning has dated any, the
+/// rows as they stand. `hour_profile` is comma-separated per-mille integers
+/// ([`parse_hour_profile`]).
+pub async fn known_places(
+    pool: &MySqlPool,
+    user_id: &str,
+    start_unix: i64,
+    end_unix: i64,
+) -> Result<Value> {
     let rows = sqlx::query(
         "SELECT id, CAST(centroid_lat AS CHAR) AS centroid_lat, \
          CAST(centroid_lon AS CHAR) AS centroid_lon, radius_m, display_name, sleep_hours, \
@@ -92,13 +105,51 @@ pub async fn known_places(pool: &MySqlPool, user_id: &str) -> Result<Value> {
     .fetch_all(pool)
     .await
     .with_context(|| format!("reading focus_places for {user_id}"))?;
+    let dated: i64 =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM focus_visits WHERE user_id = ?)")
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .context("looking for dated visits")?;
+    let around: Option<std::collections::HashMap<PlaceId, crate::lean::PlaceAround>> = if dated == 0
+    {
+        None
+    } else {
+        let mut now: Vec<(PlaceId, String)> = Vec::new();
+        for r in &rows {
+            let name: Option<String> = r.try_get("display_name").context("display_name")?;
+            if let Some(name) = name {
+                now.push((PlaceId(num(r, "id")? as i64), name));
+            }
+        }
+        let mut visits = crate::learned_places::visits(
+            pool,
+            user_id,
+            start_unix - VISITS_READ_S,
+            end_unix + VISITS_READ_S,
+        )
+        .await?;
+        if visits
+            .iter()
+            .all(|(_, v)| v.end_ts > start_unix && v.start_ts < end_unix)
+        {
+            visits = crate::learned_places::visits(pool, user_id, 0, i64::MAX).await?;
+        }
+        Some(
+            crate::lean::places_around(&visits, start_unix, end_unix, &now)?
+                .into_iter()
+                .map(|p| (p.id, p))
+                .collect(),
+        )
+    };
 
     // Every numeric is required: a centroid of 0.0 is a real place, in the Gulf
     // of Guinea.
     let mut out: Vec<Value> = Vec::with_capacity(rows.len());
     for r in &rows {
-        out.push(json!({
-            "id": num(r, "id")? as i64,
+        let id = PlaceId(num(r, "id")? as i64);
+        let mut place = json!({
+            "id": id,
             "centroidLat": js_num(num(r, "centroid_lat")?),
             "centroidLon": js_num(num(r, "centroid_lon")?),
             "radiusM": js_num(num(r, "radius_m")?),
@@ -112,7 +163,20 @@ pub async fn known_places(pool: &MySqlPool, user_id: &str) -> Result<Value> {
             ),
             "totalDwellSec": js_num(num(r, "total_dwell_sec")?),
             "visitCount": num_opt(r, "visit_count")?.map(|v| v as i64),
-        }));
+        });
+        if let Some(around) = &around {
+            // Not one of the day's.
+            let Some(p) = around.get(&id) else { continue };
+            place["displayName"] = json!(p.display_name);
+            place["centroidLat"] = js_num(p.lat);
+            place["centroidLon"] = js_num(p.lon);
+            place["sleepHours"] = js_num(p.sleep_hours);
+            place["uniqueDays"] = json!(p.unique_days);
+            place["hourProfile"] = parse_hour_profile(Some(&p.hour_profile));
+            place["totalDwellSec"] = json!(p.dwell_sec);
+            place["visitCount"] = json!(p.visits);
+        }
+        out.push(place);
     }
     Ok(Value::Array(out))
 }
@@ -796,7 +860,7 @@ pub async fn empty_day_bracket_place(
     pool: &MySqlPool,
     user_id: &str,
     date: &str,
-) -> Result<Option<u64>> {
+) -> Result<Option<PlaceId>> {
     // `INT UNSIGNED`: sqlx decodes it only as `u64`. No row and a NULL place
     // both mean "unknown".
     let prev: Option<u64> = {
@@ -831,18 +895,21 @@ pub async fn empty_day_bracket_place(
     let (Some(prev), Some(next)) = (prev, next) else {
         return Ok(None);
     };
-    Ok((prev == next).then_some(prev))
+    if prev != next {
+        return Ok(None);
+    }
+    Ok(Some(PlaceId(i64::try_from(prev).context("a place's id")?)))
 }
 
 /// The bracket place's centroid, which names the stay; `null` when the place
 /// no longer exists.
-async fn bracket_centroid(pool: &MySqlPool, prev: u64) -> Result<Value> {
+async fn bracket_centroid(pool: &MySqlPool, prev: PlaceId) -> Result<Value> {
     // DECIMAL, cast to CHAR (see `num`).
     let row = sqlx::query(
         "SELECT CAST(centroid_lat AS CHAR) AS centroid_lat, \
          CAST(centroid_lon AS CHAR) AS centroid_lon FROM focus_places WHERE id = ?",
     )
-    .bind(prev)
+    .bind(prev.0)
     .fetch_optional(pool)
     .await
     .context("reading the bracket's focus place")?;
@@ -1098,7 +1165,10 @@ pub async fn load_timed(
     );
     m.insert("phonetrack".into(), phonetrack);
     m.insert("batteryTail".into(), battery_tail);
-    m.insert("knownPlaces".into(), known_places(pool, user_id).await?);
+    m.insert(
+        "knownPlaces".into(),
+        known_places(pool, user_id, start_utc, end_utc).await?,
+    );
     lap("knownPlaces", &mut split);
     let mut biom = biometrics(pool, user_id, start_utc, end_utc, home_tz, home_tz).await?;
     lap("biometrics", &mut split);

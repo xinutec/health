@@ -1,20 +1,25 @@
 import Verified.Hsmm.FloatScore
 import Verified.Geo.Velocity
+import Verified.Geo.PlaceMap
 import Verified.FloatConst
 /-!
-# Focus-place mining
+# The places he goes to
 
-Raw GPS into the user's long-term places: `detectFocusPlaces` filters
-low-accuracy fixes, then `detectStays` (greedy radius-bounded windows),
-`clusterStays` (greedy nearest cluster, merged to a fixpoint) and `splitCluster`
-(two co-located places by time of day), then re-ids and sorts by dwell. Also
-`classifyClusterLabel`, `assignDisplayNames` (at most one Home and one Work,
-then "Stay"), and the hour profiles `Verified.Geo.PlacePrior` scores against.
+His stops as the app read them, with their fixes, into places: a visit is a stop and the middle of
+its fixes, or as long about one spot in what was read as a walk, since he goes about in a shop
+(`visitsOf`); visits at one spot are found by likelihood (`Verified.Geo.PlaceMap`); and spots near
+each other that go by one name, or last as long as Work does, are one place (`joinSpots`), for an
+office has more than one desk and a hospital more than one wing.
 
-Time of day is solar, from longitude, so this needs no zone. The display
-`reason` stays shell (only the label drives behaviour), and days are indices,
-since only their distinct count is used. Exact except haversine and the
-`cos`/`sin` circular embedding (≤1 ULP). UNPROVEN; pinned by the `#guard`s.
+A day is read with the places his visits teach of the half year either side of it
+(`placesAround`), so that an old day keeps the places of its time; and without its own, which
+would vouch for themselves: an afternoon misread as one stay was learned as one place, and read
+so ever after.
+
+`detectStays` finds stays in the raw fixes alone; his habits are learned from those.
+
+Time of day is solar, from longitude, so this needs no zone. Exact except haversine and the logs
+(≤1 ULP). UNPROVEN but for `PlaceMap.drawn_perm`; pinned by the `#guard`s.
 -/
 
 namespace Verified.Geo.FocusPlaces
@@ -25,11 +30,15 @@ open Verified.Geo.Velocity (localSolarHour)
 /-! ## Calibration -/
 
 def STAY_RADIUS_M : Float := 100
-/-- How long a dwell must last to be mined as a visit: short enough to catch
-cafés. Not a bar on whether the track has a stay. -/
+/-- How long a stop must last to be a visit: short enough for a café. Not a bar on whether
+the track has a stay. -/
 def FOCUS_VISIT_MIN_S : Int := 10 * 60
 def ACCURACY_FILTER_M : Float := 200
-def CLUSTER_RADIUS_M : Float := 150
+/-- How far apart two spots of one name may be and still be one place: a hospital's wings, not
+two branches of a chain. -/
+def SITE_M : Float := 150
+/-- How far from a day his visits still tell of it: half a year, as with his habits. -/
+def VISITS_REACH_S : Int := 180 * 86400
 
 structure RawPoint where
   ts : Int
@@ -62,20 +71,8 @@ def STAY_DISPLAY_NAME : String := "Stay"
 
 /-! ## Solar time
 
-`localSolarHour` is `Verified.Geo.Velocity`'s; these two variants are mining's.
+`localSolarHour` is `Verified.Geo.Velocity`'s; the day is this module's.
 -/
-
-private def MIN_PER_DAY : Float := 24 * 60
-
-/-- Positive mod against a period, `((x % p) + p) % p`. -/
-private def wrapTo (x period : Float) : Float := x - Float.floor (x / period) * period
-
-/-- Local solar hour as a continuous value in `[0, 24)` — like
-    `localSolarHour` but not floored. `splitCluster`'s circular embedding
-    needs sub-hour resolution. -/
-def localSolarHourFractional (ts : Int) (lon : Float) : Float :=
-  let utcMinutes := Float.ofInt ((ts / 60) % 1440) + Float.ofInt (ts % 60) / 60
-  wrapTo (utcMinutes + (lon / 15) * 60) MIN_PER_DAY / 60
 
 /-- Day-of-week in the cluster's local solar time. 0 = Monday, 6 = Sunday. -/
 def localSolarDayOfWeek (ts : Int) (lon : Float) : Nat :=
@@ -96,6 +93,10 @@ private def hourIdx (ts : Int) (lon : Float) : Nat := (localSolarHour ts lon).to
 
 /-! ## Stay detection -/
 
+/-- A fix good enough to say where he was. -/
+def usable (p : RawPoint) : Bool :=
+  match p.accuracy with | none => true | some a => decide (a ≤ ACCURACY_FILTER_M)
+
 /-- Upper median: sorted ascending, indexed at `⌊n/2⌋`. -/
 private def median (xs : List Float) : Float :=
   let sorted := xs.mergeSort (fun a b => decide (a ≤ b))
@@ -107,112 +108,124 @@ private def medianCentroid (ps : List RawPoint) : Float × Float :=
 private def maxDistFromCentroid (ps : List RawPoint) (lat lon : Float) : Float :=
   ps.foldl (fun m p => max m (haversineMeters lat lon p.lat p.lon)) 0
 
+/-- A number put in its place in an ascending list of them. -/
+private def putIn (xs : FloatArray) (x : Float) : FloatArray := Id.run do
+  let mut xs := xs.push x
+  let mut k := xs.size - 1
+  while k > 0 && xs.get! (k - 1) > x do
+    xs := xs.set! k (xs.get! (k - 1))
+    k := k - 1
+  return xs.set! k x
+
+/-- Nearer the edge than this (m) a window is measured anew rather than bounded. -/
+private def EDGE_M : Float := 0.001
+
 /--
 Greedily extend a window while every point stays within `STAY_RADIUS_M` of its
 median centroid. A window of two or more points spanning `FOCUS_VISIT_MIN_S`
 becomes a stay and the scan resumes after it; otherwise the scan advances one.
+
+A window's points are measured against its middle only when it could matter: none lies
+farther from the new middle than from the last one measured from and the way between.
 -/
 def detectStays (points : List RawPoint) : List Stay := Id.run do
   let pts := points.toArray
   let n := pts.size
   let mut stays : Array Stay := #[]
   let mut i := 0
-  while i < n do
+  while h : i < n do
+    let first := pts[i]
+    let mut lats := FloatArray.empty.push first.lat
+    let mut lons := FloatArray.empty.push first.lon
+    let mut from_ := (first.lat, first.lon)
+    let mut farthest : Float := 0
+    let mut last := first
     let mut j := i + 1
-    let mut bestJ := i + 1
-    while j < n do
-      let slice := (pts.extract i (j + 1)).toList
-      let (cLat, cLon) := medianCentroid slice
-      if decide (maxDistFromCentroid slice cLat cLon > STAY_RADIUS_M) then break
+    while h : j < n do
+      let p := pts[j]
+      lats := putIn lats p.lat
+      lons := putIn lons p.lon
+      let middle := (lats.get! (lats.size / 2), lons.get! (lons.size / 2))
+      farthest := max farthest (haversineMeters from_.1 from_.2 p.lat p.lon)
+      if decide (farthest + haversineMeters from_.1 from_.2 middle.1 middle.2 > STAY_RADIUS_M - EDGE_M) then
+        from_ := middle
+        farthest := maxDistFromCentroid (pts.extract i (j + 1)).toList middle.1 middle.2
+        if decide (farthest > STAY_RADIUS_M) then break
+      last := p
       j := j + 1
-      bestJ := j
-    let slice := (pts.extract i bestJ).toList
-    let mut advanced := false
-    if slice.length ≥ 2 then
-      let (cLat, cLon) := medianCentroid slice
-      let first := slice.headD default
-      let last := slice.getLastD default
-      let duration := last.ts - first.ts
-      if decide (duration ≥ FOCUS_VISIT_MIN_S) then
-        stays := stays.push ⟨first.ts, last.ts, cLat, cLon, slice.length, duration⟩
-        i := bestJ
-        advanced := true
-    if !advanced then i := i + 1
+    let duration := last.ts - first.ts
+    if j ≥ i + 2 && decide (duration ≥ FOCUS_VISIT_MIN_S) then
+      let (cLat, cLon) := medianCentroid (pts.extract i j).toList
+      stays := stays.push ⟨first.ts, last.ts, cLat, cLon, j - i, duration⟩
+      i := j
+    else i := i + 1
   return stays.toList
 
-/-! ## Clustering -/
+/-- The stays in the raw fixes, which his habits are learned from. -/
+def habitStays (points : List RawPoint) : List Stay := detectStays (points.filter usable)
 
-/-- Fold a stay into a cluster, moving the centroid by dwell weight. -/
-private def addStayToCluster (c : Cluster) (s : Stay) : Cluster :=
-  let total := c.totalDwellSec + s.durationSec
-  let oldWeight := Float.ofInt c.totalDwellSec
-  let w := Float.ofInt s.durationSec
-  let t := Float.ofInt total
-  { c with
-    stays := c.stays ++ [s],
-    totalDwellSec := total,
-    centroidLat := (c.centroidLat * oldWeight + s.centroidLat * w) / t,
-    centroidLon := (c.centroidLon * oldWeight + s.centroidLon * w) / t }
+/-! ## Visits and places -/
 
-private def mergeCluster (into other : Cluster) : Cluster :=
-  let totalAfter := into.totalDwellSec + other.totalDwellSec
-  let wI := Float.ofInt into.totalDwellSec
-  let wO := Float.ofInt other.totalDwellSec
-  let t := Float.ofInt totalAfter
-  { into with
-    centroidLat := (into.centroidLat * wI + other.centroidLat * wO) / t,
-    centroidLon := (into.centroidLon * wI + other.centroidLon * wO) / t,
-    totalDwellSec := totalAfter,
-    stays := into.stays ++ other.stays }
+/-- How many points, in order of time, lie before `ts`. -/
+private def before (points : Array RawPoint) (ts : Int) : Nat := Id.run do
+  let mut lo := 0
+  let mut hi := points.size
+  for _ in [0:points.size] do
+    if lo ≥ hi then break
+    let mid := (lo + hi) / 2
+    if decide ((points.getD mid default).ts < ts) then lo := mid + 1 else hi := mid
+  return lo
 
-/-- The first `(i, j)` pair of clusters within `CLUSTER_RADIUS_M`, in scan
-    order (a merge restarts the whole scan). -/
-private def firstMergeablePair (cs : Array Cluster) : Option (Nat × Nat) := Id.run do
-  for hm_i : i in [0 : cs.size] do
-    for hm_j : j in [i + 1 : cs.size] do
-      have hi : i < cs.size := hm_i.upper
-      have hj : j < cs.size := hm_j.upper
-      let a := cs[i]
-      let b := cs[j]
-      if decide (haversineMeters a.centroidLat a.centroidLon b.centroidLat b.centroidLon ≤ CLUSTER_RADIUS_M) then
-        return some (i, j)
-  return none
+/-- The fixes of `[fromTs, toTs]`, of points in order of time. -/
+private def within (points : Array RawPoint) (fromTs toTs : Int) : List RawPoint :=
+  (points.extract (before points fromTs) (before points (toTs + 1))).toList
 
-/--
-Greedy assignment to the nearest in-range cluster, then merge to a fixpoint, as
-centroids can drift into range after the fact.
--/
-def clusterStays (stays : List Stay) : List Cluster := Id.run do
-  let mut clusters : Array Cluster := #[]
-  for stay in stays do
-    let mut bestIdx : Option Nat := none
-    let mut bestDist := (1.0 / 0.0 : Float)
-    for hm_i : i in [0 : clusters.size] do
-      have hi : i < clusters.size := hm_i.upper
-      let c := clusters[i]
-      let d := haversineMeters c.centroidLat c.centroidLon stay.centroidLat stay.centroidLon
-      if decide (d < bestDist) && decide (d ≤ CLUSTER_RADIUS_M) then
-        bestIdx := some i
-        bestDist := d
-    match bestIdx with
-    | some i =>
-      -- `i` came out of the scan above; the read says so.
-      match clusters[i]? with
-      | some c => clusters := clusters.set! i (addStayToCluster c stay)
-      | none => pure ()
-    | none =>
-      clusters := clusters.push
-        ⟨Int.ofNat clusters.size + 1, stay.centroidLat, stay.centroidLon, [stay], stay.durationSec⟩
-  repeat
-    match firstMergeablePair clusters with
-    | none => break
-    | some (i, j) =>
-      match clusters[i]?, clusters[j]? with
-      | some ci, some cj =>
-        clusters := clusters.set! i (mergeCluster ci cj)
-        clusters := clusters.eraseIdx! j
-      | _, _ => break
-  return clusters.toList
+/-- The visits his stops were, `(start, end)` in order of time: a stop that goes on over midnight is
+    one. None of a stop shorter than `FOCUS_VISIT_MIN_S` or with fewer than two fixes. -/
+def stopVisits (points : Array RawPoint) (stops : List (Int × Int)) : List Stay :=
+  let whole := (stops.foldl (fun (acc : List (Int × Int)) s => match acc with
+    | (a, b) :: rest => if b == s.1 then (a, s.2) :: rest else s :: acc
+    | [] => [s]) []).reverse
+  whole.filterMap fun (a, b) =>
+    if decide (b - a < FOCUS_VISIT_MIN_S) then none else
+    match (within points a b).filter usable with
+    | ps@(_ :: _ :: _) =>
+      let (lat, lon) := medianCentroid ps
+      some ⟨a, b, lat, lon, ps.length, b - a⟩
+    | _ => none
+
+/-- His visits over some days, of the stops and the walks the app read there: also the stays within a
+    walk (`detectStays`). Without those the shop he walks about in most is no place at all. -/
+def visitsOf (points : Array RawPoint) (stops walks : List (Int × Int)) : List Stay :=
+  (stopVisits points stops ++ walks.flatMap fun (a, b) => detectStays ((within points a b).filter usable)).mergeSort
+    fun v w => decide (v.startTs ≤ w.startTs)
+
+/-- Some visits as one place, its middle that of theirs. -/
+def clusterOf (id : Int) (stays : List Stay) : Cluster :=
+  let n := Verified.FloatConst.natToFloat stays.length
+  { id, stays
+    centroidLat := stays.foldl (fun a s => a + s.centroidLat) 0 / n
+    centroidLon := stays.foldl (fun a s => a + s.centroidLon) 0 / n
+    totalDwellSec := stays.foldl (fun a s => a + s.durationSec) 0 }
+
+/-- His visits by the spot they were at, the most visited spot first. -/
+def spotsOf (visits : List Stay) : List Cluster :=
+  let groups := (Verified.Geo.PlaceMap.places (fun s => (s.centroidLat, s.centroidLon)) visits).mergeSort
+    fun a b => decide (b.length ≤ a.length)
+  groups.zipIdx.map fun (g, i) => clusterOf (Int.ofNat i + 1) g
+
+def apartM (a b : Cluster) : Float :=
+  haversineMeters a.centroidLat a.centroidLon b.centroidLat b.centroidLon
+
+/-- The places a day `[fromUnix, toUnix)` is read with: where his visits were of the half year
+    either side, its own left out. Each visit comes with its place's id. A lone day, without
+    another in its half year, is read with them all. -/
+def placesAround (visits : List (Int × Stay)) (fromUnix toUnix : Int) : List Cluster :=
+  let others := visits.filter fun (_, s) => decide (s.endTs ≤ fromUnix) || decide (toUnix ≤ s.startTs)
+  let near := others.filter fun (_, s) =>
+    decide (fromUnix - VISITS_REACH_S ≤ s.endTs) && decide (s.startTs < toUnix + VISITS_REACH_S)
+  let known := if near.isEmpty then others else near
+  (known.map (·.1)).eraseDups.map fun id => clusterOf id ((known.filter (·.1 == id)).map (·.2))
 
 /-! ## Hour profiles -/
 
@@ -247,52 +260,6 @@ def hourProfileForRange (startTs endTs : Int) (lon : Float) : List Float :=
 def serializeHourProfile (profile : List Float) : String :=
   String.intercalate "," (profile.map (fun x => toString (Float.floor (x * 1000 + 0.5)).toInt64.toInt))
 
-/-- A numeric field of a stored hour profile: whitespace
-    ignored, `""` is 0, anything else `none` (NaN), which rejects the profile. -/
-private def jsNumber (s : List Char) : Option Float := Id.run do
-  let t := (s.dropWhile (fun c => c == ' ')).reverse.dropWhile (fun c => c == ' ') |>.reverse
-  if t.isEmpty then return some 0
-  let (neg, digits) := match t with
-    | '-' :: r => (true, r)
-    | '+' :: r => (false, r)
-    | r => (false, r)
-  if digits.isEmpty then return none
-  let mut intPart : Float := 0
-  let mut frac : Float := 0
-  let mut scale : Float := 1
-  let mut seenDot := false
-  let mut anyDigit := false
-  for c in digits do
-    if c == '.' then
-      if seenDot then return none
-      seenDot := true
-    else if c.isDigit then
-      anyDigit := true
-      let d := Float.ofNat (c.toNat - 48)
-      if seenDot then
-        scale := scale / 10
-        frac := frac + d * scale
-      else
-        intPart := intPart * 10 + d
-    else return none
-  if !anyDigit then return none
-  return some (if neg then -(intPart + frac) else intPart + frac)
-
-/-- Parse a stored profile back to fractions. `none` for a missing or
-    malformed value — callers treat that as "no time-of-day signal". -/
-def parseHourProfile (s : Option String) : Option (List Float) :=
-  match s with
-  | none => none
-  | some str =>
-    if str.isEmpty then none
-    else
-      let parts := str.splitOn ","
-      if parts.length != HOUR_BUCKETS then none
-      else
-        let parsed := parts.map (fun p => jsNumber p.toList)
-        if parsed.any (·.isNone) then none
-        else some (parsed.map (fun p => (p.getD 0) / 1000))
-
 /-! ## Sleep signals -/
 
 private def DEEP_NIGHT_START_HOUR : Nat := 2
@@ -326,16 +293,6 @@ def sleepHoursFromFitbit (stays : List Stay) (sleepWindows : List (Int × Int)) 
         if overlapEnd > overlapStart then a + (overlapEnd - overlapStart) else a) acc) 0
     Float.ofInt totalSec / 3600
 
-private def sumHourBucket (stays : List Stay) (lon : Float) (hStart hEnd : Nat) : Float := Id.run do
-  let mut hours : Float := 0
-  for s in stays do
-    let mut t := s.startTs
-    while t ≤ s.endTs do
-      let h := hourIdx t lon
-      if h ≥ hStart && h < hEnd then hours := hours + 0.5
-      t := t + 1800
-  return hours
-
 private def weekdayDaytimeHours (stays : List Stay) (lon : Float) : Float := Id.run do
   let mut hours : Float := 0
   for s in stays do
@@ -351,52 +308,7 @@ private def weekdayDaytimeHours (stays : List Stay) (lon : Float) : Float := Id.
 def uniqueDayCount (stays : List Stay) (lon : Float) : Nat :=
   (stays.map (fun s => localDayIndex s.startTs lon)).eraseDups.length
 
-/-- The summed squared distance (m²) of each visit's centre from the cluster's:
-    with the visit count, the place's spread, which the decoder's listed-place
-    centre term learns from. -/
-def visitSpreadOf (c : Cluster) : Float :=
-  c.stays.foldl (fun a s =>
-    let d := haversineMeters c.centroidLat c.centroidLon s.centroidLat s.centroidLon
-    a + d * d) 0
-
-private def oneVisitAt (lat : Float) : Cluster :=
-  { id := 0, centroidLat := 51.5, centroidLon := 0, totalDwellSec := 600
-    stays := [{ startTs := 0, endTs := 600, centroidLat := lat, centroidLon := 0
-                pointCount := 3, durationSec := 600 }] }
-
-#guard visitSpreadOf (oneVisitAt 51.5) == 0
--- 0.0001° of latitude is 11.1 m: the spread is its square.
-#guard (visitSpreadOf (oneVisitAt 51.5001) - 123.6).abs < 0.5
-
-/-! ## Classification -/
-
-/--
-`home | work | hotel | frequent | one-off | other`. Only the label drives
-behaviour.
--/
-def classifyClusterLabel (c : Cluster) : String :=
-  let sorted := c.stays.mergeSort (fun a b => decide (a.startTs ≤ b.startTs))
-  let firstTs := (sorted.headD default).startTs
-  let lastTs := (sorted.getLastD default).endTs
-  let dateSpanDays := Float.ofInt (lastTs - firstTs) / 86400
-  let uniqueDays := Float.ofNat (uniqueDayCount c.stays c.centroidLon)
-  let totalHours := Float.ofInt c.totalDwellSec / 3600
-  let overnightHours := sumHourBucket c.stays c.centroidLon 0 6
-  let wkdayDaytime := weekdayDaytimeHours c.stays c.centroidLon
-  let overnightFrac := overnightHours / max totalHours 1
-  let wkdayDaytimeFrac := wkdayDaytime / max totalHours 1
-  if decide (dateSpanDays ≥ 30) && decide (uniqueDays ≥ 20) && decide (overnightFrac ≥ 0.25) then "home"
-  -- Long-running work (a regular office).
-  else if decide (dateSpanDays ≥ 28) && decide (uniqueDays ≥ 10)
-          && decide (wkdayDaytimeFrac ≥ 0.35) && decide (overnightFrac < 0.1) then "work"
-  -- Trip-work: weekday-daytime presence during a contained window, so a
-  -- recurring "frequent" spot is not swallowed.
-  else if decide (dateSpanDays ≥ 5) && decide (dateSpanDays ≤ 21) && decide (uniqueDays ≥ 5)
-          && decide (wkdayDaytimeFrac ≥ 0.3) && decide (overnightFrac < 0.15) then "work"
-  else if decide (dateSpanDays ≤ 21) && decide (overnightFrac ≥ 0.15) then "hotel"
-  else if decide (uniqueDays ≥ 5) && decide (dateSpanDays ≥ 30) then "frequent"
-  else if decide (uniqueDays ≤ 2) then "one-off"
-  else "other"
+/-! ## Names -/
 
 /--
 At most one Home and one Work, then a "Stay" tier:
@@ -433,148 +345,64 @@ def assignDisplayNames (clusters : List Cluster) : List (Int × String) := Id.ru
       names := names.push (c.id, STAY_DISPLAY_NAME)
   return names.toList
 
-/-! ## Cluster splitting -/
+/-! ## From spots to places -/
 
-/-- Minimum distinct visit-days a split-off lobe must have. Two: a place
-    visited on two separate days has recurred; one stray visit has not. -/
-def SPLIT_MIN_LOBE_DAYS : Nat := 2
-/-- The two lobes must be separated by an empty band at least this wide —
-    the bimodality test. A genuine daytime and evening mode have a real gap;
-    k-means cutting one continuous spread leaves the halves touching. -/
-def SPLIT_MIN_TIME_GAP_HOURS : Float := 1.5
-/-- A split is kept only when the two lobes sit at spatially distinct places.
-    Below this it is ONE place visited at two times of day (a home arrived in
-    the evening, left in the morning) and must not split. -/
-def SPLIT_MARGIN_M : Float := 30
-def KMEANS_MAX_ITERS : Nat := 50
+/-- Mean and variance of the log minutes of some visits; `like` adds one visit as spread as that. -/
+private def lengths (stays : List Stay) (like : Float := 0) : Float × Float :=
+  let xs := stays.map fun s => Float.log (Float.ofInt (max 1 (s.durationSec / 60)))
+  let n := Verified.FloatConst.natToFloat xs.length
+  let mean := xs.foldl (· + ·) 0 / max 1 n
+  (mean, (xs.foldl (fun a x => a + (x - mean) * (x - mean)) like) / max 1 (if like > 0 then n + 1 else n))
 
-/-- Build a cluster from stays — dwell-weighted centroid, like `clusterStays`.
-    `id` is a placeholder; the caller re-assigns it. -/
-private def clusterFromStays (stays : List Stay) : Cluster :=
-  let (total, lat, lon) := stays.foldl (fun (t, la, lo) s =>
-    (t + s.durationSec, la + s.centroidLat * Float.ofInt s.durationSec,
-     lo + s.centroidLon * Float.ofInt s.durationSec)) (0, 0, 0)
-  ⟨0, lat / Float.ofInt total, lon / Float.ofInt total, stays, total⟩
+/-- How much likelier the lengths of some visits are at a place of such lengths than elsewhere. -/
+private def lastsAsAt (at_ elsewhere : Float × Float) (stays : List Stay) : Float :=
+  let one := fun (x : Float) (m, v) => 0 - 0.5 * Float.log v - (x - m) * (x - m) / (2 * v)
+  stays.foldl (fun a s =>
+    let x := Float.log (Float.ofInt (max 1 (s.durationSec / 60)))
+    a + one x at_ - one x elsewhere) 0
 
-private def sqDist (a b : Float × Float) : Float :=
-  let d1 := a.1 - b.1
-  let d2 := a.2 - b.2
-  d1 * d1 + d2 * d2
+/-- What his places are to him on a day read with `places`: as they were around it, and Home and
+    Work as they are `now` where its half year has none, as on a lone day years back. -/
+def namesAround (places : List Cluster) (now : List (Int × String)) : List (Int × String) :=
+  let names := assignDisplayNames places
+  names ++ now.filter fun (id, n) => n != STAY_DISPLAY_NAME && places.any (·.id == id)
+    && names.all fun (i, m) => i != id && m != n
 
-private def meanVec (pts : Array (Float × Float)) (assign : Array Nat) (label : Nat)
-    (fallback : Float × Float) : Float × Float := Id.run do
-  let mut s1 : Float := 0
-  let mut s2 : Float := 0
-  let mut count : Nat := 0
-  for hm_i : i in [0 : pts.size] do
-    have hi : i < pts.size := hm_i.upper
-    -- `assign` is one label per point by construction; a missing one is skipped.
-    if assign[i]? != some label then continue
-    count := count + 1
-    s1 := s1 + pts[i].1
-    s2 := s2 + pts[i].2
-  if count == 0 then return fallback
-  return (s1 / Float.ofNat count, s2 / Float.ofNat count)
+/-- What was Home and what Work at any time: he moves, and his visits of years ago stand. Asked
+    of every quarter with the half year either side of it. -/
+def homesAndWorks (spots : List Cluster) : List (Int × String) :=
+  let visits := spots.flatMap fun c => c.stays.map ((c.id, ·))
+  let first := visits.foldl (fun a v => min a v.2.startTs) ((visits.head?.map (·.2.startTs)).getD 0)
+  let last := visits.foldl (fun a v => max a v.2.endTs) first
+  let quarter := VISITS_REACH_S / 2
+  ((List.range ((last - first) / quarter + 1).toNat).flatMap fun k =>
+    let t := first + Int.ofNat k * quarter
+    (assignDisplayNames (placesAround visits t t)).filter (·.2 != STAY_DISPLAY_NAME)).eraseDups
 
-/-- Deterministic 2-means: initialise on the farthest-apart pair, then Lloyd
-    iterations to convergence. Returns a 0/1 label per point. -/
-private def kmeans2 (pts : Array (Float × Float)) : Array Nat := Id.run do
-  let n := pts.size
-  let mut iA := 0
-  let mut iB := 1
-  let mut far : Float := -1
-  for hm_i : i in [0 : n] do
-    for hm_j : j in [i + 1 : n] do
-      have hi : i < pts.size := hm_i.upper
-      have hj : j < pts.size := hm_j.upper
-      let d := sqDist pts[i] pts[j]
-      if decide (d > far) then
-        far := d
-        iA := i
-        iB := j
-  -- Both are indices the scan above found (or 0 on a single point); on an
-  -- empty input there is nothing to cluster.
-  let some cA0 := pts[iA]? | return Array.replicate n 0
-  let some cB0 := pts[iB]? | return Array.replicate n 0
-  let mut cA := cA0
-  let mut cB := cB0
-  let mut assign : Array Nat := Array.replicate n 0
-  for _ in [0 : KMEANS_MAX_ITERS] do
-    let mut changed := false
-    for hm_i : i in [0 : n] do
-      have hi : i < pts.size := hm_i.upper
-      let a := if decide (sqDist pts[i] cA ≤ sqDist pts[i] cB) then 0 else 1
-      if assign[i]? != some a then
-        assign := assign.set! i a
-        changed := true
-    cA := meanVec pts assign 0 cA
-    cB := meanVec pts assign 1 cB
-    if !changed then break
-  return assign
+/-- The homes and works among the spots, each with the spots within `SITE_M` where his visits last
+    as they do there: the other desks of the office, and not the café next door. -/
+def intentSpots (spots : List Cluster) : List (Int × String) :=
+  let mains := homesAndWorks spots
+  let mainOf := fun (id : Int) => spots.find? (·.id == id)
+  let far := spots.filter fun s => mains.all fun (id, _) => (mainOf id).all fun m => decide (apartM m s > SITE_M)
+  let elsewhere := lengths (far.flatMap (·.stays))
+  mains ++ (spots.filter fun s => mains.all (·.1 != s.id)).filterMap fun s =>
+    mains.findSome? fun (id, name) => (mainOf id).bind fun m =>
+      if elsewhere.2 > 0 && decide (apartM m s ≤ SITE_M)
+        && lastsAsAt (lengths m.stays elsewhere.2) elsewhere s.stays > 0 then some (s.id, name) else none
 
-/-- Width, in hours, of the smaller of the two empty bands separating the
-    lobes around the 24-hour circle. Large for a genuine daytime/evening
-    bimodality; near zero when k-means has merely cut one continuous spread. -/
-private def minBetweenLobeGapHours (stays : List Stay) (assign : Array Nat) (lon : Float) : Float := Id.run do
-  -- `assign` has one lobe per stay.
-  let order := ((stays.zip assign.toList).map (fun (s, a) =>
-    (localSolarHourFractional ((s.startTs + s.endTs) / 2) lon, a))).mergeSort
-    (fun a b => decide (a.1 ≤ b.1))
-  let arr := order.toArray
-  let mut minGap : Float := 24
-  for hm_i : i in [0 : arr.size] do
-    have hi : i < arr.size := hm_i.upper
-    have hn : (i + 1) % arr.size < arr.size := Nat.mod_lt _ (by omega)
-    let cur := arr[i]
-    let nxt := arr[(i + 1) % arr.size]
-    if cur.2 == nxt.2 then continue
-    let gap := wrapTo (nxt.1 - cur.1) 24
-    if decide (gap < minGap) then minGap := gap
-  return minGap
-
-/--
-Split a cluster conflating two co-located places, usually a daytime café and an
-evening residence. Visits are clustered by circular time of day alone (midpoint
-solar hour as an angle), and the split must clear three gates: bimodal, both
-lobes substantial, lobes spatially distinct. Joint space-time clustering was
-refuted: a residence's ~100 m indoor scatter overpowers the time gap. One binary
-split, no recursion.
--/
-def splitCluster (cluster : Cluster) : List Cluster := Id.run do
-  let stays := cluster.stays
-  -- Can't form two ≥SPLIT_MIN_LOBE_DAYS lobes without twice that many days.
-  if uniqueDayCount stays cluster.centroidLon < 2 * SPLIT_MIN_LOBE_DAYS then return [cluster]
-  -- Circular embedding, so 23:00 and 01:00 sit near each other.
-  let tfeats := (stays.map (fun s =>
-    let ang := (localSolarHourFractional ((s.startTs + s.endTs) / 2) cluster.centroidLon / 24)
-               * 2 * 3.141592653589793
-    (Float.cos ang, Float.sin ang))).toArray
-  let assign := kmeans2 tfeats
-  let lobeA := (stays.zipIdx.filter (fun (_, i) => assign[i]? == some 0)).map (·.1)
-  let lobeB := (stays.zipIdx.filter (fun (_, i) => assign[i]? == some 1)).map (·.1)
-  if lobeA.isEmpty || lobeB.isEmpty then return [cluster]
-  let a := clusterFromStays lobeA
-  let b := clusterFromStays lobeB
-  let spatialGap := haversineMeters a.centroidLat a.centroidLon b.centroidLat b.centroidLon
-  -- Gate 1 — a genuine bimodality, not k-means cutting one spread of times.
-  if decide (minBetweenLobeGapHours stays assign cluster.centroidLon < SPLIT_MIN_TIME_GAP_HOURS) then
-    return [cluster]
-  -- Gate 2 — each lobe is a place, not a stray visit.
-  if uniqueDayCount lobeA cluster.centroidLon < SPLIT_MIN_LOBE_DAYS
-     || uniqueDayCount lobeB cluster.centroidLon < SPLIT_MIN_LOBE_DAYS then return [cluster]
-  -- Gate 3 — the two lobes are at spatially distinct places.
-  if decide (spatialGap < SPLIT_MARGIN_M) then return [cluster]
-  return [a, b]
-
-/-- Filter low-accuracy fixes, detect stays, cluster, split, then re-id and
-    sort by dwell. Ids are assigned before the sort. -/
-def detectFocusPlaces (points : List RawPoint) : List Stay × List Cluster :=
-  let filtered := points.filter (fun p =>
-    match p.accuracy with | none => true | some a => decide (a ≤ ACCURACY_FILTER_M))
-  let stays := detectStays filtered
-  let split := (clusterStays stays).flatMap splitCluster
-  let reIded := split.zipIdx.map (fun (c, i) => { c with id := Int.ofNat i + 1 })
-  (stays, reIded.mergeSort (fun a b => decide (b.totalDwellSec ≤ a.totalDwellSec)))
+/-- The places the spots make up, `names` holding what each goes by: a spot joins the first before
+    it within `SITE_M` of the same name. The most visited come first, so a place's middle one. -/
+def joinSpots (names : List (Int × String)) (spots : List Cluster) : List (List Cluster) :=
+  let nameOf := fun (s : Cluster) => (names.find? (·.1 == s.id)).map (·.2)
+  spots.foldl (fun (out : List (List Cluster)) s =>
+    let mine := fun (p : List Cluster) => match p with
+      | lead :: _ => (nameOf s).isSome && nameOf lead == nameOf s && decide (apartM lead s ≤ SITE_M)
+      | [] => false
+    if out.any mine then
+      (out.foldl (fun (acc : List (List Cluster) × Bool) p =>
+        if !acc.2 && mine p then (acc.1 ++ [p ++ [s]], true) else (acc.1 ++ [p], acc.2)) ([], false)).1
+    else out ++ [[s]]) []
 
 /-! ## Guards -/
 
@@ -592,14 +420,6 @@ private def HOME_LON : Float := -0.1275
 #guard localSolarHour (DAY0 + 9 * 3600) (-0.1275) == 8
 #guard localSolarHour (DAY0 + 9 * 3600) (-122) == 0
 #guard localSolarHour (DAY0 + 9 * 3600) 139 == 18
-#guard approx (localSolarHourFractional (DAY0 + 9 * 3600) 0) 9
-#guard approx (localSolarHourFractional (DAY0 + 9 * 3600) (-0.1275)) 8.9915000000000003
-#guard approx (localSolarHourFractional (DAY0 + 9 * 3600) (-122)) 0.86666666666666670
-#guard approx (localSolarHourFractional (DAY0 + 9 * 3600) 139) 18.266666666666666
-#guard approx (localSolarHourFractional (DAY0 + 23 * 3600 + 1800) 15) 0.5
--- Sub-minute resolution: the fractional form reads seconds, the floored one
--- does not.
-#guard approx (localSolarHourFractional (DAY0 + 90) (-0.1275)) 0.016500000000000150
 #guard localSolarDayOfWeek (DAY0 + 12 * 3600) HOME_LON == 0
 #guard (List.range 8).map (fun d => localSolarDayOfWeek (DAY0 + Int.ofNat d * 86400 + 12 * 3600) HOME_LON)
        == [0, 1, 2, 3, 4, 5, 6, 0]
@@ -633,19 +453,61 @@ private def stationaryPoints (lat lon : Float) (from_ to : Int) (accuracy : Opti
                    && approx b.centroidLat 51.540500000000002
        | _ => false
 
-/-! ### Clustering -/
+/-! ### Visits and spots -/
 
 private def mkStay (lat lon : Float) (startTs durationSec : Int) : Stay :=
   ⟨startTs, startTs + durationSec, lat, lon, 10, durationSec⟩
 
-#guard match clusterStays [mkStay HOME_LAT HOME_LON (DAY0 + 3600) 3600,
-                           mkStay (HOME_LAT + 0.0005) HOME_LON (DAY0 + 86400) 7200,
-                           mkStay (HOME_LAT + 0.02) HOME_LON (DAY0 + 2 * 86400) 3600] with
-       | [a, b] => a.id == 1 && a.stays.length == 2 && a.totalDwellSec == 10800
-                   && approx a.centroidLat 51.520833333333336
-                   && b.id == 2 && b.stays.length == 1 && b.totalDwellSec == 3600
+private def evening : Array RawPoint :=
+  (stationaryPoints HOME_LAT HOME_LON (DAY0 + 20 * 3600) (DAY0 + 30 * 3600)
+    ++ stationaryPoints (HOME_LAT + 0.02) HOME_LON (DAY0 + 31 * 3600) (DAY0 + 32 * 3600)).toArray
+-- A stop that goes on over midnight is one visit; one of five minutes is none, nor is one in the dark.
+#guard match stopVisits evening [(DAY0 + 20 * 3600, DAY0 + 86400), (DAY0 + 86400, DAY0 + 30 * 3600),
+                                 (DAY0 + 31 * 3600, DAY0 + 31 * 3600 + 300), (DAY0 + 31 * 3600 + 600, DAY0 + 32 * 3600),
+                                 (DAY0 + 33 * 3600, DAY0 + 34 * 3600)] with
+       | [a, b] => a.startTs == DAY0 + 20 * 3600 && a.endTs == DAY0 + 30 * 3600 && a.centroidLat == HOME_LAT
+                   && b.startTs == DAY0 + 31 * 3600 + 600 && approx b.centroidLat (HOME_LAT + 0.02)
        | _ => false
-#guard (clusterStays []).length == 0
+-- Fixes worse than `ACCURACY_FILTER_M` say nothing of where he was.
+#guard (visitsOf (stationaryPoints HOME_LAT HOME_LON DAY0 (DAY0 + 5400) (some 500)).toArray
+  [(DAY0, DAY0 + 5400)] [(DAY0, DAY0 + 5400)]).isEmpty
+
+/-- He walks 900 m north in a quarter of an hour, is `minutes` about a shop there, and walks on. -/
+private def shopping (minutes : Nat) : Array RawPoint := ((List.range (30 + minutes)).map fun m =>
+  let num := Verified.FloatConst.natToFloat
+  let north := if m < 15 then 60 * num m else if m < 15 + minutes then 900 + 20 * num (m % 3)
+    else 900 + 60 * num (m - 14 - minutes)
+  (⟨DAY0 + 60 * Int.ofNat m, HOME_LAT + north / 111194.9, HOME_LON, some 20⟩ : RawPoint)).toArray
+private def walked (minutes : Nat) : List (Int × Int) := [(DAY0, DAY0 + 60 * Int.ofNat (30 + minutes))]
+-- The shop is a visit though all was read as one walk; a walk alone holds none, nor a shop of three minutes.
+#guard match visitsOf (shopping 20) [] (walked 20) with
+       | [v] => decide (v.durationSec ≥ 19 * 60) && decide (v.durationSec ≤ 24 * 60)
+                && decide (haversineMeters v.centroidLat v.centroidLon (HOME_LAT + 920 / 111194.9) HOME_LON < 15)
+       | _ => false
+#guard (visitsOf (shopping 20) [] []).isEmpty && (visitsOf (shopping 3) [] (walked 3)).isEmpty
+
+/-- So many visits of `minutes` at a spot `north` metres of home, a day each from day `d` on. -/
+private def spot (north : Float) (n : Nat) (minutes : Int) (d : Nat := 0) (hour : Int := 13) : List Stay :=
+  (List.range n).map fun i =>
+    mkStay (HOME_LAT + north / 111194.9) HOME_LON (DAY0 + Int.ofNat (d + 7 * i) * 86400 + hour * 3600) (minutes * 60)
+
+-- Two shops 32 m apart, three times each, are two spots, the most visited first.
+#guard (spotsOf (spot 0 3 20 ++ spot 32 4 20 30)).map (·.stays.length) == [4, 3]
+
+/-! ### The places of a day -/
+
+private def learned : List (Int × Stay) :=
+  (spot 0 3 20).map ((1, ·)) ++ (spot 300 1 20 7 18).map ((2, ·)) ++ (spot 900 1 20 400).map ((3, ·))
+-- Day 7 is read with the other visits to its café, without the place it was at alone, and not
+-- with next year's.
+#guard (placesAround learned (DAY0 + 7 * 86400) (DAY0 + 8 * 86400)).map (fun c => (c.id, c.stays.length)) == [(1, 2)]
+#guard (placesAround learned (DAY0 + 30 * 86400) (DAY0 + 31 * 86400)).map (·.id) == [1, 2]
+#guard (placesAround learned (DAY0 + 399 * 86400) (DAY0 + 400 * 86400)).map (·.id) == [3]
+-- A day two years on has nothing else to go by than all of them.
+#guard (placesAround learned (DAY0 + 1100 * 86400) (DAY0 + 1101 * 86400)).map (·.id) == [1, 2, 3]
+-- A night spent over its midnight is its own on both sides of it.
+#guard [0, 1].all fun d => (placesAround [(1, mkStay HOME_LAT HOME_LON (DAY0 + 22 * 3600) (8 * 3600))]
+  (DAY0 + d * 86400) (DAY0 + (d + 1) * 86400)).isEmpty
 
 /-! ### Day counting and sleep -/
 
@@ -674,16 +536,7 @@ private def nightCluster : Cluster :=
 -- A zero-length range still samples its single instant.
 #guard serializeHourProfile (hourProfileForRange DAY0 DAY0 HOME_LON)
        == "0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1000"
-#guard parseHourProfile (some "0,0,0,0,0,0,0,0,143,286,286,286,0,0,0,0,0,0,0,0,0,0,0,0")
-       == some [0, 0, 0, 0, 0, 0, 0, 0, 0.143, 0.286, 0.286, 0.286, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-#guard (parseHourProfile none).isNone
-#guard (parseHourProfile (some "")).isNone
-#guard (parseHourProfile (some "1,2,3")).isNone
-#guard (parseHourProfile (some (String.intercalate "," (List.replicate 24 "x")))).isNone
--- An empty field is 0, so a row of empty fields parses to all zeros.
-#guard parseHourProfile (some (String.intercalate "," (List.replicate 24 ""))) == some (List.replicate 24 0)
-
-/-! ### Classification -/
+/-! ### Home and Work -/
 
 private def mkCluster (id : Int) (lat lon : Float) (stays : List Stay) : Cluster :=
   ⟨id, lat, lon, stays, stays.foldl (fun a s => a + s.durationSec) 0⟩
@@ -705,17 +558,6 @@ private def workdays (n : Nat) (lat lon : Float) : List Stay := Id.run do
 private def homeC : Cluster := mkCluster 1 HOME_LAT HOME_LON (nightly 40)
 private def workC : Cluster := mkCluster 2 51.53 (-38.13) (workdays 25 51.53 (-38.13))
 
-#guard classifyClusterLabel homeC == "home"
-#guard classifyClusterLabel workC == "work"
-#guard classifyClusterLabel (mkCluster 3 40.7 (-74) (nightly 6 40.7 (-74))) == "hotel"
-#guard classifyClusterLabel (mkCluster 4 48.8 2.3 [mkStay 48.8 2.3 (DAY0 + 13 * 3600) 7200]) == "one-off"
-#guard classifyClusterLabel (mkCluster 5 51.51 (-38.12)
-        ((List.range 8).map (fun i => mkStay 51.51 (-38.12) (DAY0 + Int.ofNat i * 5 * 86400 + 13 * 3600) 5400)))
-       == "frequent"
-#guard classifyClusterLabel (mkCluster 6 51.51 (-38.12)
-        ((List.range 4).map (fun i => mkStay 51.51 (-38.12) (DAY0 + Int.ofNat i * 2 * 86400 + 13 * 3600) 5400)))
-       == "other"
-
 /-! ### Display names -/
 
 #guard assignDisplayNames [homeC, workC, mkCluster 7 52.1 4.3 (nightly 3 52.1 4.3 5)]
@@ -726,49 +568,30 @@ private def workC : Cluster := mkCluster 2 51.53 (-38.13) (workdays 25 51.53 (-3
         ((List.range 4).map (fun i => mkStay 51.51 (-38.12) (DAY0 + Int.ofNat i * 2 * 86400 + 13 * 3600) 5400))]
        == []
 
-/-! ### `splitCluster` -/
+/-! ### From spots to places -/
 
-/-- A café visited at ~13:00 and a residence at ~21:00, ~45 m apart. -/
-private def cafeResidence : Cluster :=
-  mkCluster 1 (HOME_LAT + 0.0002) HOME_LON
-    ((List.range 4).flatMap (fun d =>
-      [mkStay HOME_LAT HOME_LON (DAY0 + Int.ofNat d * 86400 + 13 * 3600) 3600,
-       mkStay (HOME_LAT + 0.0004) HOME_LON (DAY0 + Int.ofNat d * 86400 + 21 * 3600) 7200]))
-
-#guard match splitCluster cafeResidence with
-       | [a, b] => approx a.centroidLat 51.520499999999998 && a.totalDwellSec == 14400 && a.stays.length == 4
-                   && approx b.centroidLat 51.520899999999997 && b.totalDwellSec == 28800 && b.stays.length == 4
-       | _ => false
--- Gate 3: one home visited both evening and morning is temporally bimodal but
--- its lobes are ~2 m apart, so it must not split.
-#guard (splitCluster (mkCluster 1 HOME_LAT HOME_LON
-        ((List.range 4).flatMap (fun d =>
-          [mkStay HOME_LAT HOME_LON (DAY0 + Int.ofNat d * 86400 + 21 * 3600) 3600,
-           mkStay (HOME_LAT + 0.00002) HOME_LON (DAY0 + Int.ofNat d * 86400 + 7 * 3600) 3600])))).length == 1
--- Too few distinct days to form two lobes at all.
-#guard (splitCluster (mkCluster 1 HOME_LAT HOME_LON (nightly 3))).length == 1
--- Gate 1: a continuous spread of visit times — k-means cuts it, but the two
--- halves still touch, so there is no empty band.
-#guard (splitCluster (mkCluster 1 HOME_LAT HOME_LON
-        ((List.range 6).map (fun d =>
-          mkStay HOME_LAT HOME_LON (DAY0 + Int.ofNat d * 86400 + Int.ofNat (10 + d) * 3600) 3600)))).length == 1
-
-/-! ### `detectFocusPlaces` -/
-
-private def dayPoints : List RawPoint :=
-  (List.range 3).flatMap (fun d =>
-    stationaryPoints HOME_LAT HOME_LON (DAY0 + Int.ofNat d * 86400) (DAY0 + Int.ofNat d * 86400 + 6 * 3600)
-    ++ stationaryPoints 51.53 (-38.13) (DAY0 + Int.ofNat d * 86400 + 9 * 3600)
-         (DAY0 + Int.ofNat d * 86400 + 17 * 3600))
-
--- Ids are assigned before the dwell sort, so the busier cluster keeps id 2.
-#guard match detectFocusPlaces dayPoints with
-       | (stays, [a, b]) => stays.length == 6
-                            && a.id == 2 && a.totalDwellSec == 85500 && a.stays.length == 3
-                            && b.id == 1 && b.totalDwellSec == 63900 && b.stays.length == 3
-       | _ => false
--- Fixes worse than ACCURACY_FILTER_M never reach stay detection.
-#guard match detectFocusPlaces (stationaryPoints HOME_LAT HOME_LON DAY0 (DAY0 + 5400) (some 500)) with
-       | (stays, _) => stays.length == 0
+/-- An office of two desks 35 m apart, a café 30 m from one of them, a hospital's two wings, and
+    shops elsewhere. -/
+private def OFFICE_LON : Float := -38.13
+private def town : List Cluster :=
+  [clusterOf 1 (workdays 25 51.53 OFFICE_LON), clusterOf 2 (spot 1092 6 400 1 9), clusterOf 3 (spot 1027 5 25 2),
+   clusterOf 4 (spot 5000 4 90), clusterOf 5 (spot 5070 2 60 3), clusterOf 6 (spot 7000 3 20), clusterOf 7 (spot 7100 2 35 2)]
+private def office : List Cluster := (town.drop 1).map fun c =>
+  if c.id ≤ 3 then { c with centroidLon := OFFICE_LON } else c
+#guard (intentSpots (town.take 1 ++ office)).filter (·.2 == "Work") == [(1, "Work"), (2, "Work")]
+-- He moves: each flat was home in its time, and the longer one is not home for ever.
+private def moved : List Cluster := [clusterOf 1 (nightly 300), clusterOf 2 (nightly 40 (HOME_LAT + 0.1) HOME_LON 700)]
+#guard homesAndWorks moved == [(1, "Home"), (2, "Home")]
+private def homeOn (day : Int) (now : List (Int × String)) : List (Int × String) :=
+  namesAround (placesAround (moved.flatMap fun c => c.stays.map ((c.id, ·)))
+    (DAY0 + day * 86400) (DAY0 + (day + 1) * 86400)) now
+#guard homeOn 720 [(2, "Home")] == [(2, "Home")] && homeOn 50 [(2, "Home")] == [(1, "Home")]
+-- A lone day at the flat long before he is known to live there.
+#guard namesAround [clusterOf 1 (nightly 1)] [(1, "Home"), (2, "Work")] == [(1, "Home")]
+#guard (joinSpots [(1, "Work"), (2, "Work"), (4, "St Elsewhere"), (5, "St Elsewhere"), (6, "Shop"), (7, "Cafe")]
+    (town.take 1 ++ office)).map (·.map (·.id)) == [[1, 2], [3], [4, 5], [6], [7]]
+-- Two branches of a chain are two places, and two spots without a name are not one.
+#guard (joinSpots [(1, "Chain"), (2, "Chain")] [clusterOf 1 (spot 0 2 20), clusterOf 2 (spot 400 1 20)]).length == 2
+#guard (joinSpots [] [clusterOf 1 (spot 0 2 20), clusterOf 2 (spot 60 1 20)]).length == 2
 
 end Verified.Geo.FocusPlaces

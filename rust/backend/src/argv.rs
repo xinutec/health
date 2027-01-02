@@ -144,7 +144,7 @@ pub enum Command {
         lookback_days: Option<i64>,
         #[arg(long, requires = "user")]
         dry: bool,
-        /// write the mined places (id, centroid, visits, spread) as JSON
+        /// write the learned places, each with its visits, as JSON
         #[arg(long, requires = "user")]
         places_out: Option<String>,
         /// write his mined habits as JSON

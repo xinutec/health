@@ -23,6 +23,3 @@ METERS_PER_DEG_LAT
 LATEST_FIX_TTL_MS
 TAIL_MAX_POINTS
 TAIL_TTL_MS
-
-# Focus-place mining: how long asleep somewhere makes it a residence.
-RESIDENCE_SLEEP_THRESHOLD_H

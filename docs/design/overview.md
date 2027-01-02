@@ -255,7 +255,7 @@ Three deliberate exceptions, each justified:
   their inputs (a coordinate, a box), so drift is impossible.
 - **Persist algorithmic outputs, not their inputs.** `focus_places` is
   the result of running the focus-places pipeline over the user's
-  PhoneTrack history; it's a computed cache that's cheap to refresh
+  stops and PhoneTrack history; it's a computed cache that's cheap to refresh
   (re-fetch + recompute weekly) and avoids a slow recompute on every
   dashboard load. The raw GPS history itself lives in Nextcloud
   (PhoneTrack), which we own, and the algorithm re-fetches it; the one copy
@@ -338,21 +338,30 @@ rebuilds.
 - **The location caches** (per pod, `location_cache.rs`) — the freshest
   fix and the raw tail per user, ten seconds each.
 
-- **`focus_places`** (per-user) — clusters of overnight + frequent
-  presence, computed offline by `backend refresh-focus-places` (the geometry in
-  `Verified/Geo/FocusPlaces.lean`; full DELETE+recompute over a rolling window;
-  **median** stay centroids). Its name for other apps is the one the timeline gives
-  more than half of the time there (`Verified/Geo/FocusMining.lean`).
-  Used by `place-snap` to pull noisy GPS to a stable centroid, and by
-  velocity to short-circuit OSM lookups for Home/Work. Carries an
-  `hour_profile` (24-bucket dwell-by-hour-of-day histogram) plus
-  visit counts and total dwell, so a stay at a co-located
-  residence + café is routed to whichever fits the stay's time-of-
-  day — superseding the earlier sleep/awake binary. Co-located clusters
-  are split (`splitCluster`) on a time-of-day circle, gated by
-  bimodality + multi-day substantiality + spatial distinctness, so a
-  café and an evening residence ~45 m apart don't fuse. The magnetic
-  pull from established places is in `2026-06-magnetic-focus-places.md`.
+- **`focus_places`** and **`focus_visits`** (per-user) — the places he goes
+  to, and each dated visit to one, learned again every week by `backend
+  refresh-focus-places` from the stops of the decoded days
+  (`Verified/Geo/FocusPlaces.lean`). A visit is a stop of ten minutes and
+  more and the **median** of its fixes, or as long within 100 m in what was
+  read as a walk: he goes about in a shop. Which visits are at one spot is a
+  likelihood, with no radius (`Verified/Geo/PlaceMap.lean`): one of 150 m drew
+  a shopping street into one place, and the shops in it lost their names.
+  Spots within 150 m of each other are one place where the timeline calls
+  them the same, or where he stays as long as at Work: a hospital's wings,
+  the desks of an office. A place keeps its id from week to week
+  (`Verified/Geo/FocusIdentity.lean`).
+  A day is read with the places his visits teach of the half year either
+  side of it (`placesAround`), so an old day keeps the places, the Home and
+  the Work of its time; and without its own visits, which would vouch for
+  themselves: an afternoon misread as one stay was learned as one place, and
+  read so ever after. A place's name for other apps is the one the timeline
+  gives more than half of the time there (`Verified/Geo/FocusMining.lean`).
+  Used by the decoder, by `place-snap` to pull noisy GPS to a stable
+  centroid, and by velocity to short-circuit OSM lookups for Home/Work.
+  Carries an `hour_profile` (24-bucket dwell-by-hour-of-day histogram) plus
+  visit counts and total dwell, so a stay at a co-located residence + café is
+  routed to whichever fits the stay's time of day. The magnetic pull from
+  established places is in `2026-06-magnetic-focus-places.md`.
   Two **don'ts**, learned by reverting them: do not weight centroids by
   reported GPS accuracy (it lies; a non-robust weighted mean dragged a
   home onto a neighbouring monument), and do not mine `P(dwell|kind)`

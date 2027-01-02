@@ -51,7 +51,7 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
     // A fn-local literal array, not a const: `DL-SQLX-SCHEMA-TRUTH` replays it
     // as the schema and type-checks the crate's queries against it. Oldest
     // first; the index is the version. Append only.
-    let migrations: [&str; 112] = [
+    let migrations: [&str; 113] = [
         r#"CREATE TABLE IF NOT EXISTS tokens (
     user_id VARCHAR(64) PRIMARY KEY,
     access_token TEXT NOT NULL,
@@ -748,6 +748,17 @@ async fn apply(pool: &MySqlPool) -> Result<()> {
     route_name      VARCHAR(255) NULL,
     stops_json      LONGTEXT     NOT NULL,
     PRIMARY KEY (osm_relation_id, until_day)
+  )"#,
+        // His visits to the learned places, each dated: a day is read with the places of its
+        // time, however long ago that was.
+        r#"CREATE TABLE IF NOT EXISTS focus_visits (
+    user_id    VARCHAR(64)  NOT NULL,
+    start_ts   INT UNSIGNED NOT NULL,
+    end_ts     INT UNSIGNED NOT NULL,
+    place_id   INT UNSIGNED NOT NULL,
+    lat        DECIMAL(9,6) NOT NULL,
+    lon        DECIMAL(9,6) NOT NULL,
+    PRIMARY KEY (user_id, start_ts)
   )"#,
     ];
 

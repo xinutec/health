@@ -154,31 +154,6 @@ fn attach_visits(places: &mut Value, visits: &std::collections::HashMap<i64, f64
     }
 }
 
-/// `HSMM_PLACE_SPREAD=<file>`: the miner's places (`refresh-focus-places
-/// --places-out`, `[{id, visits, visitSs}]`) set as `visitSpread` on matching
-/// request places, as `known_places` carries in production, for fixtures
-/// captured before spreads were measured. Others keep the pooled prior.
-fn attach_spread(places: &mut Value) -> Result<()> {
-    let Ok(path) = std::env::var("HSMM_PLACE_SPREAD") else {
-        return Ok(());
-    };
-    let mined: Value = serde_json::from_str(
-        &std::fs::read_to_string(&path).with_context(|| format!("HSMM_PLACE_SPREAD: {path}"))?,
-    )?;
-    let by_id: std::collections::HashMap<i64, &Value> = mined
-        .as_array()
-        .map_or(&[] as &[Value], Vec::as_slice)
-        .iter()
-        .filter_map(|m| Some((m["id"].as_i64()?, m)))
-        .collect();
-    for p in places.as_array_mut().into_iter().flatten() {
-        if let Some(m) = p["id"].as_i64().and_then(|id| by_id.get(&id)) {
-            p["visitSpread"] = json!([m["visits"], m["visitSs"]]);
-        }
-    }
-    Ok(())
-}
-
 /// What a frozen observation lacks of the day's fixes, from the same day's
 /// capture fixture ([`capture_fixture`]): the reported accuracy on every point
 /// whose ts a fix has, how the day before ended, and the fixes themselves as the
@@ -303,7 +278,6 @@ pub fn request(fx: &Value) -> Result<Value> {
         attach_fixes(&mut req["observation"], fx)?;
         attach_stops(&mut req)?;
         attach_visits(&mut req["places"], &visits_by_id(fx)?);
-        attach_spread(&mut req["places"])?;
         req["flags"]["entryCounts"] = json_file("HSMM_ENTRY_COUNTS", date)?;
         if let Some(p) = crate::decoder_params::from_env(date)? {
             crate::decoder_params::apply(&mut req, &p)?;
@@ -462,7 +436,6 @@ pub fn request(fx: &Value) -> Result<Value> {
     attach_fixes(&mut req["observation"], fx)?;
     attach_stops(&mut req)?;
     attach_visits(&mut req["places"], &visits_by_id(fx)?);
-    attach_spread(&mut req["places"])?;
     req["flags"]["entryCounts"] = json_file("HSMM_ENTRY_COUNTS", date)?;
     if let Some(p) = crate::decoder_params::from_env(date)? {
         crate::decoder_params::apply(&mut req, &p)?;

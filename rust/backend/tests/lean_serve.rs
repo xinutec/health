@@ -9,16 +9,14 @@ use backend::lean;
 fn the_mode_table_answers_over_the_pipe() {
     lean::init().expect("the Lean runtime must start");
 
-    // A real answer, not an error: focus on empty input is a well-defined
-    // clustering of nothing, so this exercises the handler rather than its
-    // parse guard.
+    // A real answer, not an error: the spots of no stops are a well-defined
+    // nothing, so this exercises the handler rather than its parse guard.
     let focus = lean::serve(
-        r#"{"id":1,"mode":"focus","sleepWindows":[],"points":[],"clusters":[],"old":[]}"#,
+        r#"{"id":1,"mode":"focus","sleepWindows":[],"points":[],"stops":[],"walks":[],"kept":[]}"#,
     )
     .expect("focus must answer");
     assert_eq!(
-        focus,
-        r#"{"identity":{"assignments":[],"deleted":[]},"mined":[],"names":[],"split":[],"stays":[]}"#,
+        focus, r#"{"habitStays":[],"spots":[]}"#,
         "the body `verified_cli serve` returns for this request, without its envelope"
     );
 

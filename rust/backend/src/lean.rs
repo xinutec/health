@@ -915,6 +915,12 @@ fn f64_from_bits_str(s: &str) -> Result<f64> {
 #[serde(try_from = "String")]
 pub struct Bits(pub f64);
 
+impl Serialize for Bits {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.collect_str(&self.0.to_bits())
+    }
+}
+
 impl TryFrom<String> for Bits {
     type Error = anyhow::Error;
     fn try_from(s: String) -> Result<Self> {
@@ -1714,89 +1720,311 @@ pub fn priors_apart(
     wire_priors_to_json(&w.value)
 }
 
-/// The `focus` mode's answer. `mined` stays `Value`: the caller reads a dozen
-/// optional fields per cluster, and a struct would be a second schema to keep
-/// in step with Lean's.
-pub struct FocusPlaces {
-    /// One mined cluster per entry, exactly as Lean emitted it.
-    pub mined: Vec<serde_json::Value>,
-    /// Cluster id -> display name.
-    pub names: std::collections::HashMap<i64, String>,
-    /// One per mined cluster, in order: the existing row it continues, if any.
-    pub assignments: Vec<Option<i64>>,
-    /// Existing rows this mining says are gone.
-    pub deleted: Vec<i64>,
+/// A visit of his to a spot: a stop the app read, or as long about one spot in a walk, and the
+/// middle of its fixes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Visit {
+    pub start_ts: i64,
+    pub end_ts: i64,
+    pub lat: f64,
+    pub lon: f64,
 }
 
-/// Mine focus places from a point history: the `focus` serve mode.
-/// `clusters` is empty on purpose: the mode accepts built clusters only for
-/// fixture tests, and mining builds its own from points.
-pub fn focus_places(
-    points: &[(i64, f64, f64, Option<f64>)],
+/// A visit on the wire: `[startTs, endTs, latBits, lonBits, fixes, seconds]`.
+type WireVisit = (i64, i64, Bits, Bits, i64, i64);
+
+impl From<&Visit> for WireVisit {
+    fn from(v: &Visit) -> Self {
+        let seconds = v.end_ts - v.start_ts;
+        (v.start_ts, v.end_ts, Bits(v.lat), Bits(v.lon), 0, seconds)
+    }
+}
+
+impl From<WireVisit> for Visit {
+    fn from((start_ts, end_ts, lat, lon, _, _): WireVisit) -> Self {
+        Self {
+            start_ts,
+            end_ts,
+            lat: lat.0,
+            lon: lon.0,
+        }
+    }
+}
+
+fn to_wire(visits: &[Visit]) -> Vec<WireVisit> {
+    visits.iter().map(WireVisit::from).collect()
+}
+
+fn of_wire(visits: Vec<WireVisit>) -> Vec<Visit> {
+    visits.into_iter().map(Visit::from).collect()
+}
+
+/// A spot of one relearning: its own type, so it cannot be passed for a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpotId(pub i64);
+
+/// His visits at one spot.
+pub struct Spot {
+    pub id: SpotId,
+    pub visits: Vec<Visit>,
+    /// `Home` or `Work`, where it is one of theirs.
+    pub intent: Option<String>,
+    /// Not looked up on the map and teaching no habit: Home, Work, and where he sleeps.
+    pub private: bool,
+}
+
+/// The `focus` mode's answer: the first half of the weekly relearning.
+pub struct Spots {
+    pub spots: Vec<Spot>,
+    /// The stays in the raw fixes that teach a habit.
+    pub habit_stays: Vec<Visit>,
+}
+
+/// What the relearning reads.
+pub struct FocusInput<'a> {
+    pub points: &'a [(i64, f64, f64, Option<f64>)],
+    /// What the app read over those points.
+    pub read: &'a crate::learned_places::Stretches,
+    /// The visits stored from before them.
+    pub kept: &'a [Visit],
+    pub sleep_windows: &'a [[i64; 2]],
+    /// The habits are learned from the fixes since.
+    pub habits_from: i64,
+}
+
+/// A history's fixes, as `[ts, latBits, lonBits, accuracyBits|null]`. Written one by one: half a
+/// year of them as a tree of values is hundreds of megabytes.
+struct Fixes<'a>(&'a [(i64, f64, f64, Option<f64>)]);
+
+impl Serialize for Fixes<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        s.collect_seq(
+            self.0
+                .iter()
+                .map(|(ts, lat, lon, acc)| (ts, Bits(*lat), Bits(*lon), acc.map(Bits))),
+        )
+    }
+}
+
+/// The spots of his visits: the `focus` serve mode.
+pub fn focus_spots(input: &FocusInput) -> Result<Spots> {
+    #[derive(Deserialize)]
+    struct WireSpot {
+        id: SpotId,
+        visits: Vec<WireVisit>,
+        intent: Option<String>,
+        private: bool,
+    }
+    #[derive(Deserialize)]
+    struct Wire {
+        #[serde(rename = "habitStays")]
+        habit_stays: Vec<WireVisit>,
+        spots: Vec<WireSpot>,
+    }
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Ask<'a> {
+        mode: &'static str,
+        points: Fixes<'a>,
+        stops: &'a [(i64, i64)],
+        walks: &'a [(i64, i64)],
+        kept: Vec<WireVisit>,
+        sleep_windows: &'a [[i64; 2]],
+        habits_from: i64,
+    }
+    let req = serde_json::to_string(&Ask {
+        mode: "focus",
+        points: Fixes(input.points),
+        stops: &input.read.stops,
+        walks: &input.read.walks,
+        kept: to_wire(input.kept),
+        sleep_windows: input.sleep_windows,
+        habits_from: input.habits_from,
+    })?;
+    let w: Wire = decode_serve(&serve(&req)?, "focus")?;
+    Ok(Spots {
+        spots: w
+            .spots
+            .into_iter()
+            .map(|s| Spot {
+                id: s.id,
+                visits: of_wire(s.visits),
+                intent: s.intent,
+                private: s.private,
+            })
+            .collect(),
+        habit_stays: of_wire(w.habit_stays),
+    })
+}
+
+/// A place as the relearning makes it of its spots.
+pub struct LearnedPlace {
+    /// Its spots, the one that leads it first.
+    pub spots: Vec<SpotId>,
+    pub lat: f64,
+    pub lon: f64,
+    pub visits: Vec<Visit>,
+    pub dwell_sec: i64,
+    pub unique_days: i64,
+    pub hour_profile: String,
+    pub sleep_hours: f64,
+    pub display_name: Option<String>,
+    /// The row it goes on from, if any.
+    pub old_id: Option<PlaceId>,
+}
+
+/// The `focusplaces` mode's answer.
+pub struct LearnedPlaces {
+    pub places: Vec<LearnedPlace>,
+    /// Rows no place goes on from.
+    pub gone: Vec<PlaceId>,
+}
+
+/// The spots joined into places by what each goes by (`names`, by spot id), and which of the
+/// `old` places (`[id, latBits, lonBits, firstSeenTs]`) each goes on from; what each is to him
+/// (`display_name`) at `as_of`.
+pub fn focus_join(
+    spots: &[Spot],
+    names: &[(SpotId, String)],
     sleep_windows: &[[i64; 2]],
     old: &[serde_json::Value],
-) -> Result<FocusPlaces> {
+    as_of: i64,
+) -> Result<LearnedPlaces> {
+    #[derive(Deserialize)]
+    struct WirePlace {
+        spots: Vec<SpotId>,
+        lat: Bits,
+        lon: Bits,
+        visits: Vec<WireVisit>,
+        dwell: i64,
+        #[serde(rename = "uniqueDays")]
+        unique_days: i64,
+        profile: String,
+        #[serde(rename = "sleepH")]
+        sleep_h: Bits,
+        #[serde(rename = "displayName")]
+        display_name: Option<String>,
+    }
+    #[derive(Deserialize)]
+    struct WireIdentity {
+        assignments: Vec<Option<PlaceId>>,
+        deleted: Vec<PlaceId>,
+    }
+    #[derive(Deserialize)]
+    struct Wire {
+        places: Vec<WirePlace>,
+        identity: WireIdentity,
+    }
     let req = serde_json::json!({
-        "mode": "focus",
-        "points": points.iter().map(|(ts, lat, lon, acc)| serde_json::json!([
-            ts,
-            crate::fold_payload::bits(*lat),
-            crate::fold_payload::bits(*lon),
-            match acc { Some(a) => serde_json::json!(crate::fold_payload::bits(*a)),
-                        None => serde_json::Value::Null },
-        ])).collect::<Vec<_>>(),
+        "mode": "focusplaces",
+        "spots": spots.iter().map(|s| serde_json::json!({
+            "id": s.id,
+            "visits": to_wire(&s.visits),
+        })).collect::<Vec<_>>(),
+        "names": names,
         "sleepWindows": sleep_windows,
-        "clusters": [],
         "old": old,
+        "asOf": as_of,
     });
-    let out = serve(&serde_json::to_string(&req)?)?;
-    let focus: serde_json::Value =
-        serde_json::from_str(&out).context("focus mode answer is not JSON")?;
-    if let Some(e) = focus.get("error") {
-        anyhow::bail!("focus mode: {e}");
-    }
-    let mined: Vec<serde_json::Value> = focus
-        .get("mined")
-        .and_then(|v| v.as_array())
-        .context("focus mode answer has no `mined`")?
-        .clone();
-    let names: std::collections::HashMap<i64, String> = focus
-        .get("names")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|p| {
-                    let p = p.as_array()?;
-                    Some((p.first()?.as_i64()?, p.get(1)?.as_str()?.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let assignments: Vec<Option<i64>> = focus
-        .pointer("/identity/assignments")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().map(serde_json::Value::as_i64).collect())
-        .unwrap_or_default();
-    let deleted: Vec<i64> = focus
-        .pointer("/identity/deleted")
-        .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(serde_json::Value::as_i64).collect())
-        .unwrap_or_default();
-    // One assignment per mined cluster, or a cluster is paired with the wrong
-    // existing row.
-    if assignments.len() != mined.len() {
-        anyhow::bail!(
-            "focus mode returned {} identity assignment(s) for {} cluster(s)",
-            assignments.len(),
-            mined.len()
-        );
-    }
-    Ok(FocusPlaces {
-        mined,
-        names,
-        assignments,
-        deleted,
+    let w: Wire = decode_serve(&serve(&serde_json::to_string(&req)?)?, "focusplaces")?;
+    // One assignment per place, or a place goes on from another's row.
+    anyhow::ensure!(
+        w.identity.assignments.len() == w.places.len(),
+        "focusplaces returned {} identity assignment(s) for {} place(s)",
+        w.identity.assignments.len(),
+        w.places.len()
+    );
+    Ok(LearnedPlaces {
+        places: w
+            .places
+            .into_iter()
+            .zip(w.identity.assignments)
+            .map(|(p, old_id)| LearnedPlace {
+                spots: p.spots,
+                lat: p.lat.0,
+                lon: p.lon.0,
+                visits: of_wire(p.visits),
+                dwell_sec: p.dwell,
+                unique_days: p.unique_days,
+                hour_profile: p.profile,
+                sleep_hours: p.sleep_h.0,
+                display_name: p.display_name,
+                old_id,
+            })
+            .collect(),
+        gone: w.identity.deleted,
     })
+}
+
+/// A place as one day is read with it.
+pub struct PlaceAround {
+    pub id: PlaceId,
+    /// What it was to him around that day: `Home`, `Work`, `Stay`.
+    pub display_name: Option<String>,
+    pub lat: f64,
+    pub lon: f64,
+    pub visits: i64,
+    pub unique_days: i64,
+    pub dwell_sec: i64,
+    /// Of stays that reach into the night.
+    pub sleep_hours: f64,
+    pub hour_profile: String,
+}
+
+/// The places a day `[from_unix, to_unix)` is read with, of his visits with the place of each:
+/// those of the half year either side of it, its own left out, or on a lone day all others
+/// (`Verified.Geo.FocusPlaces.placesAround`). `now` is what the places are to him today, by id:
+/// Home and Work, where that half year has none.
+pub fn places_around(
+    visits: &[(PlaceId, Visit)],
+    from_unix: i64,
+    to_unix: i64,
+    now: &[(PlaceId, String)],
+) -> Result<Vec<PlaceAround>> {
+    #[derive(Deserialize)]
+    struct WirePlace {
+        id: PlaceId,
+        #[serde(rename = "displayName")]
+        display_name: Option<String>,
+        lat: Bits,
+        lon: Bits,
+        visits: i64,
+        #[serde(rename = "uniqueDays")]
+        unique_days: i64,
+        dwell: i64,
+        #[serde(rename = "sleepH")]
+        sleep_h: Bits,
+        profile: String,
+    }
+    #[derive(Deserialize)]
+    struct Wire {
+        places: Vec<WirePlace>,
+    }
+    let req = serde_json::json!({
+        "mode": "placesaround",
+        "visits": visits
+            .iter()
+            .map(|(id, v)| (id, v.start_ts, v.end_ts, Bits(v.lat), Bits(v.lon)))
+            .collect::<Vec<_>>(),
+        "fromUnix": from_unix,
+        "toUnix": to_unix,
+        "now": now,
+    });
+    let w: Wire = decode_serve(&serve(&serde_json::to_string(&req)?)?, "placesaround")?;
+    Ok(w.places
+        .into_iter()
+        .map(|p| PlaceAround {
+            id: p.id,
+            display_name: p.display_name,
+            lat: p.lat.0,
+            lon: p.lon.0,
+            visits: p.visits,
+            unique_days: p.unique_days,
+            dwell_sec: p.dwell,
+            sleep_hours: p.sleep_h.0,
+            hour_profile: p.profile,
+        })
+        .collect())
 }
 
 /// One train leg snapped onto its rail corridor (`Verified.Geo.RailSnap`, which

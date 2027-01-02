@@ -4,6 +4,7 @@
 //! and look green. The gate's row supplies a throwaway one (`HEALTH_TEST_DATABASE_URL`).
 
 mod bus_routes;
+mod learned_places;
 mod phone_gps;
 mod phone_silence;
 mod rail_tracks;
