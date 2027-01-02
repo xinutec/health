@@ -111,7 +111,8 @@ request path. So the geometry is computed offline:
   does one indexed lookup into `rail_route_cache` and interpolates the
   segment's time window onto the cached geometry. A route not yet
   cached draws raw until the fill behind it (`rail_route::offer`) has
-  snapped it from the day's own fixes.
+  snapped it from the day's own fixes; one too long for the server's
+  memory (`FILL_WAYS_MAX`), until the nightly job has.
 
 Because the cache key is the full `wayName` string, the *label* is
 load-bearing for geometry: a run that loses its `· <line>` suffix keys

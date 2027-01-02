@@ -11,8 +11,8 @@
 //! * An older day nobody opens is filled by the nightly job too, a few a night
 //!   ([`older_days`]): a label a new decoder version gave it, or one whose rails
 //!   the mirror lacked, would else draw raw on its first look.
-//! * One snap at a time, through the fold slot: it holds up to
-//!   [`RAIL_CORRIDOR_LINE_LIMIT`] ways, like a fold.
+//! * One snap at a time, through the fold slot, over no more rails than the
+//!   server has room for ([`FILL_WAYS_MAX`]): a longer route is the nightly job's.
 //! * A refusal is remembered for [`REFUSED_FOR`], or every fold would retry it.
 //!
 //! Only the serving process fills ([`start`]), so a measurement never writes
@@ -35,6 +35,10 @@ use crate::lean::FillCandidate;
 pub const RAIL_CORRIDOR_MARGIN_M: f64 = 1500.0;
 /// The corridor read's row limit.
 pub const RAIL_CORRIDOR_LINE_LIMIT: i64 = 12000;
+/// The most rail ways the fill reads. The server answers beside it, and the 23,000 between
+/// Paris and London took more memory than it has; a city's routes read up to 4,000, and
+/// 8,000 are some 160 MB.
+pub const FILL_WAYS_MAX: usize = 6000;
 /// How long a label the snap refused is left raw before it is tried again.
 pub const REFUSED_FOR: Duration = Duration::from_secs(6 * 60 * 60);
 
@@ -283,7 +287,11 @@ pub async fn geometry(
     rides: &[Vec<(f64, f64)>],
 ) -> Result<Option<Vec<Value>>> {
     let fixes: Vec<(f64, f64)> = rides.iter().flatten().copied().collect();
-    let net = network(pool, key, rides).await?;
+    let net = network(pool, key, rides, FILL_WAYS_MAX).await?;
+    if net.too_long {
+        tracing::info!(key, "a long rail route, left to the nightly job");
+        return Ok(None);
+    }
     crate::fetch_queue::record_all(pool, &net.wanted()).await;
     // The snap is seconds of Lean on a blocking pipe: off the async threads.
     let key = key.to_string();
@@ -300,6 +308,8 @@ pub struct Network {
     /// The boxes the mirror does not hold: here a line can have a hole that is
     /// not on the ground.
     pub missing: Vec<(f64, f64, f64)>,
+    /// It takes more ways than it may: the rest is not read.
+    pub too_long: bool,
 }
 
 impl Network {
@@ -357,8 +367,13 @@ async fn not_held(pool: &MySqlPool, boxes: Vec<(f64, f64, f64)>) -> Result<Vec<(
 }
 
 /// Read the [`Network`] along `rides`' corridors, from station to station of
-/// their label `key` ([`station_to_station`]).
-pub async fn network(pool: &MySqlPool, key: &str, rides: &[Vec<(f64, f64)>]) -> Result<Network> {
+/// their label `key` ([`station_to_station`]), up to `most` ways.
+pub async fn network(
+    pool: &MySqlPool,
+    key: &str,
+    rides: &[Vec<(f64, f64)>],
+    most: usize,
+) -> Result<Network> {
     use sqlx::Row as _;
     let (boards, alights) = match stations_of(key) {
         Some((board, alight)) => (
@@ -407,6 +422,14 @@ pub async fn network(pool: &MySqlPool, key: &str, rides: &[Vec<(f64, f64)>]) -> 
             }));
         }
         drop(line_rows);
+        if lines.len() > most {
+            return Ok(Network {
+                lines,
+                stations,
+                missing: Vec::new(),
+                too_long: true,
+            });
+        }
 
         let station_rows = sqlx::query(
             "SELECT osm_id, name, subtype, ST_AsText(geom) AS wkt FROM osm_points \
@@ -444,6 +467,7 @@ pub async fn network(pool: &MySqlPool, key: &str, rides: &[Vec<(f64, f64)>]) -> 
         lines,
         stations,
         missing,
+        too_long: false,
     })
 }
 
@@ -625,6 +649,7 @@ impl Route {
                 lines: list("lines")?.clone(),
                 stations: list("stations")?.clone(),
                 missing: Vec::new(),
+                too_long: false,
             },
         })
     }

@@ -738,7 +738,7 @@ pub(crate) async fn refresh_rail_routes(
         // coordinates.
         eprintln!("route {key}:");
         let route = backend::rail_route::Route {
-            net: backend::rail_route::network(&pool, &key, &rides).await?,
+            net: backend::rail_route::network(&pool, &key, &rides, usize::MAX).await?,
             key: key.clone(),
             start_ts: acc.start_ts,
             end_ts: acc.end_ts,
