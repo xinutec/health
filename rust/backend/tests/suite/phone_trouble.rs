@@ -1,13 +1,14 @@
-//! What the message about a silent phone says.
+//! What the messages about the phone say.
 
-use backend::phone_silence::message;
+use backend::phone_trouble::{no_gps_message, silence_message};
 
 /// A summer's day, 14:05 UTC.
 const T: i64 = 1_782_914_700;
 const H: i64 = 3600;
+const PAGE: &str = "https://health.example/";
 
 fn title(since: i64, now: i64, zone: Option<&str>) -> String {
-    message(since, now, zone, false, "https://health.example/")
+    silence_message(since, now, zone, false, PAGE)
         .expect("a message")
         .title
 }
@@ -32,4 +33,18 @@ fn a_silence_since_yesterday_names_the_day() {
         title(evening - H, evening, None),
         "No position since 22:05 UTC"
     );
+}
+
+/// Its title says what was seen on the walks, and keeps to it: a cause is not known.
+#[test]
+fn a_dead_gps_is_told_by_the_walks() {
+    let m = no_gps_message(4, true, PAGE);
+    assert_eq!(m.title, "No GPS on your last 4 walks");
+    assert!(
+        m.text.contains("Restarting the phone may help"),
+        "{}",
+        m.text
+    );
+    assert!(m.quiet, "at night without a sound");
+    assert_eq!(m.click, PAGE);
 }

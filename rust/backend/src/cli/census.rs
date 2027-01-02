@@ -4,8 +4,8 @@
 use anyhow::{Context, Result};
 use backend::db;
 
-/// Did every sync stream's rows actually arrive recently? Fails if one stopped, and if the
-/// message about a silent phone could not go.
+/// Did every sync stream's rows actually arrive recently? Fails if one stopped, and if no
+/// message about the phone could go.
 ///
 /// An outcome check, not an error check: a stream can stop with every run
 /// exiting 0 and one unread error line in a pod log, and a stream that writes
@@ -80,9 +80,9 @@ pub(crate) async fn freshness() -> Result<()> {
             }
             None => println!("{:<22}  ok: its last fix is under two hours old", "phone"),
         }
-        let seen = backend::freshness::walks_without_speed(&pool, user).await?;
+        let speed = backend::phone_trouble::last_speed(&pool, user).await?;
         checked += 1;
-        match backend::freshness::gps_reason(seen) {
+        match backend::freshness::gps_reason(speed)? {
             Some(why) => {
                 println!("  ⚠ {why}");
                 stale.push("phone GPS".to_string());
@@ -90,9 +90,9 @@ pub(crate) async fn freshness() -> Result<()> {
             None => println!(
                 "{:<22}  ok: {}",
                 "phone GPS",
-                match seen {
-                    Some((_, 0)) => "a speed on the last walk".to_string(),
-                    Some((_, n)) => format!("{n} walk(s) since the last speed"),
+                match speed.map(|s| s.walks) {
+                    Some(0) => "a speed on the last walk".to_string(),
+                    Some(n) => format!("{n} walk(s) since the last speed"),
                     None => "no speed was ever sent".to_string(),
                 }
             ),

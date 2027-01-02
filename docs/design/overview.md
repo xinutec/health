@@ -64,11 +64,13 @@ depends on. The entry points are subcommands of `bin/backend`; the list is
   Nextcloud SSO, the OwnTracks proxy.
 - **`sync`** — the CronJob: every stream of the roster (`google/source.rs`)
   for the user the Google account belongs to. First it tells the owner of a
-  phone that has sent no position for two hours (`phone_silence.rs`), since
-  only they can start OwnTracks again: one message for each silence, to the
-  ntfy topic `health`, and taken back when the phone sends again. It goes to
-  `NTFY_URL` with `NTFY_TOKEN`, about `NTFY_USER`'s phone; without these no
-  message is sent. `freshness` asks daily whether one could go.
+  trouble with their phone that only they can mend (`phone_trouble.rs`): no
+  position for two hours, or a dead GPS, which three walks in a row without
+  any speed show, as positions by Wi-Fi go on coming. One message for each, to
+  the ntfy topic `health`, and taken back when the phone sends again or a fix
+  has a speed. It goes to `NTFY_URL` with `NTFY_TOKEN`, about `NTFY_USER`'s
+  phone; without these no message is sent. `freshness` asks daily whether one
+  could go.
 - **`watch-fetch-queue`** — the `health-fetch` sidecar beside `serve`: the
   street names a fold declined, fetched within seconds, and the ground around
   fixes as they arrive, queued for the extract (`fetch_drain.rs`).
@@ -132,7 +134,7 @@ rust/backend/src/
 ├── lean.rs, lean_worker.rs # the pipe to verified_cli and the worker pool
 ├── osm_mirror.rs, overpass.rs, nominatim.rs, mirror_source.rs, osm_trace.rs,
 │   rowset_answerer.rs, rowset_capture.rs   # the OSM mirror and how asks are answered
-├── ntfy.rs, phone_silence.rs   # the message about a phone gone silent
+├── ntfy.rs, phone_trouble.rs   # the messages about the phone: silent, or without GPS
 ├── velocity_cache.rs, location_cache.rs, schema.rs, sync_state.rs, timezone.rs
 └── cli/                    # census, day, decode, google, mirror, refresh, session
 

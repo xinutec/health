@@ -32,8 +32,8 @@ pub enum Command {
     Check,
     /// the HTTP server — health-auth runs this
     Serve,
-    /// tell the owner of a silent phone, then the Google Health ingestion: weight, then
-    /// every stream of the roster
+    /// tell the owner what is wrong with their phone, then the Google Health ingestion:
+    /// weight, then every stream of the roster
     Sync,
     /// has each stream actually arrived, and could a message go? exits non-zero naming the
     /// stale ones

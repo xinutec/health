@@ -20,8 +20,10 @@ this picks the interval inside it and escalates a phone in Significant.
    hourly, still in Move, so a night walk escalates at the next fix. It spares
    data, not battery.
 
-Pure and total. UNPROVEN but for a silent phone: when it counts as one (`not_silent`), and
-that its owner is told once (`told_once`). The guards pin the thresholds and the night window.
+Pure and total. UNPROVEN but for what the owner is told of the phone: that one missed fix is
+no silence (`not_silent`), and that each trouble is told once (`told_once`) and taken back
+only on a sign that it is over (`taken_back_on_a_sign`). The guards pin the thresholds and the
+night window.
 -/
 namespace Verified.Owntracks
 
@@ -265,52 +267,81 @@ theorem not_silent (p : Profile) (last now : Int)
     (h : now - last ≤ 2 * ((configFor p).2.getD 0)) : silentSince last now = none := by
   cases p <;> simp [configFor, silentSince, LONGEST_INTERVAL_S] at h ⊢ <;> omega
 
-/-- What the owner is told about a silent phone. -/
+/-- So many walks in a row without any speed say that the phone's GPS is dead: a position by
+Wi-Fi or cell has none, and goes on coming. With a live one 8 of 754 walks had none, never two
+in a row. -/
+def WALKS_WITHOUT_SPEED : Nat := 3
+
+/-- The last speed of a phone whose GPS counts as dead since. `walks` are those after it. -/
+def noGpsSince (lastSpeed : Int) (walks : Nat) : Option Int :=
+  if walks ≥ WALKS_WITHOUT_SPEED then some lastSpeed else none
+
+/-- What the owner is told of a trouble with the phone that only they can mend. -/
 inductive Word where
-  /-- It has sent nothing since; `quiet`: without a sound. -/
-  | silent (since : Int) (quiet : Bool)
-  /-- It sends again: what was said of its silence goes. -/
+  /-- It is there since; `quiet`: without a sound. -/
+  | tell (since : Int) (quiet : Bool)
+  /-- It is over: what was said of it goes. -/
   | takeBack
   | nothing
   deriving Repr, BEq, DecidableEq
 
-/-- A silence is told once, at night without a sound, and taken back when the phone sends
-again. `told` is the silence last told of and not taken back, `hour` the local one. -/
-def wordFor (last now : Int) (hour told : Option Int) : Word :=
-  match silentSince last now with
-  | some since =>
-    if told = some since then .nothing else .silent since (hour.any isNightHour)
-  | none => if told.isSome then .takeBack else .nothing
+/-- A trouble is told once, at night without a sound, and taken back when it is over. `last` is
+the last sign that all was well and names the trouble after it, `trouble` whether there is one,
+`told` the one last told of and not taken back, `hour` the local one. -/
+def wordFor (last : Int) (trouble : Bool) (hour told : Option Int) : Word :=
+  if told = some last then .nothing
+  else if trouble then .tell last (hour.any isNightHour)
+  else if told.isSome then .takeBack
+  else .nothing
+
+/-- The word about a phone that sends nothing: a fix is the sign that it does. -/
+def silenceWord (lastFix now : Int) (hour told : Option Int) : Word :=
+  wordFor lastFix (silentSince lastFix now).isSome hour told
+
+/-- The word about its GPS: a speed is the sign that it works. -/
+def gpsWord (lastSpeed : Int) (walks : Nat) (hour told : Option Int) : Word :=
+  wordFor lastSpeed (noGpsSince lastSpeed walks).isSome hour told
 
 /-- Nothing is said of a phone that misses one fix, whatever its profile asks of it. -/
 theorem no_word_of_one_missed_fix (p : Profile) (last now : Int) (hour : Option Int)
-    (h : now - last ≤ 2 * ((configFor p).2.getD 0)) : wordFor last now hour none = .nothing := by
-  simp [wordFor, not_silent p last now h]
+    (h : now - last ≤ 2 * ((configFor p).2.getD 0)) : silenceWord last now hour none = .nothing := by
+  simp [silenceWord, wordFor, not_silent p last now h]
 
-/-- A silence told of is not told again, however long it goes on. -/
-theorem told_once (last now later since : Int) (hour hour' told : Option Int) (quiet : Bool)
-    (said : wordFor last now hour told = .silent since quiet) (after : now ≤ later) :
+/-- Nothing is said of the GPS for two walks without a speed. -/
+theorem no_word_of_two_walks (lastSpeed : Int) (walks : Nat) (hour : Option Int)
+    (h : walks ≤ 2) : gpsWord lastSpeed walks hour none = .nothing := by
+  have few : ¬ 3 ≤ walks := by omega
+  simp [gpsWord, wordFor, noGpsSince, WALKS_WITHOUT_SPEED, few]
+
+/-- A trouble told of is neither told again nor taken back until there is a sign that it is
+over, however it looks meanwhile. -/
+theorem told_once (last since : Int) (trouble later : Bool) (hour hour' told : Option Int)
+    (quiet : Bool) (said : wordFor last trouble hour told = .tell since quiet) :
     wordFor last later hour' (some since) = .nothing := by
-  by_cases h : now - last > 2 * LONGEST_INTERVAL_S
-  · have h' : later - last > 2 * LONGEST_INTERVAL_S := by omega
-    have hs : since = last := by
-      simp only [wordFor, silentSince, if_pos h] at said
-      split at said
-      · cases said
+  have same : since = last := by
+    unfold wordFor at said
+    split at said
+    · cases said
+    · split at said
       · injection said with e _
         exact e.symm
-    simp [wordFor, silentSince, if_pos h', hs]
-  · simp only [wordFor, silentSince, if_neg h] at said
-    split at said <;> cases said
+      · split at said <;> cases said
+  simp [wordFor, same]
 
-/-- It is taken back only once the phone sends again. -/
-theorem taken_back_when_it_sends (last now : Int) (hour told : Option Int)
-    (h : wordFor last now hour told = .takeBack) : silentSince last now = none := by
-  cases hs : silentSince last now with
-  | none => rfl
-  | some since =>
-    simp only [wordFor, hs] at h
-    split at h <;> cases h
+/-- It is taken back only on a sign that came after it, with no trouble since. -/
+theorem taken_back_on_a_sign (last : Int) (trouble : Bool) (hour told : Option Int)
+    (h : wordFor last trouble hour told = .takeBack) :
+    trouble = false ∧ ∃ since, told = some since ∧ since ≠ last := by
+  unfold wordFor at h
+  split at h
+  · cases h
+  · rename_i other
+    split at h
+    · cases h
+    · rename_i well
+      cases told with
+      | none => simp at h
+      | some since => exact ⟨by simpa using well, since, rfl, fun e => other (by rw [e])⟩
 
 /-- The whole decision: signals in, a concrete profile out, never "no change".
 The full config is pushed on every fix and applied idempotently, so no anti-flap
@@ -407,13 +438,22 @@ def decideRemoteConfig (s : Signals) (prev : Option Profile) : Profile :=
 #guard silentSince 1000 (1000 + 7201) == some 1000
 
 -- Told at the first look after two hours, by night without a sound; then not again.
-#guard wordFor 1000 (1000 + 7200) (some 14) none == Word.nothing
-#guard wordFor 1000 (1000 + 7201) (some 14) none == Word.silent 1000 false
-#guard wordFor 1000 (1000 + 7201) (some 3) none == Word.silent 1000 true
-#guard wordFor 1000 (1000 + 90000) (some 15) (some 1000) == Word.nothing
+#guard silenceWord 1000 (1000 + 7200) (some 14) none == Word.nothing
+#guard silenceWord 1000 (1000 + 7201) (some 14) none == Word.tell 1000 false
+#guard silenceWord 1000 (1000 + 7201) (some 3) none == Word.tell 1000 true
+#guard silenceWord 1000 (1000 + 90000) (some 15) (some 1000) == Word.nothing
 -- It sends again, and falls silent again: another silence.
-#guard wordFor 90000 90010 (some 15) (some 1000) == Word.takeBack
-#guard wordFor 90000 90010 (some 15) none == Word.nothing
-#guard wordFor 90000 99000 (some 15) (some 1000) == Word.silent 90000 false
+#guard silenceWord 90000 90010 (some 15) (some 1000) == Word.takeBack
+#guard silenceWord 90000 90010 (some 15) none == Word.nothing
+#guard silenceWord 90000 99000 (some 15) (some 1000) == Word.tell 90000 false
+
+-- The third walk without a speed says it, the next one not again.
+#guard gpsWord 1000 2 (some 14) none == Word.nothing
+#guard gpsWord 1000 3 (some 14) none == Word.tell 1000 false
+#guard gpsWord 1000 4 (some 14) (some 1000) == Word.nothing
+-- The day read again has one walk less: no sign that the GPS works.
+#guard gpsWord 1000 2 (some 14) (some 1000) == Word.nothing
+-- A speed is one.
+#guard gpsWord 9000 0 (some 14) (some 1000) == Word.takeBack
 
 end Verified.Owntracks

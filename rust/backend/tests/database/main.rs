@@ -8,6 +8,7 @@ mod learned_places;
 mod phone_gps;
 mod phone_silence;
 mod rail_tracks;
+mod stand_in;
 
 use sqlx::pool::PoolConnection;
 use sqlx::{MySql, MySqlPool};

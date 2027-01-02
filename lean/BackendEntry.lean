@@ -348,15 +348,32 @@ private def opPhoneSilentSince (j : Json) : Json :=
       | some s => Json.num s)]
   | _, _ => err "phoneSilentSince: last, now required"
 
-private def opPhoneWord (j : Json) : Json :=
-  match int? j "last", int? j "now" with
+private def opPhoneNoGpsSince (j : Json) : Json :=
+  match int? j "lastSpeed", int? j "walks" with
+  | some last, some walks =>
+    Json.mkObj [("value",
+      match Verified.Owntracks.noGpsSince last walks.toNat with
+      | none => Json.null
+      | some s => Json.num s)]
+  | _, _ => err "phoneNoGpsSince: lastSpeed, walks required"
+
+private def phoneWordJson : Verified.Owntracks.Word → Json
+  | .tell since quiet =>
+    Json.mkObj [("word", "tell"), ("since", Json.num since), ("quiet", Json.bool quiet)]
+  | .takeBack => Json.mkObj [("word", "takeBack")]
+  | .nothing => Json.mkObj [("word", "nothing")]
+
+private def opPhoneSilenceWord (j : Json) : Json :=
+  match int? j "lastFix", int? j "now" with
   | some last, some now =>
-    match Verified.Owntracks.wordFor last now (int? j "hour") (int? j "told") with
-    | .silent since quiet =>
-      Json.mkObj [("word", "silent"), ("since", Json.num since), ("quiet", Json.bool quiet)]
-    | .takeBack => Json.mkObj [("word", "takeBack")]
-    | .nothing => Json.mkObj [("word", "nothing")]
-  | _, _ => err "phoneWord: last, now required"
+    phoneWordJson (Verified.Owntracks.silenceWord last now (int? j "hour") (int? j "told"))
+  | _, _ => err "phoneSilenceWord: lastFix, now required"
+
+private def opPhoneGpsWord (j : Json) : Json :=
+  match int? j "lastSpeed", int? j "walks" with
+  | some last, some walks =>
+    phoneWordJson (Verified.Owntracks.gpsWord last walks.toNat (int? j "hour") (int? j "told"))
+  | _, _ => err "phoneGpsWord: lastSpeed, walks required"
 
 -- The two halves of `stationsOnLine`, with the indexed `name IN (…)` fetch in
 -- the host between them: a `LIKE '%base%'` scans every railway row (~28 s a
@@ -1070,7 +1087,9 @@ private def ops : Std.HashMap String (Json → Json) := Std.HashMap.ofList [
   ("nextDay", opNextDay),
   ("owntracksConfig", opOwntracksConfig),
   ("phoneSilentSince", opPhoneSilentSince),
-  ("phoneWord", opPhoneWord),
+  ("phoneNoGpsSince", opPhoneNoGpsSince),
+  ("phoneSilenceWord", opPhoneSilenceWord),
+  ("phoneGpsWord", opPhoneGpsWord),
   ("lineNamesMatching", opLineNamesMatching),
   ("filterStationsByLineProximity", opFilterStationsByLineProximity),
   ("presenceRow", opPresenceRow),

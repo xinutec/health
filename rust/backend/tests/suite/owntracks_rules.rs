@@ -2,7 +2,7 @@
 //! journey is a hole in the record, a flat battery is not, so Significant mode is
 //! never pushed. Pinned: the locate interval inside Move, and the hourly night.
 
-use backend::lean::{self, OwntracksFix, PhoneWord};
+use backend::lean::{self, LastSpeed, OwntracksFix, PhoneWord};
 
 fn init() {
     lean::init().expect("lean host");
@@ -144,13 +144,31 @@ fn what_is_said_of_a_silent_phone() {
     init();
     let last = 1_770_000_000;
     let word = |after: i64, hour: Option<u32>, told: Option<i64>| {
-        lean::phone_word(last, last + after, hour, told).expect("judge")
+        lean::phone_silence_word(last, last + after, hour, told).expect("judge")
     };
-    let silent = |quiet| PhoneWord::Silent { since: last, quiet };
+    let silent = |quiet| PhoneWord::Tell { since: last, quiet };
     assert_eq!(word(7_201, Some(14), None), silent(false));
     assert_eq!(word(7_201, Some(3), None), silent(true));
     assert_eq!(word(7_201, None, None), silent(false));
     assert_eq!(word(90_000, Some(14), Some(last)), PhoneWord::Nothing);
     assert_eq!(word(30, Some(14), Some(last - 90_000)), PhoneWord::TakeBack);
     assert_eq!(word(30, Some(14), None), PhoneWord::Nothing);
+}
+
+/// Three walks since the last speed say that the GPS is dead, and a later speed that it is
+/// not; fewer walks than were told of are no such sign.
+#[test]
+fn what_is_said_of_a_dead_gps() {
+    init();
+    let ts = 1_770_000_000;
+    let word = |walks: u64, hour: Option<u32>, told: Option<i64>| {
+        lean::phone_gps_word(LastSpeed { ts, walks }, hour, told).expect("judge")
+    };
+    let dead = |quiet| PhoneWord::Tell { since: ts, quiet };
+    assert_eq!(word(2, Some(14), None), PhoneWord::Nothing);
+    assert_eq!(word(3, Some(14), None), dead(false));
+    assert_eq!(word(3, Some(3), None), dead(true));
+    assert_eq!(word(4, Some(14), Some(ts)), PhoneWord::Nothing);
+    assert_eq!(word(2, Some(14), Some(ts)), PhoneWord::Nothing);
+    assert_eq!(word(0, Some(14), Some(ts - 90_000)), PhoneWord::TakeBack);
 }

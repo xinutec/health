@@ -110,10 +110,15 @@ fn a_silent_phone_is_stale_within_hours() {
 #[test]
 fn a_dead_gps_is_named_with_its_last_speed() {
     use backend::freshness::gps_reason;
-    let last = 1_770_000_000;
-    assert_eq!(gps_reason(None), None);
-    assert_eq!(gps_reason(Some((last, 2))), None);
-    let why = gps_reason(Some((last, 3))).expect("three walks");
+    use backend::lean::LastSpeed;
+    backend::lean::init().expect("lean host");
+    let after = |walks| {
+        let ts = 1_770_000_000;
+        gps_reason(Some(LastSpeed { ts, walks })).expect("judge")
+    };
+    assert_eq!(gps_reason(None).expect("judge"), None);
+    assert_eq!(after(2), None);
+    let why = after(3).expect("three walks");
     assert!(why.contains("2026-02-02 02:40 UTC"), "{why}");
     assert!(why.contains("3 walks"), "{why}");
 }

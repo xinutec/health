@@ -1,77 +1,18 @@
 //! A phone that has stopped sending its position: what ntfy is asked, over the runs of the
-//! job. ntfy is a stand-in that knows one token and can be down.
+//! job.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::Ordering;
 
-use axum::body::Bytes;
-use axum::extract::State;
-use axum::http::{HeaderMap, Method, StatusCode, Uri};
 use backend::config::NtfyConfig;
 use backend::ntfy::Ntfy;
-use backend::phone_silence::tell;
-use serde_json::{Value, json};
+use backend::phone_trouble::tell;
 use sqlx::MySqlPool;
 
-const TOKEN: &str = "tk_made_up";
-const PAGE: &str = "https://health.example/";
+use crate::stand_in::{Asked, PAGE, clean, posted, stand_in, taken_back};
+
 /// A summer's day, 14:05 UTC: 15:05 in London.
 const T: i64 = 1_782_914_700;
 const MIN: i64 = 60;
-
-#[derive(Clone, Default)]
-struct StandIn {
-    asked: Arc<Mutex<Vec<(String, Value)>>>,
-    down: Arc<AtomicBool>,
-}
-
-impl StandIn {
-    /// What it was asked since the last look.
-    fn asked(&self) -> Vec<(String, Value)> {
-        std::mem::take(&mut *self.asked.lock().expect("lock"))
-    }
-}
-
-async fn answer(
-    State(s): State<StandIn>,
-    method: Method,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> StatusCode {
-    let bearer = headers.get("authorization").and_then(|h| h.to_str().ok());
-    if bearer != Some(&format!("Bearer {TOKEN}")) {
-        return StatusCode::UNAUTHORIZED;
-    }
-    if s.down.load(Ordering::SeqCst) {
-        return StatusCode::INTERNAL_SERVER_ERROR;
-    }
-    let body = if body.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&body).expect("JSON")
-    };
-    let request = (format!("{method} {}", uri.path()), body);
-    s.asked.lock().expect("lock").push(request);
-    StatusCode::OK
-}
-
-/// The stand-in on a port of its own, and how to reach it.
-async fn stand_in() -> (StandIn, NtfyConfig) {
-    let s = StandIn::default();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("a port");
-    let at = listener.local_addr().expect("its address");
-    let app = axum::Router::new().fallback(answer).with_state(s.clone());
-    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
-    let cfg = NtfyConfig {
-        url: format!("http://{at}"),
-        token: TOKEN.into(),
-        user: "tester".into(),
-    };
-    (s, cfg)
-}
 
 /// The phone sends a fix, somewhere in London.
 async fn fix(pool: &MySqlPool, ts: i64) {
@@ -82,31 +23,16 @@ async fn fix(pool: &MySqlPool, ts: i64) {
         .expect("a fix");
 }
 
-async fn clean(pool: &MySqlPool) {
-    for sql in [
-        "DELETE FROM motion_log WHERE user_id = 'tester'",
-        "DELETE FROM sync_state WHERE user_id = 'tester'",
-    ] {
-        sqlx::query(sql).execute(pool).await.expect("clean");
-    }
-}
-
-fn silent(clock: &str) -> (String, Value) {
-    (
-        "POST /".into(),
-        json!({
-            "topic": "health",
-            "sequence_id": "phone-silence",
-            "title": format!("No position since {clock}"),
-            "message": "Is OwnTracks running on your phone?",
-            "priority": 3,
-            "click": PAGE,
-        }),
+fn silent(clock: &str) -> Asked {
+    posted(
+        "phone-silence",
+        &format!("No position since {clock}"),
+        "Is OwnTracks running on your phone?",
     )
 }
 
-fn taken_back() -> (String, Value) {
-    ("PUT /health/phone-silence/clear".into(), Value::Null)
+fn sends_again() -> Asked {
+    taken_back("phone-silence")
 }
 
 /// One message for each silence, however often the job looks; gone when the phone sends
@@ -133,7 +59,7 @@ async fn a_silence_is_told_once_and_taken_back() {
     assert_eq!(look(T + 149 * MIN).await, [], "told already");
 
     fix(&pool, T + 180 * MIN).await;
-    assert_eq!(look(T + 181 * MIN).await, [taken_back()]);
+    assert_eq!(look(T + 181 * MIN).await, [sends_again()]);
     assert_eq!(look(T + 196 * MIN).await, [], "taken back already");
     assert_eq!(look(T + 301 * MIN).await, [silent("18:05")], "silent again");
 }
@@ -162,7 +88,7 @@ async fn a_message_that_could_not_go_is_tried_again() {
     assert!(tell(&pool, &ntfy, PAGE, T + 151 * MIN).await.is_err());
     s.down.store(false, Ordering::SeqCst);
     tell(&pool, &ntfy, PAGE, T + 166 * MIN).await.expect("tell");
-    assert_eq!(s.asked(), [taken_back()]);
+    assert_eq!(s.asked(), [sends_again()]);
 }
 
 /// The daily question: a token ntfy does not know is found before it is needed.

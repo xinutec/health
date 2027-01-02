@@ -211,7 +211,7 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Tell the owner of a phone gone silent, then run one Google Health ingestion pass:
+/// Tell the owner what is wrong with their phone, then run one Google Health ingestion pass:
 /// weight, then every stream.
 ///
 /// ⚠ It does not migrate: the server migrates on every start, and two racing
@@ -234,7 +234,7 @@ async fn sync() -> Result<()> {
             cfg: cfg_ntfy,
         };
         let now = chrono::Utc::now().timestamp();
-        if let Err(e) = backend::phone_silence::tell(&pool, &ntfy, &cfg.public_base_url, now).await
+        if let Err(e) = backend::phone_trouble::tell(&pool, &ntfy, &cfg.public_base_url, now).await
         {
             tracing::error!("the owner was not told about the phone: {e:#}");
         }

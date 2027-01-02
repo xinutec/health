@@ -41,7 +41,7 @@ pub mod osm_mirror;
 pub mod osm_regions;
 pub mod osm_trace;
 pub mod overpass;
-pub mod phone_silence;
+pub mod phone_trouble;
 pub mod rail_route;
 pub mod rest_hr;
 pub mod route_mirror;

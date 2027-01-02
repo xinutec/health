@@ -1331,25 +1331,55 @@ pub fn phone_silent_since(last: i64, now: i64) -> Result<Option<i64>> {
     Ok(r.value)
 }
 
-/// What the owner is told about a silent phone (`Verified.Owntracks.Word`).
+/// The phone's last fix that carried a speed, and how many walks there were since: none of
+/// them has one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LastSpeed {
+    pub ts: i64,
+    pub walks: u64,
+}
+
+/// `Verified.Owntracks.noGpsSince`: the last speed of a phone whose GPS has been dead since,
+/// `None` while it works or too little was walked to say.
+pub fn phone_no_gps_since(speed: LastSpeed) -> Result<Option<i64>> {
+    let r: OptInt = call_json(&serde_json::json!({
+        "op": "phoneNoGpsSince", "lastSpeed": speed.ts, "walks": speed.walks,
+    }))?;
+    Ok(r.value)
+}
+
+/// What the owner is told of a trouble with the phone (`Verified.Owntracks.Word`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(tag = "word", rename_all = "camelCase")]
 pub enum PhoneWord {
-    /// It has sent nothing since; `quiet`: without a sound.
-    Silent {
+    /// It is there since; `quiet`: without a sound.
+    Tell {
         since: i64,
         quiet: bool,
     },
-    /// It sends again: what was said of its silence goes.
+    /// It is over: what was said of it goes.
     TakeBack,
     Nothing,
 }
 
-/// `Verified.Owntracks.wordFor`: `hour` is the local one, `told` the silence last told of
+/// `Verified.Owntracks.silenceWord`: `hour` is the local one, `told` the silence last told of
 /// and not taken back.
-pub fn phone_word(last: i64, now: i64, hour: Option<u32>, told: Option<i64>) -> Result<PhoneWord> {
+pub fn phone_silence_word(
+    last_fix: i64,
+    now: i64,
+    hour: Option<u32>,
+    told: Option<i64>,
+) -> Result<PhoneWord> {
     call_json(&serde_json::json!({
-        "op": "phoneWord", "last": last, "now": now, "hour": hour, "told": told,
+        "op": "phoneSilenceWord", "lastFix": last_fix, "now": now, "hour": hour, "told": told,
+    }))
+}
+
+/// `Verified.Owntracks.gpsWord`, as [`phone_silence_word`].
+pub fn phone_gps_word(speed: LastSpeed, hour: Option<u32>, told: Option<i64>) -> Result<PhoneWord> {
+    call_json(&serde_json::json!({
+        "op": "phoneGpsWord", "lastSpeed": speed.ts, "walks": speed.walks, "hour": hour,
+        "told": told,
     }))
 }
 
